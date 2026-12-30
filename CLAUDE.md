@@ -111,11 +111,20 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   `blkdrv=` и с `bootramdisk=1` не читается даже PCI; `blkdrv=ahci
   disk_ro=1` — только смотреть.** `rc` корня общий с AArch64 —
   `releasetools/rc.disk`. Стенд — `port/test/x86_64/qemu-disk.py`.
+- **Графика ПК — `minix/rust`: `displayd`, экранный сервер, и `windemo`,
+  пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
+  собирается без них). Протокол — `proto/src/lib.rs`, экран —
+  `FBIOC_ATTACH/PRESENT/SHOWN` (`fb_ioc.h`). Rust собирает `port/rust/cargo`:
+  `std` полная, потоков нет, LTO нет. Запуск из консоли —
+  `displayd & sleep 1; windemo`, выход — Ctrl-Alt-Backspace. Стенд —
+  `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
+  счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
 - Нет: USB-клавиатуры (только если прошивка выдаёт её за PS/2), NVMe,
   сети, ACPI (выключения), IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
-UEFI и BIOS», «x86_64: экран и клавиатура» и «x86_64: диск».
+UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск» и
+«x86_64: программы на Rust и экранный сервер».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от

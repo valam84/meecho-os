@@ -45,7 +45,10 @@ typedef struct vir_region {
 	int		id;     /* unique id */
 
 	union {
-		phys_bytes phys;	/* VR_DIRECT */
+		struct {
+			phys_bytes phys;
+			endpoint_t mapper;	/* who asked for the mapping */
+		} direct;		/* VR_DIRECT */
 		struct {
 			endpoint_t ep;
 			vir_bytes vaddr;

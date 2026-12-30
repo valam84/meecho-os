@@ -219,7 +219,9 @@ int mem_cow(struct vir_region *region,
         struct phys_region *ph, phys_bytes new_page_cl, phys_bytes new_page);
 
 /* mem_directphys.c */
-void phys_setphys(struct vir_region *vr, phys_bytes startaddr);
+void phys_setphys(struct vir_region *vr, phys_bytes startaddr,
+	endpoint_t mapper);
+int phys_mapped_by(struct vir_region *vr, endpoint_t who);
 
 /* mem_shared.c */
 void shared_setsource(struct vir_region *vr, endpoint_t ep, struct vir_region *src);

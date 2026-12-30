@@ -7,6 +7,9 @@
   "dynamic-linking": false,
   "eh-frame-header": false,
   "has-thread-local": true,
+  "late-link-args": {
+    "gnu-cc": ["-Wl,-Bstatic", "-lm", "-lc"]
+  },
   "linker": "x86_64-elf64-minix-gcc",
   "linker-flavor": "gnu-cc",
   "llvm-target": "x86_64-unknown-netbsd",

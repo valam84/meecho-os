@@ -27,6 +27,11 @@ screen = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(screen)
 suite, WORK = screen.suite, screen.WORK
 
+BODY = "283142"		# of windemo's opaque windows
+# USB usages, on their page.
+KEY = {c: 7 << 16 | 4 + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")}
+KEY.update(shift=7 << 16 | 0xe1, alt=7 << 16 | 0xe2)
+
 
 def make_disk():
 	os.makedirs(WORK, exist_ok=True)
@@ -113,96 +118,164 @@ def steps(m):
 	m.expect(w - 1, h - 1)
 	yield "the pointer goes where the mouse says, and leaves nothing behind"
 
-	# The windows: 460x280, the first 96 up and left of the middle, the
-	# second 48 further down and right (Desk::create_surface).
-	x1, y1 = (w - 460) // 2 - 96, (h - 280) // 2 - 96
+	# The windows of windemo: 460x260 of content under a bar of 34, each 48
+	# further down and right (Desk::create_window).  Every third is glass.
+	def content(n):
+		step = (n - 1) * 48 - 96
+		return [(w - 460) // 2 + step, (h - 294) // 2 + step + 34]
+
 	m.key("ctrl-alt-backspace")
 	m.wait(r"^# ?$")
-	m.type("displayd -v 2>d& sleep 3; windemo -v>w&\n")
-	m.expect(w // 2, h // 2)
-	body = x1 + 300, y1 + 220
+	m.type("on() { while ! grep -q \"key: $1, p.*true\" w; do sleep 1; "
+	    "done; }\n")
+	m.type("server() { for S in $(grep 'is process' d); do :; done; "
+	    "echo $S; }\n")
+	m.type("clear; displayd -v 2>d& sleep 3; windemo -n 3 -v>w & P=$!; "
+	    "sleep 1; on %d; kill -SEGV $(server); on %d; kill -STOP $P; "
+	    "wait; echo over\n" % (KEY["x"], KEY["z"]))
+	at = {n: content(n) for n in (1, 2, 3)}
+	body = at[1][0] + 200, at[1][1] + 8	# of the first, bare of text
 	bare = m.color(*body)
-	m.until("no windows", lambda: m.color(*body) != bare)
-	time.sleep(.5)
-	m.move(-3000, -3000)
-	m.move(x1 + 100, y1 + 30)
-	time.sleep(.3)
-	m.key("a", "shift-b")
-	time.sleep(.2)
-	m.mon("mouse_move 0 0 1")
-	m.mon("mouse_button 1")
-	time.sleep(.3)
-	m.shot("window-1")
-	m.mon("mouse_button 0")
-	m.move(460, 200)
-	time.sleep(.3)
+	m.until("no windows", lambda: m.color(*body) == BODY)
+	time.sleep(2)
+	m.shot("windows")
+	yield "three windows, one of glass"
+
+	def go(x, y):
+		m.move(-3000, -3000)
+		m.move(x, y)
+		time.sleep(.3)
+
+	def click(n=1):
+		for _ in range(n):
+			m.mon("mouse_button 1")
+			time.sleep(.05)
+			m.mon("mouse_button 0")
+			time.sleep(.05)
+
+	def drag(x, y, dx, dy):
+		go(x, y)
+		m.mon("mouse_button 1")
+		m.move(dx, dy)
+		time.sleep(.5)
+		m.mon("mouse_button 0")
+		time.sleep(.5)
+
+	m.key("a", "shift-b")		# to the last to come, the third
+	go(at[1][0] + 20, at[1][1] + 200)
+	m.mon("mouse_move 0 0 1")	# to the one under the pointer
+	click()				# and now the keyboard is its
 	m.key("c")
+	m.key("alt-tab", "d")		# back to the third
+	time.sleep(.5)
+	yield "a click and Alt-Tab choose"
+
+	# By its bar, from the third's shadow into the open.
+	drag(at[1][0] + 200, at[1][1] - 17, -300, -120)
+	at[1] = [at[1][0] - 300, at[1][1] - 120]
+	m.until("not moved", lambda: m.color(at[1][0] + 200, at[1][1] + 8)
+	    == BODY and m.color(at[1][0] + 440, at[1][1] + 250) == BODY)
+	# By its corner.
+	drag(at[1][0] + 462, at[1][1] + 262, 120, 80)
+	m.until("not grown", lambda: m.color(at[1][0] + 540, at[1][1] + 300)
+	    == BODY)
+	m.shot("moved")
+	yield "moved by the bar, grown by the corner"
+
+	go(at[1][0] + 200, at[1][1] - 17)
+	click(2)
+	m.until("not over the screen", lambda: m.color(3, h - 3) == BODY and
+	    m.color(w - 3, 40) == BODY)
+	time.sleep(1)
+	m.shot("maximised")
+	go(300, 17)
+	click(2)
+	m.until("not back", lambda: m.color(w - 3, 40) != BODY and
+	    m.color(at[1][0] + 540, at[1][1] + 300) == BODY)
+	time.sleep(1)
+	yield "a double click fills the screen, another gives it back"
+
+	# The server falls; the windows come back to where they were.
+	go(at[1][0] + 20, at[1][1] + 200)
+	m.key("x")
 	time.sleep(.3)
-	m.shot("window-2")
-	m.move(-3000, -3000)
-	m.key("d")
-	time.sleep(.3)
-	yield "two windows"
+	before = m.picture()
+	m.until("it has not fallen", lambda: m.picture() != before, 30)
+	time.sleep(5)
+	m.shot("risen")
+	m.until("no windows after the fall", lambda: m.color(at[1][0] + 540,
+	    at[1][1] + 300) == BODY)
+	go(at[1][0] + 20, at[1][1] + 200)
+	m.until("not as before the fall", lambda: m.picture() == before)
+	yield "the server fallen: another shows the same picture"
+
+	# A program that has stopped: told of, moved, ended.
+	m.key("z")
+	time.sleep(3)
+	click()
+	m.until("not seen to hang", lambda: m.color(at[1][0] + 540,
+	    at[1][1] + 300) not in (BODY, bare), 20)
+	time.sleep(.5)
+	m.shot("hangs")
+	drag(at[1][0] + 200, at[1][1] - 17, 60, 60)
+	at[1] = [at[1][0] + 60, at[1][1] + 60]
+	m.shot("hangs-moved")
+	go(at[1][0] + 580 - 4 - 19, at[1][1] - 17)
+	click()
+	x, y = w // 2, h // 2
+	go(x, y)
+	m.expect(x, y)
+	yield "a program that hangs is dimmed, moved and ended"
 
 	# The keyboard is the server's: the way to the shell is out of it.
 	m.key("ctrl-alt-backspace")
-	time.sleep(1)
-	m.type("\n")		# the clients' last words are after the prompt
-	m.wait(r"^# ?$")
-	m.type("clear; cat d; jobs\n")
+	m.wait(r"^over$")
+	m.type("clear; cat d\n")
 	t = m.wait(r"^displayd: from input to the screen .*")
 	m.shot("report")
 	print(re.search(r"^displayd: .* frames[\s\S]*times", t, re.M).group(0))
 	yield "Ctrl-Alt-Backspace gives the console back"
 
 	m.type("clear; grep -v Pointer w\n")
-	t = m.wait(r"mods: \d+ \}\n# ?$")
+	time.sleep(1)
+	t = m.wait(r"^# ?$")
 	m.shot("events")
-	got = [(int(s), k, rest) for k, s, rest in re.findall(
-	    r"(Focus|Button|Wheel|Key) \{ surface: (\d), time: \d+, "
-	    r"([^}]*)\}", t)]
-	focus, heard = 0, []
-	for n, kind, rest in got:
-		if kind == "Focus":
-			focus = n if "gained: true" in rest else 0
-			continue
-		if n != focus:
-			raise RuntimeError("not to the focus:\n" + t)
-		heard.append((n, kind, re.sub(r", mods.*|, x:.*| $", "", rest)
-		    + ("+" if "mods: 1" in rest else "")))
-	key = "key: %d, pressed: %s"
-	want = [(1, "Key", key % (458756, "true")),
-	    (1, "Key", key % (458756, "false")),
-	    (1, "Key", key % (458977, "true") + "+"),
-	    (1, "Key", key % (458757, "true") + "+"),
-	    (1, "Key", key % (458757, "false") + "+"),
-	    (1, "Key", key % (458977, "false")),
-	    (1, "Wheel", "dx: 0, dy: 120"),
-	    (1, "Button", "button: 1, pressed: true"),
-	    (1, "Button", "button: 1, pressed: false"),
-	    (2, "Key", key % (458758, "true")),
-	    (2, "Key", key % (458758, "false")),
-	    # Over the background it stays with the last one passed.
-	    (1, "Key", key % (458759, "true")),
-	    (1, "Key", key % (458759, "false"))]
-	# Then Ctrl and Alt, on their way to the server's own key.
-	if heard[:len(want)] != want or len(heard) != len(want) + 2:
+	got = re.findall(r"(Wheel|Button|Key) \{ surface: (\d), "
+	    r"time: \d+, (.*?) \}", t)
+	heard = [(int(n), kind, rest) for kind, n, rest in got]
+	def key(name, down, mods=0):
+		return "key: %d, pressed: %s, mods: %d" % (KEY[name],
+		    str(down).lower(), mods)
+	want = [(3, "Key", key("a", True)), (3, "Key", key("a", False)),
+	    (3, "Key", key("shift", True, 1)), (3, "Key", key("b", True, 1)),
+	    (3, "Key", key("b", False, 1)), (3, "Key", key("shift", False)),
+	    (1, "Wheel", "dx: 0, dy: 120")]
+	if heard[:len(want)] != want:
 		raise RuntimeError("other events:\n%s\n%s" % (heard, t))
-	times = [int(v) for v in re.findall(r"time: (\d+)", t)]
-	if times != sorted(times):
-		raise RuntimeError("out of order:\n" + t)
-	yield "keys, wheel and buttons to the window under the pointer"
+	rest = heard[len(want):]
+	keys = [(n, r) for n, k, r in rest if k == "Key" and "true" in r]
+	if keys[:3] != [(1, key("c", True)), (1, key("alt", True, 4)),
+	    (3, key("d", True))]:
+		raise RuntimeError("other keys:\n%s\n%s" % (keys, t))
+	yield "keys, wheel and buttons reach the right window"
 
+	body = content(1)[0] + 200, content(1)[1] + 8
 	m.type("clear; displayd -v -t 25 2>d & "
-	    "sleep 3; windemo & P=$!; sleep 6; kill -9 $P; wait\n")
-	m.until("no windows", lambda: m.color(*body) not in (bare, "1d2330"))
+	    "sleep 3; windemo -n 1 & P=$!; sleep 6; kill -9 $P; wait\n")
+	m.until("no windows", lambda: m.color(*body) == BODY)
 	m.expect(w // 2, h // 2, 20)
 	yield "a client killed: its windows go and nothing else"
 
 	m.wait(r"^# ?$", 40)
 	m.type("clear; displayd & sleep 3; kill -9 $!; echo back\n")
 	m.wait(r"^back$", 20)
-	yield "the server killed: the console is back"
+	yield "the keeper killed: the console is back"
+
+	m.type("clear; rm d; displayd -v 2>d & P=; for i in 1 2 3 4 5; do "
+	    "while [ \"$(server)\" = \"$P\" ]; do sleep 1; done; P=$(server); "
+	    "kill -SEGV $P; done; wait; cat d\n")
+	m.wait(r"has fallen 5 times", 60)
+	yield "five falls in a row: the console is back"
 
 	m.type("clear; displayd -v -t 12 2>d & sleep 2; windemo -a -n 1 -t 8 "
 	    ">w; wait; cat w d\n")

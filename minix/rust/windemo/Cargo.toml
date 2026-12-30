@@ -6,4 +6,6 @@ license.workspace = true
 
 [dependencies]
 meecho-display = { path = "../client" }
+meecho-palette = { path = "../palette" }
 meecho-raster = { path = "../raster" }
+meecho-text = { path = "../text" }

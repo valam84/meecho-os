@@ -9,6 +9,8 @@
 # uses it.  Remade when rustc, a patch, rt.c or the target file is newer.
 # Needs the cross toolchain and DESTDIR of port/build-amd64.sh, for libc.
 set -euo pipefail
+# The caller may be building something of its own somewhere else.
+unset CARGO_TARGET_DIR
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${MEECHO_RUST:-$HOME/meecho-rust}

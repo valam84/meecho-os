@@ -264,21 +264,86 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// A straight colour through a stencil of coverages, 0 to 255, `width` in
-    /// a row, with its corner at (x, y).
-    pub fn tint(&mut self, stencil: &[u8], width: i32, x: i32, y: i32, clip: Rect, color: u32) {
-        let Some(height) = stencil.len().checked_div(width.max(0) as usize) else { return };
-        let r = Rect::new(x, y, width, height as i32).intersect(&clip).intersect(&self.bounds());
+    /// A straight colour, `opacity` of 255 of it, through a stencil.
+    pub fn tint(&mut self, s: &Stencil, x: i32, y: i32, clip: Rect, color: u32, opacity: u32) {
+        let r = s.bounds().moved(x, y).intersect(&clip).intersect(&self.bounds());
         for row in r.y..r.bottom() {
-            let from = (row - y) as usize * width as usize + (r.x - x) as usize;
-            let to = self.row(row, r.x, r.right());
-            for (d, a) in to.iter_mut().zip(&stencil[from..]) {
+            let mask = s.row(row - y, r.x - x);
+            for (d, a) in self.row(row, r.x, r.right()).iter_mut().zip(mask) {
                 if *a != 0 {
-                    *d = over(premultiply(color, *a as u32), *d);
+                    *d = over(premultiply(color, div255(*a as u32 * opacity)), *d);
                 }
             }
         }
     }
+
+    /// `image` with its corner at `at`, through a stencil with its corner at
+    /// (x, y).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_masked(
+        &mut self,
+        image: &Image,
+        at: (i32, i32),
+        s: &Stencil,
+        x: i32,
+        y: i32,
+        clip: Rect,
+        opacity: u32,
+    ) {
+        let r = s.bounds().moved(x, y).intersect(&clip).intersect(&self.bounds());
+        let r = r.intersect(&image.bounds().moved(at.0, at.1));
+        let solid = if image.alpha { 0 } else { 0xff00_0000 };
+        for row in r.y..r.bottom() {
+            let from = (row - at.1) as usize * image.stride + (r.x - at.0) as usize;
+            let mask = s.row(row - y, r.x - x);
+            for (i, (d, a)) in self.row(row, r.x, r.right()).iter_mut().zip(mask).enumerate() {
+                // SAFETY: r is inside the image.
+                let p = unsafe { image.ptr.add(from + i).read() } | solid;
+                *d = over(fade(p, div255(*a as u32 * opacity)), *d);
+            }
+        }
+    }
+}
+
+/// Coverages, 0 to 255, row after row: a shape without a colour.
+#[derive(Clone, Copy)]
+pub struct Stencil<'a> {
+    coverage: &'a [u8],
+    width: i32,
+    height: i32,
+}
+
+impl<'a> Stencil<'a> {
+    pub fn new(coverage: &'a [u8], width: i32) -> Stencil<'a> {
+        let width = width.max(0);
+        let height = coverage.len().checked_div(width as usize).unwrap_or(0) as i32;
+        Stencil { coverage, width, height }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.height)
+    }
+
+    /// From (x, y) to the end of the row; both are inside.
+    fn row(&self, y: i32, x: i32) -> &'a [u8] {
+        let from = y as usize * self.width as usize;
+        &self.coverage[from + x as usize..from + self.width as usize]
+    }
+}
+
+/// v / 255, rounded, for products of two numbers up to 255.
+#[inline(always)]
+fn div255(v: u32) -> u32 {
+    let t = v + 128;
+    (t + (t >> 8)) >> 8
 }
 
 /// `src`, premultiplied, over `dst`.

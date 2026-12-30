@@ -7,7 +7,7 @@ mod font;
 
 pub use font::Font;
 
-use meecho_raster::{Canvas, Rect};
+use meecho_raster::{Canvas, Rect, Stencil};
 use std::collections::HashMap;
 
 /// Glyphs begin at a quarter of a pixel: at small sizes whole ones make
@@ -82,7 +82,8 @@ impl Face {
                 fill::glyph(&font.outline(glyph), scale, part as f32 / STEPS as f32)
             });
             if g.width > 0 {
-                c.tint(&g.coverage, g.width, at + g.x, base + g.y, clip, color);
+                let shape = Stencil::new(&g.coverage, g.width);
+                c.tint(&shape, at + g.x, base + g.y, clip, color, 255);
             }
             pen += self.font.advance(glyph) * self.scale;
         }

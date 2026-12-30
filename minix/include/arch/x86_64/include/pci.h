@@ -122,6 +122,8 @@ Created:	Jan 2000 by Philip Homburg <philip@cs.vu.nl>
 							 * in native mode.
 							 */
 
+#define PCI_BCR_DISPLAY		0x03	/* Display class */
+
 /* Device type values as ([PCI_BCR] << 16) | ([PCI_SCR] << 8) | [PCI_PIFR] */
 #define PCI_T3_VGA_OLD		0x000100	/* OLD VGA class code */
 #define	PCI_T3_RAID		0x010400	/* RAID controller */

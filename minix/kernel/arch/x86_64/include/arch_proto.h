@@ -104,6 +104,14 @@ void context_stop_idle(void);
 /* i8259.c */
 void pic_dispatch(int irq);
 
+/* lapic.c */
+phys_bytes lapic_window(phys_bytes *pa, vir_bytes *va);
+void lapic_init(void);
+void lapic_mask(int irq);
+void lapic_unmask(int irq);
+void lapic_ack(void);
+void lapic_dispatch(int irq);
+
 /* fbcon_mb.c: the frame buffer of the kernel's console (kernel/fbcon.h) */
 void fbcon_init(const kinfo_t *cbi);
 phys_bytes fbcon_window(phys_bytes *pa, vir_bytes *va);

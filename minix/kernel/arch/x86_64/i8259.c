@@ -1,9 +1,8 @@
 /*
  * The pair of 8259 interrupt controllers: sixteen lines, one CPU.
  *
- * Every PC still has them or something that behaves like them.  The I/O
- * APICs, which bring more lines and message-signalled interrupts, come with
- * the local APIC and the other processors.
+ * Every PC still has them or something that behaves like them.  IRQs above
+ * theirs are messages to the local APIC (lapic.c), which this file passes on.
  */
 
 #include "kernel/kernel.h"
@@ -47,12 +46,16 @@ intr_init(const int auto_eoi)
 	write_masks(0);
 	write_masks(8);
 
+	lapic_init();
+
 	return OK;
 }
 
 void
 hw_intr_mask(int irq)
 {
+	if (irq >= MSI_IRQ_FIRST)
+		lapic_mask(irq);
 	if (irq >= NR_PIC_LINES)
 		return;
 	pic_masked |= 1 << irq;
@@ -62,6 +65,8 @@ hw_intr_mask(int irq)
 void
 hw_intr_unmask(int irq)
 {
+	if (irq >= MSI_IRQ_FIRST)
+		lapic_unmask(irq);
 	if (irq >= NR_PIC_LINES)
 		return;
 	pic_masked &= ~(1 << irq);
@@ -79,6 +84,10 @@ hw_intr_disable_all(void)
 void
 hw_intr_ack(int irq)
 {
+	if (irq >= NR_PIC_LINES) {
+		lapic_ack();
+		return;
+	}
 	if (irq >= 8)
 		outb(INT2_CTL, END_OF_INT);
 	outb(INT_CTL, END_OF_INT);
@@ -90,6 +99,14 @@ hw_intr_ack(int irq)
 void
 pic_dispatch(int irq)
 {
+	if (irq >= NR_PIC_LINES) {
+		if (irq >= MSI_IRQ_FIRST)
+			lapic_dispatch(irq);
+		else
+			lapic_ack();	/* a vector nobody was given */
+		return;
+	}
+
 	/*
 	 * The last line of each controller doubles as "something was there
 	 * and has gone".  Then the line is not in service and must not be

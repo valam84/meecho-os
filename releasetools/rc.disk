@@ -1,0 +1,147 @@
+#!/bin/sh
+# /etc/rc of the disk root.  The ramdisk's rc has started the disk driver,
+# mounted this file system over / and mounted procfs; init runs this, and
+# when it returns, starts the sessions listed in /etc/ttys.  Everything
+# but the network is brought up by the kernel and RS before this runs.
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+export PATH
+
+# Маска прав по умолчанию: её не ставит никто (см. комментарий в
+# etc/profile), и без этой строки службы, запущенные отсюда, - в том
+# числе sshd - создают файлы доступными на запись всем.
+umask 022
+
+echo "Root is on `sysenv rootdevname`."
+
+# The source of randomness.  Nothing before this point needs one, and
+# several things after it do - the first being the secret behind TCP
+# initial sequence numbers, further along ssh.
+minix-service up /service/random -dev /dev/random ||
+    echo "WARNING: no random device"
+
+# Локальные сокеты (AF_UNIX). Их даёт отдельная служба, и без неё
+# socketpair(2) отказывает с ENOENT - VFS просто некому передать домен
+# LOCAL. Нашлось на sshd: он заводит socketpair, чтобы разговаривать со
+# своим sshd-session, и без него соединение рвётся сразу после установки
+# TCP - "reexec socketpair: No such file or directory" в его отладке и
+# "kex_exchange_identification: Connection reset" у клиента.
+minix-service up /service/uds ||
+    echo "WARNING: no local (AF_UNIX) sockets"
+
+# Псевдотерминалы. Интерактивной сессии по ssh без них не будет: шеллу
+# нужен управляющий терминал, а openpty(3) берёт его у этого драйвера.
+# gid - группа tty, её получают узлы /dev/pts/N (как в etc/usr/rc).
+minix-service up /service/pty -dev /dev/ptyp0 \
+    -args "gid=$(stat -f %g /dev/ptmx)" ||
+    echo "WARNING: no pseudo terminals"
+
+# Unix98 ones too: /dev/ptmx and its slaves on ptyfs.  posix_openpt(3)
+# needs them - foot does (stage 11.4) - and openpty(3) prefers them, falling
+# back to the pairs above when ptyfs is not there.  The label is "ptyfs"
+# because pty finds the file system by it in DS.
+if [ -x /service/ptyfs ]
+then
+	mount -t ptyfs -o rslabel=ptyfs none /dev/pts >/dev/null ||
+	    echo "WARNING: no Unix98 pseudo terminals"
+fi
+
+# The device name database.  devname(3) - ps(1)'s TTY column, w, who -
+# looks a device number up there, and without it walks /dev and stats
+# every node, once per process: one `ps -ax` was 19 s under TCG (O55).
+# NetBSD's rc.d/sysdb does the same: only when /dev is newer.
+if [ -x /usr/sbin/dev_mkdb ] &&
+   { [ ! -f /var/run/dev.cdb ] || [ /dev -nt /var/run/dev.cdb ]; }
+then
+	/usr/sbin/dev_mkdb || echo "WARNING: dev_mkdb failed"
+fi
+
+# Networking (8.4).  The driver first: LWIP watches DS for "drv.net.*" and
+# would pick up a driver started later just as well, but starting it first
+# means the interface is there by the time this script configures it.
+#
+# Which driver, the same way the disk says which one it has: the machine is
+# named in the boot arguments rather than guessed at.  QEMU has a virtio
+# transport, the CB2 has a Synopsys controller behind Rockchip glue, and a
+# driver that does not find its node in the device tree fails loudly rather
+# than quietly doing nothing.
+if sysenv netdrv >/dev/null
+then	netdrv="`sysenv netdrv`"
+else	netdrv=virtio_net
+fi
+
+if [ -x "/service/$netdrv" ]
+then
+	minix-service up "/service/$netdrv" -label "${netdrv}_0" -args instance=0 || echo "WARNING: no network driver"
+	minix-service up /service/lwip -dev /dev/bpf || echo "WARNING: no network stack"
+
+	# The interface is looked for in the list rather than named: the
+	# name LWIP gives an ethernet interface comes from the driver
+	# label, and this script has no business knowing how that is spelt.
+	netif=
+	for i in `ifconfig -l 2>/dev/null`
+	do
+		if [ "$i" != lo0 ]
+		then	netif="$i"
+			break
+		fi
+	done
+	ifconfig lo0 inet 127.0.0.1 up 2>/dev/null
+	if [ -n "$netif" ]
+	then
+		# Ask the network what this machine is called, and fall back
+		# to the addresses QEMU's user-mode networking hands out
+		# anyway - the guest is 10.0.2.15, the gateway and the DNS
+		# forwarder are .2 and .3.  The fallback is worth keeping
+		# even though slirp runs a DHCP server of its own: it is
+		# what makes "the lease did not arrive" visible as itself
+		# rather than as a machine with no address and no reason.
+		ifconfig "$netif" up
+		leased=
+		if [ -x /sbin/dhcpcd ]
+		then
+			echo "Asking for an address on $netif"
+			if dhcpcd -q -t 20 "$netif"
+			then	leased=yes
+			fi
+		fi
+		if [ -z "$leased" ]
+		then
+			ifconfig "$netif" inet 10.0.2.15 netmask 255.255.255.0 up
+			route -q add default 10.0.2.2
+			echo "No lease on $netif: static 10.0.2.15, gateway 10.0.2.2"
+		else
+			echo "Leased on $netif:"
+			ifconfig "$netif" | grep 'inet '
+		fi
+
+		# The secret behind TCP initial sequence numbers.  Without
+		# one the stack numbers its connections from a known start,
+		# which is what makes them guessable from off the machine.
+		# An attempt, not a requirement: the only entropy source on
+		# this port is interrupt timing, a machine this quiet has
+		# almost none, and /dev/random is usually still unseeded
+		# here.  Waiting for it would hold up every boot.
+		isnlen=`sysctl -n net.inet.tcp.isn_secret |
+		    awk '{print length/2}'`
+		isn=`dd if=/dev/random bs=$isnlen count=1 2>/dev/null |
+		    hexdump -v -e '/1 "%02x"'`
+		if [ -n "$isn" ]
+		then	sysctl -qw net.inet.tcp.isn_secret=$isn
+		fi
+	else
+		echo "WARNING: no network interface"
+	fi
+fi
+
+# The CA store for TLS clients (libfetch, and so pkg_add and ftp).  The
+# bundle itself is installed under /usr/share/certs; what /etc/openssl/certs
+# holds are hash links into it plus one concatenated file, and certctl(8)
+# makes those from certs.conf.  Once, on the first boot: it takes a few
+# seconds of openssl(1) per certificate and nothing changes afterwards.
+if [ -x /usr/sbin/certctl ] && [ ! -f /etc/openssl/certs/ca-certificates.crt ]
+then
+	echo "Building the CA certificate store"
+	/usr/sbin/certctl rehash || echo "WARNING: certctl failed"
+fi
+
+exit 0

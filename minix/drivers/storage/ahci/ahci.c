@@ -190,6 +190,11 @@ static int ahci_instance;			/* driver instance number */
 
 static int ahci_verbose;			/* verbosity level (0..4) */
 
+/* With disk_ro=1 no disk is written to, whoever asks: for a system that was
+ * started just to look at somebody's machine.
+ */
+static int ahci_readonly;
+
 /* Timeout-related values. */
 static clock_t ahci_spinup_timeout;
 static clock_t ahci_device_timeout;
@@ -752,6 +757,9 @@ static int gen_set_wcache(struct port_state *ps, int enable)
 	/* Write caches are not mandatory. */
 	if (!(ps->flags & FLAG_HAS_WCACHE))
 		return EINVAL;
+
+	if (ps->flags & FLAG_READONLY)
+		return EACCES;
 
 	/* Disabling the write cache causes a (blocking) cache flush. Cache
 	 * flushes may take much longer than regular commands.
@@ -1415,6 +1423,9 @@ static void port_id_check(struct port_state *ps, int success)
 	/* The device has been identified successfully, and hence usable. */
 	ps->state = STATE_GOOD_DEV;
 
+	if (ahci_readonly)
+		ps->flags |= FLAG_READONLY;
+
 	/* Print some information about the device. */
 	if (ahci_verbose >= V_INFO) {
 		printf("%s: ATA%s, ", ahci_portname(ps),
@@ -1582,8 +1593,11 @@ static void port_dev_check(struct port_state *ps)
 			return;
 		}
 
-		/* A device is present and initialized, but not ready. */
+		/* A device is present and initialized, but not ready.  Whoever
+		 * is waiting to open it must hear so.
+		 */
 		ps->state = STATE_BAD_DEV;
+		ps->flags &= ~FLAG_BUSY;
 		port_write(ps, AHCI_PORT_IE, AHCI_PORT_IE_PRCE);
 	} else {
 		/* A device may or may not be present, but it does not appear
@@ -1745,18 +1759,28 @@ static void port_timeout(int arg)
 	 * detection and only look for hot plug events from now on.
 	 */
 	if (ps->state == STATE_SPIN_UP) {
-		/* One exception: if the PCS interrupt bit is set here, then we
-		 * are probably running on VirtualBox, which is currently not
-		 * always raising interrupts when setting interrupt bits (!).
+		/* Look as well as listen.  QEMU reports the link in SSTS and
+		 * never raises PCS after a reset, and VirtualBox sets the PCS
+		 * bit without always raising the interrupt.  Looking on every
+		 * tick finds such a device at once, not at the end of the
+		 * spin-up time.
 		 */
-		if (port_read(ps, AHCI_PORT_IS) & AHCI_PORT_IS_PCS) {
-			dprintf(V_INFO, ("%s: bad controller, no interrupt\n",
+		if ((port_read(ps, AHCI_PORT_IS) & AHCI_PORT_IS_PCS) ||
+		    (port_read(ps, AHCI_PORT_SSTS) & AHCI_PORT_SSTS_DET_MASK)
+		    == AHCI_PORT_SSTS_DET_PHY) {
+			dprintf(V_DEV, ("%s: device found by looking\n",
 				ahci_portname(ps)));
 
 			ps->state = STATE_WAIT_DEV;
 			ps->left = ahci_device_checks;
 
 			port_dev_check(ps);
+
+			return;
+		} else if (ps->left > 0) {
+			ps->left--;
+			set_timer(&ps->cmd_info[0].timer, ahci_device_delay,
+				port_timeout, BUILD_ARG(ps - port_state, 0));
 
 			return;
 		} else {
@@ -2011,7 +2035,8 @@ static void port_init(struct port_state *ps)
 	/* Trigger a port reset. */
 	port_hardreset(ps);
 
-	set_timer(&ps->cmd_info[0].timer, ahci_spinup_timeout,
+	ps->left = ahci_spinup_timeout / ahci_device_delay;
+	set_timer(&ps->cmd_info[0].timer, ahci_device_delay,
 		port_timeout, BUILD_ARG(ps - port_state, 0));
 }
 
@@ -2050,6 +2075,17 @@ static void ahci_reset(void)
 	/* Reset the HBA. Do not enable AHCI mode afterwards.
 	 */
 	u32_t ghc;
+
+	/* A PC's firmware may still be driving the controller from its system
+	 * management mode.  Ask for it; if the firmware does not let go in the
+	 * time the specification gives it, take it all the same.
+	 */
+	if (hba_read(AHCI_HBA_CAP2) & AHCI_HBA_CAP2_BOH) {
+		hba_write(AHCI_HBA_BOHC,
+			hba_read(AHCI_HBA_BOHC) | AHCI_HBA_BOHC_OOS);
+		SPIN_UNTIL(!(hba_read(AHCI_HBA_BOHC) & AHCI_HBA_BOHC_BOS),
+			HANDOFF_DELAY);
+	}
 
 	ghc = hba_read(AHCI_HBA_GHC);
 
@@ -2090,7 +2126,8 @@ static void ahci_init(int devind)
 	hba_state.nr_ports = (size - AHCI_MEM_BASE_SIZE) / AHCI_MEM_PORT_SIZE;
 
 	/* Map the register area into local memory. */
-	hba_state.base = (u32_t *) vm_map_phys(SELF, (void *) base, size);
+	hba_state.base = (u32_t *) vm_map_phys(SELF, (void *)(vir_bytes) base,
+		size);
 	hba_state.size = size;
 	if (hba_state.base == MAP_FAILED)
 		panic("unable to map HBA memory");
@@ -2199,11 +2236,14 @@ static void ahci_intr(unsigned int UNUSED(mask))
 	u32_t mask;
 	int r, port;
 
-	/* Handle an interrupt for each port that has the interrupt bit set. */
-	mask = hba_read(AHCI_HBA_IS);
-
-	for (port = 0; port < hba_state.nr_ports; port++) {
-		if (mask & (1 << port)) {
+	/* Handle an interrupt for each port that has the interrupt bit set.
+	 * Until none has: with message-signalled interrupts, a port that
+	 * raises its bit again before we clear it says so only here.  Not
+	 * forever, though: a bit that will not go is for the timeouts.
+	 */
+	for (r = 0; r < 16 && (mask = hba_read(AHCI_HBA_IS)) != 0; r++) {
+	    for (port = 0; port < hba_state.nr_ports; port++) {
+		if (mask & (1U << port)) {
 			ps = &port_state[port];
 
 			port_intr(ps);
@@ -2215,10 +2255,11 @@ static void ahci_intr(unsigned int UNUSED(mask))
 					FLAG_SUSPENDED)
 				blockdriver_mt_wakeup(ps->cmd_info[0].tid);
 		}
-	}
+	    }
 
-	/* Clear the bits that we processed. */
-	hba_write(AHCI_HBA_IS, mask);
+	    /* Clear the bits that we processed. */
+	    hba_write(AHCI_HBA_IS, mask);
+	}
 
 	/* Reenable the interrupt. */
 	if ((r = sys_irqenable(&hba_state.hook_id)) != OK)
@@ -2245,6 +2286,10 @@ static void ahci_get_params(void)
 	v = V_ERR;
 	(void) env_parse("ahci_verbose", "d", 0, &v, V_NONE, V_REQ);
 	ahci_verbose = (int) v;
+
+	v = 0;
+	(void) env_parse("disk_ro", "d", 0, &v, 0, 1);
+	ahci_readonly = (int) v;
 
 	/* Initialize timeout-related values. */
 	for (i = 0; i < sizeof(ahci_timevar) / sizeof(ahci_timevar[0]); i++) {
@@ -2615,6 +2660,9 @@ static ssize_t ahci_transfer(devminor_t minor, int do_write, u64_t position,
 
 	if (count > NR_IOREQS)
 		return EINVAL;
+
+	if (do_write && (ps->flags & FLAG_READONLY))
+		return EACCES;
 
 	/* Check for basic end-of-partition condition: if the start position of
 	 * the request is outside the partition, return success immediately.

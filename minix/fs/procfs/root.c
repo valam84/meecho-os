@@ -2,7 +2,7 @@
 
 #include "inc.h"
 
-#if defined (__i386__)
+#if defined(__i386__) || defined(__x86_64__)
 #include <machine/pci.h>
 #endif
 #include <minix/dmap.h>
@@ -13,7 +13,7 @@ static void root_uptime(void);
 static void root_loadavg(void);
 static void root_kinfo(void);
 static void root_meminfo(void);
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
 static void root_pci(void);
 #endif
 static void root_dmap(void);
@@ -27,7 +27,7 @@ struct file root_files[] = {
 	{ "loadavg",	REG_ALL_MODE,	(data_t) root_loadavg	},
 	{ "kinfo",	REG_ALL_MODE,	(data_t) root_kinfo	},
 	{ "meminfo",	REG_ALL_MODE,	(data_t) root_meminfo	},
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
 	{ "pci",	REG_ALL_MODE,	(data_t) root_pci	},
 #endif
 	{ "dmap",	REG_ALL_MODE,	(data_t) root_dmap	},
@@ -123,7 +123,7 @@ root_meminfo(void)
 	    vsi.vsi_free, vsi.vsi_largest, vsi.vsi_cached);
 }
 
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
 /*
  * Print information about PCI devices present in the system.
  */
@@ -135,6 +135,15 @@ root_pci(void)
 	char *slot_name, *dev_name;
 	int r, devind;
 	static int first = TRUE;
+	endpoint_t pci;
+
+	/*
+	 * The PCI service may not be running: on x86_64 it starts only when
+	 * a disk is asked for.  pci_init() panics without it, so ask first;
+	 * the file is then simply empty.
+	 */
+	if (first && ds_retrieve_label_endpt("pci", &pci) != OK)
+		return;
 
 	/* This should be taken care of behind the scenes by the PCI lib. */
 	if (first) {
@@ -164,7 +173,7 @@ root_pci(void)
 		r = pci_next_dev(&devind, &vid, &did);
 	}
 }
-#endif /* defined(__i386__) */
+#endif /* defined(__i386__) || defined(__x86_64__) */
 
 /*
  * Print a list of drivers that have been assigned major device numbers.

@@ -21,6 +21,9 @@ Created:	Jan 2000 by Philip Homburg <philip@cs.vu.nl>
 #include <dev/pci/pci_verbose.h>
 
 #include <pci.h>
+#ifdef __x86_64__
+#include <machine/interrupt.h>
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -72,6 +75,8 @@ static struct pcidev
 	u16_t pd_sub_vid;
 	u16_t pd_sub_did;
 	u8_t pd_ilr;
+	u8_t pd_msi;	/* config offset of the MSI capability, or zero */
+	u8_t pd_msi_irq;	/* the IRQ its messages are; once given, kept */
 
 	u8_t pd_inuse;
 	endpoint_t pd_proc;
@@ -1003,6 +1008,121 @@ record_irq(int devind)
 }
 
 /*===========================================================================*
+ *				MSI helpers				     *
+ *===========================================================================*/
+/*
+ * Message-signalled interrupts, where the kernel can take them (x86_64: see
+ * msi_address in struct machine and kernel/arch/x86_64/lapic.c).
+ *
+ * They are preferred to the interrupt pin whenever the device has them.  The
+ * pin's IRQ is only as good as the firmware's word in PCI_ILR, and a machine
+ * that boots by UEFI expects its system to read ACPI instead.  The driver
+ * does not see the difference: it asks for PCI_ILR and gets this IRQ.
+ */
+#define CAP_ID_MSI	0x05
+#define MSI_CTRL	2		/* 16-bit message control */
+#define   MSI_CTRL_EN	0x0001
+#define   MSI_CTRL_MME	0x0070		/* how many messages: we want one */
+#define   MSI_CTRL_64	0x0080		/* 64-bit address, data further on */
+#define MSI_ADDR	4
+#define PCI_CR_INTX_DIS	0x0400		/* the pin is off */
+
+static void
+record_msi(int devind)
+{
+#ifdef MSI_IRQ_FIRST
+	static int next_irq = MSI_IRQ_FIRST;
+	int cap, left;
+
+	pcidev[devind].pd_msi = 0;
+	pcidev[devind].pd_msi_irq = 0;
+	if (machine.msi_address == 0 || next_irq >= NR_IRQ_VECTORS ||
+	    !(__pci_attr_r16(devind, PCI_SR) & PSR_CAPPTR))
+		return;
+
+	/* The list is the device's word; do not follow it in circles. */
+	cap = __pci_attr_r8(devind, PCI_CAPPTR) & PCI_CP_MASK;
+	for (left = 48; cap >= 0x40 && left > 0; left--) {
+		if (__pci_attr_r8(devind, cap) == CAP_ID_MSI) {
+			pcidev[devind].pd_msi = cap;
+			pcidev[devind].pd_msi_irq = next_irq++;
+			return;
+		}
+		cap = __pci_attr_r8(devind, cap + 1) & PCI_CP_MASK;
+	}
+#endif
+}
+
+static void
+msi_enable(int devind, int on)
+{
+#ifdef MSI_IRQ_FIRST
+	int cap = pcidev[devind].pd_msi;
+	u16_t ctrl;
+
+	if (cap == 0)
+		return;
+
+	ctrl = __pci_attr_r16(devind, cap + MSI_CTRL) &
+	    ~(MSI_CTRL_EN | MSI_CTRL_MME);
+	__pci_attr_w16(devind, cap + MSI_CTRL, ctrl);
+	if (!on)
+		return;
+
+	__pci_attr_w32(devind, cap + MSI_ADDR, machine.msi_address);
+	if (ctrl & MSI_CTRL_64)
+		__pci_attr_w32(devind, cap + MSI_ADDR + 4, 0);
+	__pci_attr_w16(devind, cap + MSI_ADDR + (ctrl & MSI_CTRL_64 ? 8 : 4),
+	    VECTOR(pcidev[devind].pd_msi_irq));
+	__pci_attr_w16(devind, cap + MSI_CTRL, ctrl | MSI_CTRL_EN);
+#endif
+}
+
+/* The IRQ a driver will hear this device by. */
+static int
+device_irq(int devind)
+{
+	return pcidev[devind].pd_msi != 0 ? pcidev[devind].pd_msi_irq :
+	    pcidev[devind].pd_ilr;
+}
+
+/*
+ * Let a device answer, reach memory and interrupt, or stop it doing the last
+ * two.  Firmware does not always leave a device it has no use for enabled,
+ * and UEFI may take bus mastering away from all of them when it hands over.
+ * And a driver that has gone leaves a device that may still be writing to
+ * memory that is about to be somebody else's.
+ */
+static void
+start_device(int devind, int on)
+{
+	u16_t cmd;
+	int i;
+
+	cmd = __pci_attr_r16(devind, PCI_CR);
+	if (on) {
+		for (i = 0; i < pcidev[devind].pd_bar_nr; i++) {
+			if (pcidev[devind].pd_bar[i].pb_flags & PBF_INCOMPLETE)
+				continue;
+			cmd |= pcidev[devind].pd_bar[i].pb_flags & PBF_IO ?
+			    PCI_CR_IO_EN : PCI_CR_MEM_EN;
+		}
+		cmd |= PCI_CR_MAST_EN;
+		if (pcidev[devind].pd_msi != 0)
+			cmd |= PCI_CR_INTX_DIS;
+		else
+			cmd &= ~PCI_CR_INTX_DIS;
+		msi_enable(devind, 1);
+	} else {
+		cmd &= ~PCI_CR_MAST_EN;
+		cmd |= PCI_CR_INTX_DIS;
+	}
+	__pci_attr_w16(devind, PCI_CR, cmd);
+	if (!on)
+		msi_enable(devind, 0);
+}
+
+/*===========================================================================*
  *				BAR helpers				     *
  *===========================================================================*/
 static int
@@ -1531,7 +1651,11 @@ probe_bus(int busind)
 	if (debug)
 		printf("probe_bus(%d)\n", busind);
 	if (nr_pcidev >= NR_PCIDEV)
-		panic("too many PCI devices: %d", nr_pcidev);
+	{
+		printf("PCI: too many devices, bus %d is not looked at\n",
+			pcibus[busind].pb_busnr);
+		return;
+	}
 	devind= nr_pcidev;
 
 	busnr= pcibus[busind].pb_busnr;
@@ -1641,9 +1765,22 @@ probe_bus(int busind)
 			pcidev[devind].pd_inuse= 0;
 			pcidev[devind].pd_bar_nr= 0;
 			record_irq(devind);
+			record_msi(devind);
 			switch(headt & PHT_MASK)
 			{
 			case PHT_NORMAL:
+#ifdef __x86_64__
+				/*
+				 * Sizing a BAR takes the device off the bus
+				 * for a moment, and the console is drawing on
+				 * the graphics card's memory.  That can wait
+				 * until a driver comes for the card; most
+				 * machines have none.  See _pci_reserve().
+				 */
+				if (pcidev[devind].pd_baseclass ==
+				    PCI_BCR_DISPLAY)
+					break;
+#endif
 				record_bars_normal(devind);
 				break;
 			case PHT_BRIDGE:
@@ -1668,7 +1805,11 @@ probe_bus(int busind)
 #endif
 
 			if (nr_pcidev >= NR_PCIDEV)
-				panic("too many PCI devices: %d", nr_pcidev);
+			{
+				printf("PCI: too many devices, ignoring those "
+					"after %d.%u.%u\n", busnr, dev, func);
+				return;
+			}
 			devind= nr_pcidev;
 
 			if (func == 0 && !(headt & PHT_MULTIFUNC))
@@ -1858,7 +1999,10 @@ do_pcibridge(int busind)
 		sbusn= __pci_attr_r8(devind, PPB_SECBN);
 
 		if (nr_pcibus >= NR_PCIBUS)
-			panic("too many PCI busses: %d", nr_pcibus);
+		{
+			printf("PCI: too many buses, ignoring the rest\n");
+			return;
+		}
 		ind= nr_pcibus;
 		nr_pcibus++;
 		pcibus[ind].pb_type= PBT_PCIBRIDGE;
@@ -1904,7 +2048,9 @@ do_pcibridge(int busind)
 		}
 		if (sbusn == 0)
 		{
+#ifndef __x86_64__
 			printf("Secondary bus number not initialized\n");
+#endif
 			continue;
 		}
 		pcibus[ind].pb_needinit= 0;
@@ -1970,6 +2116,19 @@ pci_intel_init(void)
 	}
 
 	probe_bus(busind);
+
+#ifdef __x86_64__
+	/*
+	 * Here the firmware has assigned everything, and whatever it left
+	 * out it left out: the routing registers of old ISA bridges are not
+	 * read, buses get no numbers, and above all BARs get no addresses -
+	 * the holes in the memory map, where a guess would go, hold things
+	 * nobody has told us about, the PCI Express configuration space for
+	 * one.  A driver of a device without an address is told so.
+	 */
+	do_pcibridge(busind);
+	return;
+#endif
 
 	r= do_isabridge(busind);
 	if (r != OK)
@@ -2301,7 +2460,7 @@ _pci_grant_access(int devind, endpoint_t proc)
 			}
 		}
 	}
-	ilr= pcidev[devind].pd_ilr;
+	ilr= device_irq(devind);
 	if (ilr != PCI_ILR_UNKNOWN)
 	{
 		if(debug) printf("pci_reserve_a: adding IRQ %d\n", ilr);
@@ -2340,6 +2499,14 @@ _pci_reserve(int devind, endpoint_t proc, struct rs_pci *aclp)
 	pcidev[devind].pd_inuse= 1;
 	pcidev[devind].pd_proc= proc;
 
+#ifdef __x86_64__
+	if (pcidev[devind].pd_baseclass == PCI_BCR_DISPLAY &&
+	    pcidev[devind].pd_bar_nr == 0)
+		record_bars_normal(devind);
+#endif
+
+	start_device(devind, TRUE);
+
 	return  _pci_grant_access(devind, proc);
 }
 
@@ -2358,6 +2525,7 @@ _pci_release(endpoint_t proc)
 		if (pcidev[i].pd_proc != proc)
 			continue;
 		pcidev[i].pd_inuse= 0;
+		start_device(i, FALSE);
 	}
 }
 
@@ -2479,7 +2647,10 @@ _pci_attr_r8(int devind, int port, u8_t *vp)
 	if (port < 0 || port > 256-1)
 		return EINVAL;
 
-	*vp= __pci_attr_r8(devind, port);
+	if (port == PCI_ILR)
+		*vp= device_irq(devind);
+	else
+		*vp= __pci_attr_r8(devind, port);
 	return OK;
 }
 

@@ -32,6 +32,13 @@ name = "meecho-sys"
 version = "0.1.0"
 
 [[package]]
+name = "meecho-text"
+version = "0.1.0"
+dependencies = [
+ "meecho-raster",
+]
+
+[[package]]
 name = "windemo"
 version = "0.1.0"
 dependencies = [

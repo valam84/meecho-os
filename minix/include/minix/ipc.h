@@ -500,6 +500,41 @@ typedef struct {
 _ASSERT_MSG_SIZE(mess_lc_pm_exec);
 
 typedef struct {
+	vir_bytes addr;		/* the word, in the caller's memory */
+	uint64_t timeout;	/* nanoseconds, or FUTEX_FOREVER */
+	uint32_t op;
+	uint32_t val;		/* expected value, or how many to wake */
+	uint32_t bitset;
+
+	uint8_t padding[92];
+} mess_lc_krn_futex;
+_ASSERT_MSG_SIZE(mess_lc_krn_futex);
+
+typedef struct {
+	vir_bytes pc, sp, arg, tls;
+	uint32_t flags;
+
+	uint8_t padding[84];
+} mess_lc_pm_lwp_create;
+_ASSERT_MSG_SIZE(mess_lc_pm_lwp_create);
+
+typedef struct {
+	int32_t lid;		/* of a thread of the caller's process */
+	int32_t sig;
+
+	uint8_t padding[112];
+} mess_lc_pm_lwp;
+_ASSERT_MSG_SIZE(mess_lc_pm_lwp);
+
+typedef struct {
+	int32_t lid;
+
+	uint8_t padding[116];
+} mess_pm_lc_lwp;
+_ASSERT_MSG_SIZE(mess_pm_lc_lwp);
+
+
+typedef struct {
 	int status;
 
 	uint8_t padding[116];
@@ -1268,9 +1303,21 @@ typedef struct {
 	endpoint_t slot;
 	uint32_t flags;
 
-	uint8_t padding[108];
+	/* PFF_THREAD: where the thread starts, and its thread pointer. */
+	vir_bytes pc, sp, arg, tls;
+
+	uint8_t padding[72];
 } mess_lsys_krn_sys_fork;
 _ASSERT_MSG_SIZE(mess_lsys_krn_sys_fork);
+
+typedef struct {
+	endpoint_t endpt;	/* the process; in the reply, the thread */
+	int slot;
+	vir_bytes pc, sp, arg, tls;
+
+	uint8_t padding[80];
+} mess_lsys_vm_thread;
+_ASSERT_MSG_SIZE(mess_lsys_vm_thread);
 
 typedef struct {
 	int request;
@@ -2609,6 +2656,10 @@ typedef struct noxfer_message {
 		mess_lc_ipc_shmdt	m_lc_ipc_shmdt;
 		mess_lc_ipc_shmget	m_lc_ipc_shmget;
 		mess_lc_mib_sysctl	m_lc_mib_sysctl;
+		mess_lc_krn_futex	m_lc_krn_futex;
+		mess_lc_pm_lwp	m_lc_pm_lwp;
+		mess_lc_pm_lwp_create	m_lc_pm_lwp_create;
+		mess_pm_lc_lwp	m_pm_lc_lwp;
 		mess_lc_pm_exec		m_lc_pm_exec;
 		mess_lc_pm_exit		m_lc_pm_exit;
 		mess_lc_pm_getsid	m_lc_pm_getsid;
@@ -2697,6 +2748,7 @@ typedef struct noxfer_message {
 		mess_lsys_krn_sys_diagctl m_lsys_krn_sys_diagctl;
 		mess_lsys_krn_sys_exec	m_lsys_krn_sys_exec;
 		mess_lsys_krn_sys_fork	m_lsys_krn_sys_fork;
+		mess_lsys_vm_thread	m_lsys_vm_thread;
 		mess_lsys_krn_sys_getinfo m_lsys_krn_sys_getinfo;
 		mess_lsys_krn_sys_getmcontext m_lsys_krn_sys_getmcontext;
 		mess_lsys_krn_sys_iopenable m_lsys_krn_sys_iopenable;

@@ -68,7 +68,9 @@ int sched_start_user(endpoint_t ep, struct mproc *rmp)
 	 * scheduler should inherit settings from init rather than the real
 	 * parent
 	 */
-	if (mproc[rmp->mp_parent].mp_flags & PRIV_PROC) {
+	if (rmp->mp_flags & LWP_THREAD) {
+		inherit_from = PROC_OF(rmp)->mp_endpoint;
+	} else if (mproc[rmp->mp_parent].mp_flags & PRIV_PROC) {
 		assert(mproc[rmp->mp_parent].mp_scheduler == NONE);
 		inherit_from = INIT_PROC_NR;
 	} else {

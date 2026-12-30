@@ -83,6 +83,18 @@ static void kernel_call_finish(struct proc * caller, message *msg, int result)
 	hook_ipc_msgkresult(msg, caller);
 #endif
 		  if (copy_msg_to_user(msg, (message *)caller->p_delivermsg_vir)) {
+			  /* The caller wrote its request there, but another
+			   * thread that forks may have made the page
+			   * copy-on-write since.  Have it delivered as a
+			   * message then: that knows how to ask VM.
+			   */
+			  if (!(priv(caller)->s_flags & SYS_PROC)) {
+				  assert(!(caller->p_misc_flags &
+				      MF_DELIVERMSG));
+				  caller->p_delivermsg = *msg;
+				  caller->p_misc_flags |= MF_DELIVERMSG;
+				  return;
+			  }
 			  printf("WARNING wrong user pointer 0x%08lx from "
 					  "process %s / %d\n",
 					  (unsigned long)caller->p_delivermsg_vir,
@@ -207,6 +219,8 @@ void system_init(void)
   map(SYS_RUNCTL, do_runctl);		/* set/clear stop flag of a process */
   map(SYS_UPDATE, do_update);		/* update a process into another */
   map(SYS_STATECTL, do_statectl);	/* let a process control its state */
+
+  map(SYS_FUTEX, do_futex);		/* sleep on, or wake at, a word */
 
   /* Signal handling. */
   map(SYS_KILL, do_kill); 		/* cause a process to be signaled */
@@ -542,6 +556,10 @@ static void clear_ipc(
                */
               rc->p_q_link = NULL;
 #if DEBUG_ENABLE_IPC_WARNINGS
+	      /* PM stops the threads of a process that exits in whatever they
+	       * do, so there it is nothing unusual.
+	       */
+	      if (!RTS_ISSET(rc, RTS_PROC_STOP))
 	      printf("endpoint %d / %s removed from queue at %d\n",
 	          rc->p_endpoint, rc->p_name, rc->p_sendto_e);
 #endif
@@ -573,6 +591,9 @@ void clear_endpoint(struct proc * rc)
   {
 	priv(rc)->s_asynsize= 0;
   }
+
+  /* If it was asleep on a futex, it is not there to be woken any more. */
+  futex_cancel(rc, EINTR);
 
   /* If the process happens to be queued trying to send a
    * message, then it must be removed from the message queues.

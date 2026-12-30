@@ -38,10 +38,12 @@ do_gettime(void)
 		break;
 	case CLOCK_PROCESS_CPUTIME_ID:
 	case CLOCK_THREAD_CPUTIME_ID:
-		/* The caller's own time, as times(2) has it: its threads are
-		 * user-level, and the kernel knows the process only.
+		/* The time of the process, all of its threads together - and
+		 * of one thread, which for the main one is that same sum.
 		 */
-		if ((s = sys_times(who_e, &user_time, &sys_time, NULL,
+		if ((s = sys_times(m_in.m_lc_pm_time.clk_id ==
+		    CLOCK_THREAD_CPUTIME_ID ? who_e : PROC_OF(mp)->mp_endpoint,
+		    &user_time, &sys_time, NULL,
 		    NULL)) != OK)
 			return s;
 		clock = user_time + sys_time;

@@ -19,4 +19,9 @@ SUBDIR+=	trace
 SUBDIR+=	meechowm meechowm-xray meechowm-notify meechowm-osk
 .endif
 
+# Windows console programs, started by the exec of VFS.
+.if ${MACHINE_ARCH} == "x86_64"
+SUBDIR+=	winrun
+.endif
+
 .include <bsd.subdir.mk>

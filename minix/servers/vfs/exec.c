@@ -56,6 +56,10 @@ struct vfs_exec_info {
 static int patch_stack(struct vnode *vp, char stack[ARG_MAX],
 	size_t *stk_bytes, char path[PATH_MAX], vir_bytes *vsp);
 static int is_script(struct vfs_exec_info *execi);
+#if defined(__x86_64__)
+#define _PATH_WINRUN	"/usr/bin/winrun"
+static int is_windows(struct vfs_exec_info *execi);
+#endif
 static int insert_arg(char stack[ARG_MAX], size_t *stk_bytes, char *arg,
 	vir_bytes *vsp, char replace);
 static void clo_exec(struct fproc *rfp);
@@ -277,6 +281,30 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
   	strlcpy(firstexec, fullpath, PATH_MAX);
 	Get_read_vp(execi, fullpath, 1, 0, &resolve, fp);
   }
+
+#if defined(__x86_64__)
+  /* A Windows program is run by winrun(1), as a script is by its shell:
+   * argv[0] becomes the path, and winrun goes in front of it.  Unlike a
+   * script it does not get its file's set-user-ID bits: winrun would act
+   * with another user's rights on an environment it was handed.
+   */
+  if(is_windows(&execi)) {
+	execi.args.new_uid = fp->fp_effuid;
+	execi.args.new_gid = fp->fp_effgid;
+	execi.args.allow_setuid = 0;
+
+	FAILCHECK(fetch_name(path, path_len, fullpath));
+	if (!insert_arg(mbuf, &frame_len, fullpath, &vsp, TRUE /*replace*/) ||
+	    !insert_arg(mbuf, &frame_len, _PATH_WINRUN, &vsp, FALSE))
+		FAILCHECK(ENOMEM);
+
+	strlcpy(fullpath, _PATH_WINRUN, PATH_MAX);
+	strlcpy(finalexec, fullpath, PATH_MAX);
+	strlcpy(firstexec, fullpath, PATH_MAX);
+	/* The process keeps the program's name. */
+	Get_read_vp(execi, fullpath, 0, 0, &resolve, fp);
+  }
+#endif
 
   /* If this is a dynamically linked executable, retrieve
    * the name of that interpreter in elf_interpreter and open that
@@ -570,6 +598,20 @@ static int is_script(struct vfs_exec_info *execi)
   return(execi->args.hdr[0] == '#' && execi->args.hdr[1] == '!'
   	&& execi->args.hdr_len >= 2);
 }
+
+#if defined(__x86_64__)
+/*===========================================================================*
+ *				is_windows				     *
+ *===========================================================================*/
+static int is_windows(struct vfs_exec_info *execi)
+{
+/* Is it a Windows program?  Whether a sound one, winrun finds out. */
+  assert(execi->args.hdr != NULL);
+
+  return(execi->args.hdr_len >= 2 && execi->args.hdr[0] == 'M'
+	&& execi->args.hdr[1] == 'Z');
+}
+#endif
 
 /*===========================================================================*
  *				patch_stack				     *

@@ -38,8 +38,11 @@ CFLAGS+=	-fno-omit-frame-pointer
 SRCS+=	head.S vectors.S usercopy.S io.S \
 	arch_system.c arch_clock.c arch_do_vmctl.c arch_reset.c \
 	memory.c pg_utils.c pre_init.c protect.c trap.c exception.c \
-	fpu.c i8259.c serial.c \
+	fpu.c i8259.c serial.c fbcon.c fbcon_mb.c \
 	do_iopenable.c do_readbios.c do_sdevio.c
+
+# The kernel console's font; see the note in arch/aarch64/Makefile.inc.
+CPPFLAGS.fbcon.c+=	-I${NETBSDSRCDIR}/sys/dev/wsfont
 
 # A change in the link script alone has to relink the kernel.
 DPADD+=	${.CURDIR}/arch/${MACHINE_ARCH}/kernel.lds

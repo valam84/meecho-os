@@ -159,7 +159,11 @@ dir.sdmmc:=	minix/drivers/storage/mmc
 # that has no clock, so that the time never stays at the epoch.
 PROGRAMS+=		readclock.drv
 dir.readclock.drv:= minix/drivers/clock/readclock
-.if ${MACHINE_ARCH} == "aarch64"
+.if ${MACHINE_ARCH} == "x86_64"
+# The keyboard and mouse of a PC: PS/2, or USB ones the firmware makes look so.
+PROGRAMS+=		pckbd
+dir.pckbd:=	minix/drivers/hid/pckbd
+.endif # ${MACHINE_ARCH} == "x86_64"
 # The screen, when there is one the fb driver can draw on.  On a ramdisk root
 # this is the only console a machine without a serial line has - the Mi Pad
 # 4's boot loader leaves its panel lit and the tree says where - and the
@@ -168,6 +172,7 @@ dir.readclock.drv:= minix/drivers/clock/readclock
 # says so and leaves.
 PROGRAMS+=		fb
 dir.fb:=	minix/drivers/video/fb
+.if ${MACHINE_ARCH} == "aarch64"
 # And the rest of what a machine with no keyboard and no serial line needs
 # to be used at all - the Mi Pad 4's: its buttons, backlight and battery
 # (qcom_pmic, over the SPMI PMIC arbiter) and its touch screen as the

@@ -32,8 +32,8 @@ trap 'rm -rf "$T"' EXIT
 
 ${STRIP} -o "$T/kernel" "${KERNEL}"
 cat > "$T/grub.cfg" <<END_CFG
-insmod all_video
 set gfxmode=auto
+set gfxpayload=auto
 terminal_output console
 set timeout=${GRUB_TIMEOUT:-3}
 menuentry "MEECHO" {
@@ -49,8 +49,10 @@ set prefix=(\$root)/boot/grub
 configfile /boot/grub/grub.cfg
 END_CFG
 
+# Of GRUB's video drivers, only the firmware's own interfaces: "all_video" would
+# also reprogram the few graphics cards GRUB knows, behind the firmware's back.
 MODS="normal configfile search search_fs_file part_msdos part_gpt fat \
-	multiboot2 echo all_video video gfxterm font minicmd reboot halt"
+	multiboot2 echo video gfxterm font minicmd reboot halt"
 ${GRUB_BIN}/grub-mkimage -d "${GRUB_LIB}/x86_64-efi" -O x86_64-efi \
 	-c "$T/early.cfg" -p /boot/grub -o "$T/bootx64.efi" \
 	${MODS} efi_gop efi_uga

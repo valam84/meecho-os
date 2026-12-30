@@ -3,6 +3,6 @@
 PROG=	fbmode
 MAN=	fbmode.8
 
-CPPFLAGS+=	-I${NETBSDSRCDIR}/minix/drivers/video/fb/arch/aarch64
+CPPFLAGS+=	-I${NETBSDSRCDIR}/minix/drivers/video/fb
 
 .include <bsd.prog.mk>

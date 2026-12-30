@@ -1,6 +1,6 @@
 /*
- * The one request of the frame buffer driver that is its own on AArch64:
- * hand over the tail of its journal, with the state of the display.
+ * The requests of the frame buffer driver beyond <minix/fb.h>, on AArch64
+ * and x86_64.  The first is to hand over the tail of its journal, with the state of the display.
  *
  * Why it exists: on the target board the console is the only place a
  * driver's messages go, and at 1.5 Mbaud through the USB bridge it loses

@@ -30,7 +30,7 @@ DEST = os.environ.get("DESTDIR", os.path.join(HOME, "dest-evbarm64"))
 XCC = os.path.join(HOME, "xtools-aarch64/bin/aarch64-elf64-minix-gcc")
 GUESTDIR = "/usr/tests/fb"
 FB_INC = os.path.join(HERE, "..", "..", "..",
-                      "minix/drivers/video/fb/arch/aarch64")
+                      "minix/drivers/video/fb")
 
 
 def build():

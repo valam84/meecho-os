@@ -1,26 +1,24 @@
 /*
  * The kernel's console on a frame buffer someone else set up.
  *
- * A machine may hand over with its display already running and say so in the
- * device tree: a "simple-framebuffer" node - in /chosen, usually - naming the
- * memory being scanned out, its geometry and its pixel format. The Mi Pad 4
- * is the case that asked for this: its Qualcomm ABL leaves the panel lit with
- * the splash screen, and the UART is on test pads under the back cover. So
- * the frame buffer is the only place the kernel can say anything at all, and
- * it has to be able to from the first line of pre_init(), before any driver
- * exists - the same as the serial console, and next to it rather than instead
- * of it: kernel output goes to both.
+ * A machine may hand over with its display already running: the Mi Pad 4's
+ * boot loader leaves the panel lit with the splash screen, and a PC's
+ * firmware leaves a picture on the monitor. On both the frame buffer is the
+ * only place the kernel can say anything at all - the one has its UART on
+ * test pads under the back cover, the other has no serial port - and it has
+ * to be able to before any driver exists: the same as the serial console, and
+ * next to it rather than instead of it.
  *
- * Nothing about the display hardware is touched. Whoever lit the panel keeps
- * it lit; this only writes pixels into the memory being shown. A machine with
- * no such node (QEMU's virt, the CB2 - its U-Boot has no video) gets no frame
- * buffer console and loses nothing.
+ * Nothing about the display hardware is touched. Whoever lit the screen keeps
+ * it lit; this only writes pixels into the memory being shown. Finding that
+ * memory and mapping it is the architecture's (see fbcon.h); a machine
+ * without any gets no frame buffer console and loses nothing.
  *
- * The memory is mapped as a device range (kern_phys_map_ptr(), like the UART),
- * so a store reaches the display without cache maintenance. That makes reads
- * slow, so nothing is ever read back: the screen does not scroll, it wraps -
- * the line after the last is the first one again, and the line the cursor
- * moves onto is cleared, so the newest line always sits above a blank one.
+ * The memory is mapped so that a store reaches the display without cache
+ * maintenance. That makes reads slow, so nothing is ever read back: the
+ * screen does not scroll, it wraps - the line after the last is the first one
+ * again, and the line the cursor moves onto is cleared, so the newest line
+ * always sits above a blank one.
  *
  * The font is Spleen 8x16 (Frederic Cambus, BSD 2-clause), the same copy from
  * sys/dev/wsfont the fb driver uses. On a dense panel it is drawn doubled.
@@ -30,9 +28,7 @@
 #include <sys/types.h>
 #include <minix/type.h>
 #include "kernel/kernel.h"
-#include "kernel/vm.h"
-#include "arch_proto.h"
-#include <minix/fdt.h>
+#include "fbcon.h"
 
 /* What NetBSD's <dev/wscons/wsconsio.h> says of a font, as far as needed. */
 #define WSDISPLAY_FONTENC_ISO	0
@@ -57,11 +53,7 @@ struct wsdisplay_font {
 #define BG_G	0x14
 #define BG_B	0x1c
 
-enum fb_format { FB_NONE, FB_XRGB8888, FB_XBGR8888, FB_RGB565 };
-
 static struct {
-	vir_bytes base;		/* page-aligned; rewritten after the MMU move */
-	vir_bytes offset;	/* of the first pixel within that page */
 	unsigned width, height, stride, bpp;
 	enum fb_format format;
 	unsigned scale;		/* font drawn this many times its size */
@@ -71,71 +63,8 @@ static struct {
 	int owned;		/* a driver draws here now (fbcon_owned()) */
 } fb;
 
-static kern_phys_map fb_phys_map;
-
-struct fb_scan {
-	u64_t addr, size;
-	unsigned width, height, stride;
-	enum fb_format format;
-	int found;
-};
-
-/*===========================================================================*
- *				prop_u32				     *
- *===========================================================================*/
-static int
-prop_u32(const struct fdt_node *node, const char *name, unsigned *v)
-{
-	const void *p;
-	unsigned len;
-
-	if ((p = fdt_getprop(node, name, &len)) == NULL || len != 4)
-		return 0;
-	*v = (unsigned)fdt_read_cells(p, 1);
-	return 1;
-}
-
-/*===========================================================================*
- *				scan_fb					     *
- *===========================================================================*/
-static int
-scan_fb(void *cookie, int depth, const char *name, const struct fdt_node *node)
-{
-	struct fb_scan *s = cookie;
-	const char *p;
-	unsigned len;
-
-	(void)depth;
-	(void)name;
-
-	if (!fdt_node_is_compatible(node, "simple-framebuffer"))
-		return 0;
-
-	/* A loader that did not light the display leaves the node disabled. */
-	if ((p = fdt_getprop(node, "status", &len)) != NULL && len > 0 &&
-	    strcmp(p, "okay") != 0 && strcmp(p, "ok") != 0)
-		return 0;
-
-	if (fdt_node_reg(node, 0, &s->addr, &s->size) != 0 ||
-	    !prop_u32(node, "width", &s->width) ||
-	    !prop_u32(node, "height", &s->height) ||
-	    !prop_u32(node, "stride", &s->stride))
-		return 0;
-
-	if ((p = fdt_getprop(node, "format", &len)) == NULL || len == 0)
-		return 0;
-	if (!strcmp(p, "a8r8g8b8") || !strcmp(p, "x8r8g8b8"))
-		s->format = FB_XRGB8888;
-	else if (!strcmp(p, "a8b8g8r8") || !strcmp(p, "x8b8g8r8"))
-		s->format = FB_XBGR8888;
-	else if (!strcmp(p, "r5g6b5"))
-		s->format = FB_RGB565;
-	else
-		return 0;	/* a format nobody here can draw in */
-
-	s->found = 1;
-	return 1;
-}
+vir_bytes fbcon_base;
+vir_bytes fbcon_offset;
 
 /*===========================================================================*
  *				pixel					     *
@@ -145,6 +74,7 @@ pixel(unsigned r, unsigned g, unsigned b)
 {
 	switch (fb.format) {
 	case FB_XRGB8888:
+	case FB_RGB888:
 		return 0xff000000u | r << 16 | g << 8 | b;
 	case FB_XBGR8888:
 		return 0xff000000u | b << 16 | g << 8 | r;
@@ -161,10 +91,21 @@ pixel(unsigned r, unsigned g, unsigned b)
 static void
 put_px(vir_bytes line, unsigned x, u32_t v)
 {
-	if (fb.bpp == 4)
+	volatile u8_t *p;
+
+	switch (fb.bpp) {
+	case 4:
 		((volatile u32_t *)line)[x] = v;
-	else
+		break;
+	case 3:
+		p = (volatile u8_t *)line + 3 * x;
+		p[0] = (u8_t)v;
+		p[1] = (u8_t)(v >> 8);
+		p[2] = (u8_t)(v >> 16);
+		break;
+	default:
 		((volatile u16_t *)line)[x] = (u16_t)v;
+	}
 }
 
 /*===========================================================================*
@@ -180,7 +121,7 @@ fill_rows(unsigned first, unsigned n)
 	if (y1 > fb.height)
 		y1 = fb.height;
 	for (y = y0; y < y1; y++) {
-		vir_bytes line = fb.base + fb.offset + (vir_bytes)y * fb.stride;
+		vir_bytes line = fbcon_base + fbcon_offset + (vir_bytes)y * fb.stride;
 
 		for (x = 0; x < fb.width; x++)
 			put_px(line, x, fb.bg);
@@ -212,7 +153,7 @@ draw_char(unsigned col, unsigned row, unsigned char c)
 		unsigned bits = glyph[gy];
 
 		for (sy = 0; sy < fb.scale; sy++) {
-			vir_bytes line = fb.base + fb.offset +
+			vir_bytes line = fbcon_base + fbcon_offset +
 			    (vir_bytes)(y0 + gy * fb.scale + sy) * fb.stride;
 
 			for (gx = 0; gx < FONT_W; gx++) {
@@ -240,62 +181,44 @@ new_line(void)
 }
 
 /*===========================================================================*
- *				fbcon_init				     *
+ *				fbcon_bytes				     *
+ *===========================================================================*/
+unsigned
+fbcon_bytes(enum fb_format format)
+{
+	return format == FB_RGB565 ? 2 : format == FB_RGB888 ? 3 : 4;
+}
+
+/*===========================================================================*
+ *				fbcon_start				     *
  *===========================================================================*/
 void
-fbcon_init(phys_bytes dtb)
+fbcon_start(const struct fbcon_desc *d)
 {
-	struct fb_scan s;
-	phys_bytes base, end;
-
-	memset(&s, 0, sizeof(s));
-	if (dtb == 0 || !fdt_valid((const void *)dtb))
-		return;
-	(void)fdt_walk((const void *)dtb, scan_fb, &s);
-	if (!s.found || s.width == 0 || s.height == 0)
-		return;
-
-	fb.bpp = (s.format == FB_RGB565) ? 2 : 4;
-	if ((u64_t)s.stride * s.height > s.size || s.stride < s.width * fb.bpp)
-		return;		/* the node contradicts itself; draw nothing */
-
-	fb.format = s.format;
-	fb.width = s.width;
-	fb.height = s.height;
-	fb.stride = s.stride;
-
-	/*
-	 * Doubled on anything a thousand pixels across or more: Spleen 8x16
-	 * on the Mi Pad 4's 1200x1920 eight-inch panel is under a millimetre
-	 * wide, and 75 columns that can be read beat 150 that cannot.
-	 */
-	fb.scale = (fb.width < fb.height ? fb.width : fb.height) >= 1000 ? 2 : 1;
-	fb.cols = fb.width / (FONT_W * fb.scale);
-	fb.rows = fb.height / (FONT_H * fb.scale);
+	fb.cols = d->width / (FONT_W * d->scale);
+	fb.rows = d->height / (FONT_H * d->scale);
 	if (fb.cols == 0 || fb.rows == 0)
 		return;
 
-	base = (phys_bytes)s.addr & ~(phys_bytes)(AARCH64_PAGE_SIZE - 1);
-	end = ((phys_bytes)(s.addr + (u64_t)s.stride * s.height) +
-	    AARCH64_PAGE_SIZE - 1) & ~(phys_bytes)(AARCH64_PAGE_SIZE - 1);
-	fb.offset = (vir_bytes)(s.addr - base);
-	fb.base = (vir_bytes)base;
-
-	/*
-	 * The same arrangement as the UART's (serial.c): physical until the
-	 * MMU comes on - when that is the address to use - and rewritten by
-	 * pre_init_high() to the device mapping after. The range is a no-map
-	 * reservation on every machine that has one of these nodes, so the
-	 * linear map of RAM has a hole there and the two do not collide
-	 * (pre_init.c, scan_reserved()).
-	 */
-	kern_phys_map_ptr(base, end - base, VMMF_UNCACHED | VMMF_WRITE,
-	    &fb_phys_map, (vir_bytes)&fb.base);
-
+	fb.bpp = fbcon_bytes(d->format);
+	fb.format = d->format;
+	fb.width = d->width;
+	fb.height = d->height;
+	fb.stride = d->stride;
+	fb.scale = d->scale;
 	fb.fg = pixel(FG_R, FG_G, FG_B);
 	fb.bg = pixel(BG_R, BG_G, BG_B);
-	fill_rows(0, fb.rows);
+	fill_rows(0, fb.rows + 1);	/* and what is left below them */
 	fb.col = fb.row = 0;
+}
+
+/*===========================================================================*
+ *				fbcon_present				     *
+ *===========================================================================*/
+int
+fbcon_present(void)
+{
+	return fb.format != FB_NONE;
 }
 
 /*===========================================================================*

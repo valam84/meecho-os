@@ -42,7 +42,7 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 
-#include "../../../minix/drivers/video/fb/arch/aarch64/fb_ioc.h"
+#include "../../../minix/drivers/video/fb/fb_ioc.h"
 
 static int checks, failures, quiet;
 

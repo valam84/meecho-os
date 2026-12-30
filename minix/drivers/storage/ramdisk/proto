@@ -82,8 +82,11 @@ d--755 0 0
 #endif
 		readclock.drv ---755 0 0 readclock.drv
 		mib ---755 0 0 mib
-#ifdef __aarch64__
 		fb ---755 0 0 fb
+#ifdef __x86_64__
+		pckbd ---755 0 0 pckbd
+#endif
+#ifdef __aarch64__
 		qcom_pmic ---755 0 0 qcom_pmic
 		qcom_touch ---755 0 0 qcom_touch
 		qcom_rpm ---755 0 0 qcom_rpm

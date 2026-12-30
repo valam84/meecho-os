@@ -40,17 +40,15 @@ def main():
 		programs.append(os.path.basename(out))
 
 	extra = "".join(suite.entry(4, os.path.basename(f), f) for f in files)
-	make_proto = suite.make_proto
 
 	def with_extra():
 		mark = "\t\t\tminix-posix d--755 2 0\n"
-		proto = make_proto()
+		proto = suite.make_proto()
 		if mark not in proto:
 			sys.exit("no /usr/tests/minix-posix in the proto")
 		return proto.replace(mark, mark + extra)
 
-	suite.make_proto = with_extra
-	suite.make_image()
+	suite.make_image(with_extra)
 
 	bad, g = 0, suite.Guest()
 	try:

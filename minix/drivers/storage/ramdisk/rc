@@ -210,6 +210,12 @@ then
 	minix-service -c up /service/readclock.drv
 	readclock -q || date 201301010000
 
+	# The firmware's screen, and the PS/2 keyboard and mouse.  A driver
+	# that finds nothing to drive says so and leaves.
+	minix-service up /service/fb -dev /dev/fb0 -args "card=0 kmess=2" || :
+	minix-service up /service/input -dev /dev/kbdmux || :
+	minix-service up /service/pckbd || :
+
 	# There is no disk driver on this port yet: the root is this image,
 	# whatever the boot arguments say.
 	if [ -z "$ramroot" ]

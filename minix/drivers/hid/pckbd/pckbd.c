@@ -169,10 +169,10 @@ kb_wait(void)
 }
 
 /*
- * Set the LEDs on the caps, num, and scroll lock keys.
+ * Queue a command of two bytes for the keyboard.
  */
 static void
-set_leds(unsigned char ledmask)
+kbd_queue(unsigned char b0, unsigned char b1)
 {
 	if (kbdout.avail == 0)
 		kbdout.offset = 0;
@@ -183,12 +183,21 @@ set_leds(unsigned char ledmask)
 		 */
 		kbdout.expect_ack = 0;
 	} else {
-		kbdout.buf[kbdout.offset+kbdout.avail] = LED_CODE;
-		kbdout.buf[kbdout.offset+kbdout.avail+1] = ledmask;
+		kbdout.buf[kbdout.offset+kbdout.avail] = b0;
+		kbdout.buf[kbdout.offset+kbdout.avail+1] = b1;
 		kbdout.avail += 2;
 	}
 	if (!kbdout.expect_ack)
 		kbd_send();
+}
+
+/*
+ * Set the LEDs on the caps, num, and scroll lock keys.
+ */
+static void
+set_leds(unsigned char ledmask)
+{
+	kbd_queue(LED_CODE, ledmask);
 }
 
 /*
@@ -221,7 +230,32 @@ kbc_cmd1(int cmd, int data)
 }
 
 /*
+ * Send a command to the mouse, and wait for its answer.  An answer left for
+ * the interrupt handler would be taken for the first byte of a movement.
+ */
+static int
+aux_cmd(int cmd)
+{
+	u32_t status, byte;
+	spin_t spin;
+
+	kbc_cmd1(KBC_WR_AUX, cmd);
+	SPIN_FOR(&spin, KBC_AUX_TIME) {
+		if (sys_inb(KB_STATUS, &status) != OK)
+			return EIO;
+		if (!(status & KB_OUT_FULL))
+			continue;
+		if (sys_inb(KEYBD, &byte) != OK)
+			return EIO;
+		if (status & KB_AUX_BYTE)
+			return byte == KB_ACK ? OK : EIO;
+	}
+	return ENXIO;		/* no mouse there */
+}
+
+/*
  * Wait at most one second for a byte from the keyboard or the controller.
+ * Return -1 if none comes.
  */
 static int
 kbc_read(void)
@@ -244,7 +278,7 @@ kbc_read(void)
 		}
 	}
 
-	panic("kbc_read failed to complete");
+	return -1;
 }
 
 /*
@@ -253,7 +287,19 @@ kbc_read(void)
 static int
 kb_init(void)
 {
+	u32_t status;
 	int r, ccb;
+
+	/*
+	 * Many machines have no such controller: USB is all there is.  A
+	 * port with nothing behind it reads as ones.
+	 */
+	if ((r = sys_inb(KB_STATUS, &status)) != OK)
+		return r;
+	if ((status & 0xff) == 0xff) {
+		printf("PCKBD: no keyboard controller\n");
+		return ENXIO;
+	}
 
 	/* Disable the keyboard and AUX. */
 	kbc_cmd0(KBC_DI_KBD);
@@ -264,10 +310,13 @@ kb_init(void)
 
 	/* Get the current configuration byte. */
 	kbc_cmd0(KBC_RD_RAM_CCB);
-	ccb = kbc_read();
+	if ((ccb = kbc_read()) < 0) {
+		printf("PCKBD: the controller does not answer\n");
+		return ENXIO;
+	}
 
 	/* If bit 5 is clear, it is a single channel controler for sure.. */
-	aux_available = (ccb & 0x10);
+	aux_available = (ccb & 0x20);
 
 	/* Execute Controller Self Test. */
 	kbc_cmd0(0xAA);
@@ -285,8 +334,11 @@ kb_init(void)
 	if ((r = sys_irqenable(&irq_hook_id)) != OK)
 		panic("Couldn't enable keyboard IRQs: %d", r);
 
-	/* Activate IRQ bit for the keyboard. */
-	ccb |= 0x1;
+	/*
+	 * Activate IRQ bit for the keyboard, and the translation to the scan
+	 * codes the tables here are made of: firmware need not leave it on.
+	 */
+	ccb |= 0x41;
 
 	if (aux_available != 0) {
 		/* Set AUX interrupt handler and enable AUX IRQ. */
@@ -310,12 +362,17 @@ kb_init(void)
 	if (aux_available != 0) {
 		/* Enable the AUX device. */
 		kbc_cmd0(KBC_EN_AUX);
-		kbc_cmd1(0xD4, 0xF6);
-		kbc_cmd1(0xD4, 0xF4);
+		if (aux_cmd(DEV_DEFAULTS) != OK || aux_cmd(DEV_ENABLE) != OK)
+			aux_available = 0;
 	}
 
-	/* Set the initial LED state. */
+	/*
+	 * Whatever the firmware or the boot loader made of the keyboard, it
+	 * goes back to its defaults and sends its keys.  Then the initial LED
+	 * state.
+	 */
 	kb_wait();
+	kbd_queue(DEV_DEFAULTS, DEV_ENABLE);
 
 	set_leds(0);
 	return OK;
@@ -373,7 +430,7 @@ kbd_process(unsigned char scode)
 static void
 kbdaux_process(unsigned char scode)
 {
-	u32_t delta;
+	int delta, press;
 	int i;
 
 	if (aux_counter == 0 && !(scode & 0x08))
@@ -386,27 +443,36 @@ kbdaux_process(unsigned char scode)
 
 	aux_counter = 0;
 
-	/* Send an event for each button state change. */
-	for (i = 0; i < 3; i++) {
-		if ((aux_state ^ aux_bytes[0]) & (1 << i)) {
-			aux_state ^= (1 << i);
-
-			inputdriver_send_event(TRUE /*mouse*/,
-			    INPUT_PAGE_BUTTON, INPUT_BUTTON_1 + i,
-			    !!(aux_state & (1 << i)), 0);
-		}
-	}
-
+	/*
+	 * The order is usb_mouse's - motion, releases, presses - because the
+	 * reader finds the end of a report by it, and a click belongs where
+	 * the pointer has moved to.
+	 */
 	/* Send an event for each relative mouse movement, X and/or Y. */
 	for (i = 0; i < 2; i++) {
 		delta = aux_bytes[1 + i];
 		if (delta != 0) {
 			if (aux_bytes[0] & (0x10 << i))
-				delta |= 0xFFFFFF00; /* make signed */
+				delta -= 256;	/* the ninth bit: the sign */
+			if (i == 1)
+				delta = -delta;	/* PS/2 has Y grow upwards */
 
 			inputdriver_send_event(TRUE /*mouse*/, INPUT_PAGE_GD,
 			    !i ? INPUT_GD_X : INPUT_GD_Y, delta,
 			    INPUT_FLAG_REL);
+		}
+	}
+
+	/* Send an event for each button state change. */
+	for (press = 0; press <= 1; press++) {
+		for (i = 0; i < 3; i++) {
+			if (!((aux_state ^ aux_bytes[0]) & (1 << i)) ||
+			    !!(aux_bytes[0] & (1 << i)) != press)
+				continue;
+			aux_state ^= (1 << i);
+
+			inputdriver_send_event(TRUE /*mouse*/,
+			    INPUT_PAGE_BUTTON, INPUT_BUTTON_1 + i, press, 0);
 		}
 	}
 }

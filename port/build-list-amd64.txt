@@ -23,6 +23,7 @@ minix/lib/libfsdriver
 minix/lib/libvtreefs
 minix/lib/libasyn
 minix/lib/libinputdriver
+minix/lib/libosk
 minix/lib/libsockevent
 minix/lib/libsockdriver
 minix/lib/libnetdriver
@@ -41,6 +42,8 @@ minix/fs/procfs
 minix/fs/ptyfs
 minix/drivers/tty/tty
 minix/drivers/tty/pty
+minix/drivers/video/fb
+minix/drivers/hid/pckbd
 minix/drivers/clock/readclock
 minix/net/uds
 minix/net/lwip

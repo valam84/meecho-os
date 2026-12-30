@@ -86,6 +86,7 @@ static struct pcidev
 		int pb_flags;
 		int pb_nr;
 		u32_t pb_base;
+		u32_t pb_high;	/* upper half of a 64-bit BAR */
 		u32_t pb_size;
 	} pd_bar[BAM_NR];
 	int pd_bar_nr;
@@ -1129,7 +1130,7 @@ static int
 record_bar(int devind, int bar_nr, int last)
 {
 	int reg, prefetch, type, dev_bar_nr, width;
-	u32_t bar, bar2;
+	u32_t bar, bar2, high = 0;
 	u16_t cmd;
 
 	/* Start by assuming that this is a 32-bit bar, taking up one DWORD. */
@@ -1195,12 +1196,13 @@ record_bar(int devind, int bar_nr, int last)
 			}
 			width++;
 
-			bar2= __pci_attr_r32(devind, reg+4);
+			high= __pci_attr_r32(devind, reg+4);
 
+#ifndef __x86_64__
 			/* If the upper 32 bits of the BAR are not zero, the
 			 * memory is inaccessible to us; ignore the BAR.
 			 */
-			if (bar2 != 0)
+			if (high != 0)
 			{
 				if (debug)
 				{
@@ -1210,6 +1212,7 @@ record_bar(int devind, int bar_nr, int last)
 
 				return width;
 			}
+#endif
 
 			break;
 
@@ -1245,8 +1248,8 @@ record_bar(int devind, int bar_nr, int last)
 		bar2= (~bar2)+1;
 		if (debug)
 		{
-			printf("\tbar_%d: 0x%x bytes at 0x%x%s memory%s\n",
-				bar_nr, bar2, bar,
+			printf("\tbar_%d: 0x%x bytes at 0x%x:%08x%s memory%s\n",
+				bar_nr, bar2, high, bar,
 				prefetch ? " prefetchable" : "",
 				type == PCI_TYPE_64 ? ", 64-bit" : "");
 		}
@@ -1254,9 +1257,10 @@ record_bar(int devind, int bar_nr, int last)
 		dev_bar_nr= pcidev[devind].pd_bar_nr++;
 		pcidev[devind].pd_bar[dev_bar_nr].pb_flags= 0;
 		pcidev[devind].pd_bar[dev_bar_nr].pb_base= bar;
+		pcidev[devind].pd_bar[dev_bar_nr].pb_high= high;
 		pcidev[devind].pd_bar[dev_bar_nr].pb_size= bar2;
 		pcidev[devind].pd_bar[dev_bar_nr].pb_nr= bar_nr;
-		if (bar == 0)
+		if (bar == 0 && high == 0)
 		{
 			pcidev[devind].pd_bar[dev_bar_nr].pb_flags |=
 				PBF_INCOMPLETE;
@@ -2448,7 +2452,9 @@ _pci_grant_access(int devind, endpoint_t proc)
 		}
 		else
 		{
-			mr.mr_base= pcidev[devind].pd_bar[i].pb_base;
+			mr.mr_base= (phys_bytes)
+				((u64_t) pcidev[devind].pd_bar[i].pb_high
+				<< 32 | pcidev[devind].pd_bar[i].pb_base);
 			mr.mr_limit= mr.mr_base +
 				pcidev[devind].pd_bar[i].pb_size-1;
 
@@ -2609,7 +2615,7 @@ _pci_dev_name(u16_t vid, u16_t did)
  *				_pci_get_bar				     *
  *===========================================================================*/
 int
-_pci_get_bar(int devind, int port, u32_t *base, u32_t *size,
+_pci_get_bar(int devind, int port, u32_t *base, u32_t *high, u32_t *size,
 	int *ioflag)
 {
 	int i, reg;
@@ -2627,6 +2633,7 @@ _pci_get_bar(int devind, int port, u32_t *base, u32_t *size,
 				return EINVAL;
 
 			*base= pcidev[devind].pd_bar[i].pb_base;
+			*high= pcidev[devind].pd_bar[i].pb_high;
 			*size= pcidev[devind].pd_bar[i].pb_size;
 			*ioflag=
 				!!(pcidev[devind].pd_bar[i].pb_flags & PBF_IO);

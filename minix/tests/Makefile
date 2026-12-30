@@ -91,9 +91,9 @@ FILES += t84_h_nonexec.sh
 MINIX_TESTS+= \
                   47          51                57 \
    62
-.elif ${MACHINE_ARCH} == "aarch64"
+.elif ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
 MINIX_TESTS+= 62
-.endif #  i386/aarch64 additions
+.endif #  per-architecture additions
 
 .for t in ${MINIX_TESTS}
 PROGS+= test${t}

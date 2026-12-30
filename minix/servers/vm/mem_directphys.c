@@ -45,6 +45,9 @@ static int phys_pt_flags(struct vir_region *vr){
 	if (vr->flags & VR_WC)
 		return PTF_WC;
 	return AARCH64_VM_PTE_DEVICE;
+#elif defined(__x86_64__)
+	/* Memory-mapped registers; a screen asks for write combining. */
+	return (vr->flags & VR_WC) ? PTF_WC : PTF_NOCACHE;
 #else
 	return 0;
 #endif

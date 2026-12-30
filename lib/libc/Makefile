@@ -107,8 +107,9 @@ SUBDIR+= pkgconfig
 .include "${NETBSDSRCDIR}/minix/lib/libc/sys/Makefile.inc"
 # Static TLS: the main thread's block (__libc_static_tls_setup()), and
 # _rtld_tls_allocate() for libmthread's threads.  Only where the kernel
-# keeps the thread pointer per process - aarch64.
-.if ${MACHINE_ARCH} == "aarch64"
+# keeps the thread pointer per process: TPIDR_EL0 on aarch64, the FS
+# base on x86-64.
+.if ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
 .include "${.CURDIR}/tls/Makefile.inc"
 .endif
 .else

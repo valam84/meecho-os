@@ -154,11 +154,15 @@ SUBDIR += \
 	toproto
 #
 # The AArch64 kernel is handed its boot images as a single blob, because a
-# device tree can name only one extra range; this writes it. The other ports
+# device tree can name only one extra range; this writes it. The x86-64
+# kernel takes the same blob as its one multiboot module, so that a boot
+# loader's configuration does not have to list the images. The other ports
 # get their module list from a boot monitor and need nothing here.
 #
-.if ${MACHINE_ARCH} == "aarch64"
+.if ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
 SUBDIR+=	mkbootarchive
+.endif
+.if ${MACHINE_ARCH} == "aarch64"
 #
 # The Wayland stack (stage 11) generates its protocol code at build time;
 # the scanner that does it runs on the build host.

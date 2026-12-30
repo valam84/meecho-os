@@ -90,6 +90,19 @@ int do_sigreturn(struct proc * caller, message * m_ptr)
   SET_USR_PSR(rp, sc.sc_spsr);
 #endif
 
+#if defined(__x86_64__)
+  /* The same here; the segments and the rest that is not the process's to
+   * choose are put right by arch_proc_setcontext().
+   */
+  {
+	reg_t psw = rp->p_reg.psw;
+
+	memcpy(&rp->p_reg, &sc.sc_r15, sizeof(rp->p_reg));
+	rp->p_reg.psw = psw;
+	SET_USR_PSW(rp, sc.sc_rflags);
+  }
+#endif
+
   /* Restore the registers. */
   arch_proc_setcontext(rp, &rp->p_reg, 1, sc.trap_style);
 
@@ -103,7 +116,7 @@ int do_sigreturn(struct proc * caller, message * m_ptr)
 	/* force reloading FPU */
 	release_fpu(rp);
   }
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__x86_64__)
   /*
    * Discard any FP state made by the handler and reinstate the state named
    * by the interrupted context. Releasing ownership makes the next FP

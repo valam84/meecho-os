@@ -22,12 +22,13 @@
 #include "global.h"
 #include "proto.h"
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
 #include <sys/tls.h>
 
 #pragma weak _rtld_tls_allocate
 #pragma weak _rtld_tls_free
 
+#if defined(__aarch64__)
 static inline void *
 tp_get(void)
 {
@@ -42,6 +43,33 @@ tp_set(void *p)
 {
 	__asm__ volatile("msr tpidr_el0, %0" : : "r"(p));
 }
+#else
+/*
+ * On x86-64 the pointer is the FS base, and reading it means reading the
+ * word it points at - which a service has not got, its base being zero.  So
+ * ask whether libc has a TLS allocator before touching it; libminc has none.
+ */
+#include <lwp.h>
+
+#pragma weak _lwp_setprivate
+
+static inline void *
+tp_get(void)
+{
+	void *p;
+
+	if (_rtld_tls_allocate == NULL)
+		return NULL;
+	__asm__ volatile("movq %%fs:0, %0" : "=r"(p));
+	return p;
+}
+
+static inline void
+tp_set(void *p)
+{
+	_lwp_setprivate(p);
+}
+#endif
 
 /* The main thread's block is libc's, set before main(). */
 void
@@ -75,7 +103,7 @@ mthread_tls_switch(mthread_tcb_t *to)
 		tp_set(to->m_tls);
 }
 
-#else /* !__aarch64__: no thread pointer is kept */
+#else /* no thread pointer is kept */
 
 void mthread_tls_init_main(mthread_tcb_t *tcb) { tcb->m_tls = NULL; }
 void mthread_tls_new(mthread_tcb_t *tcb) { tcb->m_tls = NULL; }

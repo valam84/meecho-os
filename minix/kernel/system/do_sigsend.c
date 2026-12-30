@@ -32,6 +32,19 @@ typedef int _sigcontext_matches_frame[
 	 offsetof(struct stackframe_s, sp)) ? 1 : -1];
 #endif
 
+#if defined(__x86_64__)
+/* The same arrangement, for the same reason. */
+typedef int _sigcontext_matches_frame[
+	(offsetof(struct sigcontext, sc_ss) + sizeof(u64_t) -
+	 offsetof(struct sigcontext, sc_r15) == sizeof(struct stackframe_s) &&
+	 offsetof(struct sigcontext, sc_rip) -
+	 offsetof(struct sigcontext, sc_r15) ==
+	 offsetof(struct stackframe_s, pc)) ? 1 : -1];
+
+/* What a leaf function may keep below its stack pointer without saying. */
+#define RED_ZONE	128
+#endif
+
 /*===========================================================================*
  *			      do_sigsend				     *
  *===========================================================================*/
@@ -63,7 +76,13 @@ int do_sigsend(struct proc * caller, message * m_ptr)
 
   /* Compute the user stack pointer where sigframe will start. */
   smsg.sm_stkptr = arch_get_sp(rp);
+#if defined(__x86_64__)
+  /* Below the red zone, and aligned; see <machine/frame.h>. */
+  frp = (struct sigframe_sigcontext *)((smsg.sm_stkptr - RED_ZONE -
+	sizeof(struct sigframe_sigcontext)) & ~(reg_t)15);
+#else
   frp = (struct sigframe_sigcontext *) smsg.sm_stkptr - 1;
+#endif
 
   /* Copy the registers to the sigcontext structure. */
   memset(&fr, 0, sizeof(fr));
@@ -133,6 +152,11 @@ int do_sigsend(struct proc * caller, message * m_ptr)
   memcpy(&fr.sf_sc.sc_x[0], &rp->p_reg, sizeof(rp->p_reg));
 #endif
 
+#if defined(__x86_64__)
+  memcpy(&fr.sf_sc.sc_r15, &rp->p_reg, sizeof(rp->p_reg));
+  fr.sf_ra = (reg_t) smsg.sm_sigreturn;
+#endif
+
   /* Finish the sigcontext initialization. */
   fr.sf_sc.sc_mask = smsg.sm_mask;
   fr.sf_sc.sc_flags = rp->p_misc_flags & MF_FPU_INITIALIZED;
@@ -189,10 +213,20 @@ int do_sigsend(struct proc * caller, message * m_ptr)
   rp->p_reg.x2 = (reg_t) fr.sf_scp;		/* x2: context */
 
   rp->p_misc_flags |= MF_CONTEXT_SET;
+#elif defined(__x86_64__)
+  /* The handler is entered as if called: rsp at the return address. */
+  rp->p_reg.sp = (reg_t) &frp->sf_ra;
+  rp->p_reg.di = (reg_t) smsg.sm_signo;
+  rp->p_reg.si = 0;				/* code */
+  rp->p_reg.dx = (reg_t) fr.sf_scp;
+  rp->p_reg.psw &= ~PSW_DF;	/* a function is entitled to it clear */
+  rp->p_reg.trapno = 0;
+
+  rp->p_misc_flags |= MF_CONTEXT_SET;
 #endif
 
   /* Signal handler should get clean FPU. */
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
   /*
    * Saving the state is not enough with lazy switching: while rp remains
    * the owner, return-to-user leaves FP enabled and the handler would see

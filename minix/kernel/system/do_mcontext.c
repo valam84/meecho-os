@@ -103,6 +103,16 @@ int do_getmcontext(struct proc * caller, message * m_ptr)
   }
 #endif
 
+#if defined(__x86_64__)
+  /* NetBSD's __fpregs is the FXSAVE area as it stands. */
+  if (proc_used_fpu(rp)) {
+	save_fpu(rp);
+	mc.mc_flags = _MC_FPU_SAVED;
+	assert(sizeof(mc.__fpregs) == FPU_STATE_SIZE);
+	memcpy(&mc.__fpregs, rp->p_seg.fpu_state, FPU_STATE_SIZE);
+  }
+#endif
+
 
   /* Copy the mcontext structure to the user's address space. */
   if ((r = data_copy(KERNEL, (vir_bytes) &mc,
@@ -164,6 +174,15 @@ int do_setmcontext(struct proc * caller, message * m_ptr)
    * in place - the save area would be read back only on the next hand-over,
    * which for the process that just called setmcontext() may never come.
    */
+  release_fpu(rp);
+#endif
+
+#if defined(__x86_64__)
+  if (mc.mc_flags & _MC_FPU_SAVED) {
+	rp->p_misc_flags |= MF_FPU_INITIALIZED;
+	memcpy(rp->p_seg.fpu_state, &mc.__fpregs, FPU_STATE_SIZE);
+  } else
+	rp->p_misc_flags &= ~MF_FPU_INITIALIZED;
   release_fpu(rp);
 #endif
 

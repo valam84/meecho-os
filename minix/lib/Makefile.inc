@@ -5,7 +5,7 @@ WARNS?=		5
 # There is no arithmetic in them, only structures GCC would otherwise copy
 # through q31. The two that exist for the Wayland stack are user libraries
 # and are left as they are.
-.if ${MACHINE_ARCH} == "aarch64" && \
+.if (${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64") && \
     ${LIB:U} != "epoll-shim" && ${LIB:U} != "gfxcompat"
 CFLAGS+=	-mgeneral-regs-only
 .endif

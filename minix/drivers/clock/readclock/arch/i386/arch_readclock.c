@@ -100,9 +100,14 @@ arch_setup(struct rtc *r)
 static int
 arch_init(void)
 {
+	unsigned char cmos_state;
+#if defined(__i386__)
+	unsigned char mach_id;
 	int s;
-	unsigned char mach_id, cmos_state;
 
+	/* The BIOS says what machine this is.  A 64-bit PC is always an AT in
+	 * this respect, and one started by UEFI has no BIOS to ask.
+	 */
 	if ((s = sys_readbios(MACH_ID_ADDR, &mach_id, sizeof(mach_id))) != OK) {
 		log_warn(&log, "sys_readbios failed: %d.\n", s);
 
@@ -115,6 +120,7 @@ arch_init(void)
 
 		return -1;
 	}
+#endif
 
 	cmos_state = read_register(CMOS_STATUS);
 

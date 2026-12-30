@@ -1,13 +1,16 @@
 #!/bin/bash
 # The stage 1 acceptance test: a static hello world, compiled and linked
-# for aarch64-minix against the libc and csu installed in DESTDIR by the
+# for either 64-bit target against the libc and csu installed in DESTDIR by the
 # tree build. There is nothing to run it on yet; what is checked is that
 # the compiler, the headers, crt0/crti/crtn/crtbegin/crtend, libc.a and
 # libgcc.a all exist, agree with each other and link into one ELF.
+#
+#	bash hello.sh			aarch64
+#	XARCH=x86_64 bash hello.sh
 set -euo pipefail
-X=$HOME/xtools-aarch64/bin/aarch64-elf64-minix
-DEST=$HOME/dest-evbarm64
-W=$HOME/hello-aarch64
+XARCH=${XARCH:-aarch64}
+X=$HOME/xtools-$XARCH/bin/$XARCH-elf64-minix
+W=$HOME/hello-$XARCH
 mkdir -p "$W"; cd "$W"
 cat > hello.c <<'EOF'
 #include <stdio.h>

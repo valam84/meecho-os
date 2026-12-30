@@ -96,8 +96,8 @@ PROGRAMS+=		mmc
 dir.mmc:=	minix/drivers/storage/mmc
 .endif # ${MACHINE_ARCH} == "earm"
 
-.if ${MACHINE_ARCH} == "aarch64"
-# On aarch64 this image is not a stepping stone to a disk: it is the root
+.if ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
+# On these two this image is not a stepping stone to a disk: it is the root
 # filesystem the system runs on, mounted by VFS from the memory driver
 # (bootramdisk=1).  So it has to be able to offer a login, which the other
 # architectures get from the real root they switch to.
@@ -143,6 +143,7 @@ PROGRAMS+=		reboot
 dir.reboot:=	sbin/reboot
 PROGRAMS+=		shutdown
 dir.shutdown:=	sbin/shutdown
+.if ${MACHINE_ARCH} == "aarch64"
 # The disk drivers, for a root that is not this image.  Two machines and two
 # parts: on QEMU's virt the disk is a virtio device, a "virtio,mmio" node of
 # the device tree; on the CB2 it is the eMMC behind an SD host controller.
@@ -152,11 +153,13 @@ PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
 PROGRAMS+=		sdmmc
 dir.sdmmc:=	minix/drivers/storage/mmc
+.endif # ${MACHINE_ARCH} == "aarch64"
 # The real-time clock: the driver that finds it in the device tree, the
 # command that copies it into the system time, and date for the machine
 # that has no clock, so that the time never stays at the epoch.
 PROGRAMS+=		readclock.drv
 dir.readclock.drv:= minix/drivers/clock/readclock
+.if ${MACHINE_ARCH} == "aarch64"
 # The screen, when there is one the fb driver can draw on.  On a ramdisk root
 # this is the only console a machine without a serial line has - the Mi Pad
 # 4's boot loader leaves its panel lit and the tree says where - and the
@@ -182,6 +185,7 @@ dir.qcom_rpm:=	minix/drivers/power/qcom_rpm
 # (port/clover/hw-net.md); rc starts it when netdrv= names it.
 PROGRAMS+=		dwc3_ecm
 dir.dwc3_ecm:=	minix/drivers/net/dwc3_ecm
+.endif # ${MACHINE_ARCH} == "aarch64"
 # And the network on a ramdisk root, for the driver netdrv= names: the
 # stack, ifconfig to give its interface the address in netaddr=, ping to
 # see the other end answer.  The stack's lines of system.conf are a file
@@ -198,6 +202,7 @@ PROGRAMS+=		sleep
 dir.sleep:=	bin/sleep
 ETC+=			system.conf.d/lwip
 ETCSRC.system.conf.d/lwip=	${NETBSDSRCDIR}/minix/net/lwip/lwip.conf
+.if ${MACHINE_ARCH} == "aarch64"
 # QEMU's network device beside it, the way virtio_blk stands beside sdmmc:
 # the same rc lines are then tried on the emulator (netdrv=virtio_net).
 PROGRAMS+=		virtio_net
@@ -205,6 +210,7 @@ dir.virtio_net:= minix/drivers/net/virtio_net
 ETC+=			system.conf.d/virtio_net
 ETCSRC.system.conf.d/virtio_net= \
 	${NETBSDSRCDIR}/minix/drivers/net/virtio_net/virtio_net.conf
+.endif # ${MACHINE_ARCH} == "aarch64"
 # The binary of mib, the one boot-image service that restarts without
 # state: rc hands RS its path, and on a ramdisk root this is the only copy
 # there is.  See the comment in rc.
@@ -259,7 +265,7 @@ dir.sysctl:=	sbin/sysctl
 # wtmpx, lastlogx, /tmp - so it needs free inodes and free blocks, or the
 # first login says "Out of i-nodes" three times.
 MKFSMFS_FLAGS=		-x 25
-.endif # ${MACHINE_ARCH} == "aarch64"
+.endif # ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
 
 .if ${LDSTATIC} == "-dynamic"
 RAMDISK_DYNAMIC=	 1

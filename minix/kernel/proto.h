@@ -58,9 +58,10 @@ void fpu_sigcontext(struct proc *, struct sigframe_sigcontext *fr, struct
  * AArch64 has no such copy - its early code is PC-relative and turns the MMU
  * on itself - so there kmain keeps its own name, and a symbol claiming an
  * unpaged mechanism that does not exist would be a lie in the disassembly.
- * See minix/kernel/arch/aarch64/Makefile.inc.
+ * See minix/kernel/arch/aarch64/Makefile.inc.  x86_64 is the same: head.S gets
+ * to the upper half before it calls any C.
  */
-#if !defined(UNPAGED) && !defined(__aarch64__)
+#if !defined(UNPAGED) && !defined(__aarch64__) && !defined(__x86_64__)
 #define kmain __k_unpaged_kmain
 #endif
 void kmain(kinfo_t *cbi);
@@ -91,6 +92,9 @@ void arch_proc_reset(struct proc *rp);
  * out, handed on by fork, cleared by exec (arch_system.c).
  */
 void arch_save_tls(struct proc *p);
+void arch_copy_tls(struct proc *dst, const struct proc *src);
+#elif defined(__x86_64__)
+/* The FS base is set by a system call, so there is nothing to save. */
 void arch_copy_tls(struct proc *dst, const struct proc *src);
 #endif
 void arch_proc_setcontext(struct proc *rp, struct stackframe_s *state,

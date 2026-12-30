@@ -265,7 +265,11 @@ do_setpgid(void)
 		return(ESRCH);
 	if (rmp->mp_session != mp->mp_session)
 		return(EPERM);
-	if (rmp->mp_flags & EXEC_DONE)
+	/* The new image is in place before VFS closes the close-on-exec
+	 * descriptors, and the final word on the exec comes after: a parent
+	 * waiting on such a pipe asks in between.
+	 */
+	if (rmp->mp_flags & (EXEC_DONE | PARTIAL_EXEC))
 		return(EACCES);
   }
 

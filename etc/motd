@@ -3,10 +3,10 @@
             | |\/| | _|| _| (__| __ | (_) |
             |_|  |_|___|___\___|_||_|\___/
 
-MEECHO 0.1.1 (aarch64) -- microkernel. messages.
+MEECHO 0.1.1 -- microkernel. messages.
 
-A fork of MINIX 3, ported to AArch64.  This is an early
-development release; expect sharp edges.
+A fork of MINIX 3 for 64-bit machines, AArch64 and x86_64.
+This is an early development release; expect sharp edges.
 
 The source tree carries its own documentation: PLAN.md for
 the roadmap, port/PORTING-LOG.md for why things are the way

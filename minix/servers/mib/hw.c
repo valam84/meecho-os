@@ -13,6 +13,9 @@ static const char arch[] = "evbarm";	/* architecture */
  * port evbarm64, and the entries above say evbarm rather than arm. */
 static const char mach[] = "evbarm64";	/* machine (cpu) type */
 static const char arch[] = "evbarm64";	/* architecture */
+#elif defined(__x86_64__)
+static const char mach[] = "amd64";	/* machine (cpu) type */
+static const char arch[] = "x86_64";	/* architecture */
 #else
 #error "unknown machine architecture"
 #endif

@@ -85,7 +85,7 @@ struct vmproc *vmprocess = &vmproc[VM_PROC_NR];
 #ifdef __arm__
 # define SPAREPAGES 150
 # define STATIC_SPAREPAGES 140
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__x86_64__)
 /*
  * Between the two. ARM needs so many because one of its page tables spans a
  * megabyte, so an address space is made of hundreds of them; a level 3 table
@@ -625,6 +625,11 @@ static const char *ptestr(pt_entry_t pte)
 	FLAG(AARCH64_VM_PXN, "PXN");
 	FLAG(AARCH64_VM_UXN, "UXN");
 	FLAG(AARCH64_VM_SH_INNER, "SH");
+#elif defined(__x86_64__)
+	FLAG(AMD64_VM_PWT, "PWT");
+	FLAG(AMD64_VM_PCD, "PCD");
+	FLAG(AMD64_VM_ACC, "ACC");
+	FLAG(AMD64_VM_DIRTY, "DIRTY");
 #elif defined(__i386__)
 	FLAG(I386_VM_PWT, "PWT");
 	FLAG(I386_VM_PCD, "PCD");
@@ -880,11 +885,13 @@ int pt_writemap(struct vmproc * vmp,
 			maskedentry = pt->pt_pt[pde][pte];
 #if defined(__i386__)
 			maskedentry &= ~(I386_VM_ACC|I386_VM_DIRTY);
+#elif defined(__x86_64__)
+			maskedentry &= ~(AMD64_VM_ACC|AMD64_VM_DIRTY);
 #endif
 			/* Verify pagetable entry. */
 			if(ARCH_VM_PTE_ISWRITABLE(entry)) {
 				/* If we expect a writable page, allow a readonly page. */
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
 				maskedentry |= ARCH_VM_PTE_RW;
 #else
 				maskedentry &= ~ARCH_VM_PTE_RO;

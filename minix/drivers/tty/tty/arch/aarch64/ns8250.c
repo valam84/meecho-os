@@ -35,7 +35,9 @@
  */
 
 #include <minix/drivers.h>
+#if !defined(__x86_64__)
 #include <minix/fdt.h>
+#endif
 #include <sys/termios.h>
 
 #include "tty.h"
@@ -102,6 +104,27 @@
  */
 #define NS8250_MIN_SIZE	0x18
 
+#if defined(__x86_64__)
+/*
+ * On a PC the registers are I/O ports a byte apart, and a process reaches
+ * them through the kernel, which checks that the ports are its own.
+ */
+static u32_t
+reg_read(struct uart *u, unsigned reg)
+{
+	u32_t v;
+
+	if (sys_inb(u->regs + reg, &v) != OK)
+		return 0xff;
+	return v & 0xff;
+}
+
+static void
+reg_write(struct uart *u, unsigned reg, u32_t v)
+{
+	(void)sys_outb(u->regs + reg, v);
+}
+#else
 static u32_t
 reg_read(struct uart *u, unsigned reg)
 {
@@ -123,6 +146,9 @@ reg_write(struct uart *u, unsigned reg, u32_t v)
 		*(volatile u8_t *)a = (u8_t)v;
 }
 
+#endif /* !__x86_64__ */
+
+#if !defined(__x86_64__)
 static int
 ns8250_probe(const struct fdt_node *node, struct uart *u)
 {
@@ -158,6 +184,7 @@ ns8250_probe(const struct fdt_node *node, struct uart *u)
 
 	return OK;
 }
+#endif /* !__x86_64__: no device tree, see uart_pc.c */
 
 static void
 ns8250_config(struct uart *u, int up)
@@ -179,8 +206,13 @@ ns8250_config(struct uart *u, int up)
 	 * the file comment.
 	 */
 	reg_write(u, NS8250_LCR, LCR_WLEN8);
-	reg_write(u, NS8250_FCR,
-	    FCR_ENABLE | FCR_CLR_RCVR | FCR_CLR_XMIT | FCR_TRIG_ONE);
+	/*
+	 * The FIFOs are not cleared here, only in init.  This runs on every
+	 * tcsetattr(), and a line editor calls that around each line it
+	 * reads: clearing would throw away what was typed meanwhile, which
+	 * a script feeding the console showed as one letter gone per line.
+	 */
+	reg_write(u, NS8250_FCR, FCR_ENABLE | FCR_TRIG_ONE);
 
 	/*
 	 * B0 means hang up. There is no modem control line here to drop, so
@@ -193,6 +225,8 @@ ns8250_config(struct uart *u, int up)
 static void
 ns8250_init(struct uart *u)
 {
+	reg_write(u, NS8250_FCR,
+	    FCR_ENABLE | FCR_CLR_RCVR | FCR_CLR_XMIT | FCR_TRIG_ONE);
 	ns8250_config(u, TRUE);
 }
 
@@ -333,7 +367,9 @@ ns8250_brk(struct uart *u, int on)
 }
 
 const struct uart_ops ns8250_ops = {
+#if !defined(__x86_64__)
 	.probe		= ns8250_probe,
+#endif
 	.init		= ns8250_init,
 	.config		= ns8250_config,
 	.txready	= ns8250_txready,

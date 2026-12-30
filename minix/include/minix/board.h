@@ -63,6 +63,8 @@
 /* AArch64 is its own architecture here, not a variant of ARM: the two do not
  * run each other's binaries, and this field is what picks the userland. */
 #define MINIX_BOARD_ARCH_ARM64 MINIX_MK_BOARD_ARCH(1 << 2)
+/* And so is the 64-bit PC, for the same reason. */
+#define MINIX_BOARD_ARCH_X86_64 MINIX_MK_BOARD_ARCH(1 << 3)
 
 #define MINIX_BOARD_ARCH_VARIANT_X86_GENERIC MINIX_MK_BOARD_ARCH_VARIANT(1<<0)
 #define MINIX_BOARD_ARCH_VARIANT_ARM_ARMV6 MINIX_MK_BOARD_ARCH_VARIANT(1<<1)
@@ -90,6 +92,15 @@
 #define MINIX_BOARD_VARIANT_BBW MINIX_MK_BOARD_VARIANT(1<<1)
 /* BeagleBone Black */
 #define MINIX_BOARD_VARIANT_BBB MINIX_MK_BOARD_VARIANT(1<<2)
+
+/* A PC running the 64-bit kernel. */
+#define BOARD_ID_PC \
+	( MINIX_BOARD_ARCH_X86_64 | \
+	MINIX_BOARD_ARCH_VARIANT_X86_GENERIC | \
+	MINIX_BOARD_VENDOR_INTEL | \
+	MINIX_BOARD_GENERIC | \
+	MINIX_BOARD_VARIANT_GENERIC\
+	)
 
 #define BOARD_ID_INTEL \
 	( MINIX_BOARD_ARCH_X86 \
@@ -211,6 +222,7 @@ struct board_id2name
 /* how to convert a BOARD id to a board name */
 static struct board_id2name board_id2name[] = {
 	{.id = BOARD_ID_INTEL,.name = "X86-I586-GENERIC-GENERIC-GENERIC"},
+	{.id = BOARD_ID_PC,.name = "X86_64-GENERIC-GENERIC-GENERIC"},
 	{.id = BOARD_ID_BBXM,.name = "ARM-ARMV7-TI-BBXM-GENERIC"},
 	{.id = BOARD_ID_BBW,.name = "ARM-ARMV7-TI-BB-WHITE"},
 	{.id = BOARD_ID_BBB,.name = "ARM-ARMV7-TI-BB-BLACK"},
@@ -229,6 +241,7 @@ static struct board_arch2arch board_arch2arch[] = {
 	{.board_arch = MINIX_BOARD_ARCH_ARM ,.arch = "earm"},
 	{.board_arch = MINIX_BOARD_ARCH_X86 ,.arch = "i386"},
 	{.board_arch = MINIX_BOARD_ARCH_ARM64 ,.arch = "aarch64"},
+	{.board_arch = MINIX_BOARD_ARCH_X86_64 ,.arch = "x86_64"},
 };
 
 /* returns 0 if no board was found that match that id */

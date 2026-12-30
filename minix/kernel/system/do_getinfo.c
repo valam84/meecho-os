@@ -207,8 +207,8 @@ int do_getinfo(struct proc * caller, message * m_ptr)
 	src_vir = (vir_bytes)ticks;
 	break;
     }
-#if defined(__aarch64__)
     case GET_DTB: {
+#if defined(__aarch64__)
 	/*
 	 * The device tree the boot loader handed over, whole. It is how a
 	 * service learns what the machine has: RS grants a driver the
@@ -219,9 +219,7 @@ int do_getinfo(struct proc * caller, message * m_ptr)
 	 *
 	 * val_len is not optional here: the length is the blob's, not a
 	 * structure's, and a caller that did not say how much room it has
-	 * would be overrun. Only this architecture boots from a tree; the
-	 * others fall through to EINVAL, which fdt_fetch() reads as "there
-	 * is none".
+	 * would be overrun.
 	 */
 	if (m_ptr->m_lsys_krn_sys_getinfo.val_len <= 0)
 		return EINVAL;
@@ -232,8 +230,13 @@ int do_getinfo(struct proc * caller, message * m_ptr)
 		return ENOENT;
 	length = fdt_size((const void *)src_vir);
 	break;
-    }
+#else
+	/* Only that architecture boots from a tree.  Asking is legitimate -
+	 * RS does it for every service - so there is nothing to complain of
+	 * on the console. */
+	return ENOENT;
 #endif
+    }
 #if IPCFLOW
     case GET_IPCFLOW: {
 	/*

@@ -45,7 +45,8 @@ BSP `port/bsp/broadcom/` (BCM2711) остаётся в дереве как сп�
 
 | Решение | Итог |
 |---|---|
-| Разрядность | AArch64 нативно. 32-битный этап на `earm` **отменён** |
+| Разрядность | 64 бита нативно. 32-битный этап на `earm` **отменён** |
+| Архитектуры | AArch64 (плата, планшет) и, с 2026-12-30, **x86_64 — обычные ПК** (решение владельца проекта). AArch64 остаётся как есть |
 | База | Форк MINIX 3: generic-ядро + серверы + NetBSD userland |
 | seL4 | Убран из плана как цель и как ориентир |
 | Формальная верификация | Не цель |
@@ -67,6 +68,27 @@ Ubuntu `gcc-15-source`/`binutils-source` с патчами `port/toolchain/` с�
 ---
 
 ## Текущее состояние
+
+**Вторая архитектура — x86_64, обычные ПК (начата 2026-12-30): `login:` в
+QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; на настоящем ПК не
+запускалось. Собирает всё `port/build-amd64.sh` (`MACHINE=amd64`), запускает
+`releasetools/amd64_ramimage.sh -r`, образ для флешки —
+`releasetools/amd64_diskimage.sh`, тесты — `port/test/x86_64/qemu-suite.py`
+(библиотеки без ядра — `run.sh` там же). Что помнить:
+
+- **Общий с AArch64 код один**: `tty` (`rs232.c`, `ns8250.c` лежат в
+  `arch/aarch64`, берутся по `.PATH`), ramdisk, `readclock` с i386. Правка
+  там меняет обе машины — собирать обе.
+- Кто переписывает `p_reg`, ставит `trapno = 0`, иначе `SYSRET` потеряет
+  правку. Ядро в PML4 — один слот, вписывает его само ядро, VM о нём не
+  знает.
+- **После правки заголовка — `nbmake-amd64 -C minix/include includes`**, как
+  на AArch64.
+- Нет: экрана и клавиатуры (консоль — COM1), диска, ACPI, APIC/SMP, RAM
+  выше 4 ГиБ, защиты от Meltdown/LazyFP.
+
+Разбор — `PORTING-LOG.md`, «x86_64: первый шаг» и «x86_64: ядро, `login:`,
+UEFI и BIOS».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от
@@ -2670,7 +2692,7 @@ wsl -d Ubuntu -u minix -- bash -c 'cd /home/minix/minix-src/minix/kernel/arch/aa
 wsl -d Ubuntu -u minix -- bash -c 'JOBS=48 bash /home/minix/bin/build-minix.sh evbarm64-el tools'
 wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/tree-includes.sh'   # distrib-dirs + includes в ~/dest-evbarm64
 wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/tree-libs.sh'       # obj, csu, libc → DESTDIR
-wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/hello-aarch64.sh'   # статический hello-world
+wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/hello.sh'   # статический hello-world
 ```
 
 `tree-libs.sh` берёт каталоги аргументами; библиотеки ядра собираются так:

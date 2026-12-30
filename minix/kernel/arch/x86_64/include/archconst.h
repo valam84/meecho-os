@@ -109,6 +109,7 @@
 #define CPU_FRAME_END		16
 #define CPU_USER_SP		24
 #define CPU_TSS			32
+#define CPU_CPU			40
 #define TSS_RSP0		4
 
 /* struct stackframe_s, for assembly; checked in trap.c. */

@@ -370,6 +370,14 @@ pg_mapkernel(kinfo_t *cbi)
 	fbcon_move();
 }
 
+/* The same tables, on a CPU that comes later. */
+void
+pg_ap_load(void)
+{
+	write_cr4(read_cr4() | AMD64_CR4_PGE);
+	write_cr3(kernel_root);
+}
+
 /*===========================================================================*
  *				pg_share_kernel				     *
  *===========================================================================*/

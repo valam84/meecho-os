@@ -1,0 +1,77 @@
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -2009,6 +2009,10 @@
+ 	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h ${nbsd_tm_file} i386/x86-64.h i386/netbsd64.h"
+ 	extra_options="${extra_options} netbsd.opt netbsd-elf.opt"
+ 	;;
++x86_64-*-minix*)
++	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h netbsd-stdint.h minix.h i386/x86-64.h i386/minix64.h"
++	extra_options="${extra_options} netbsd.opt netbsd-elf.opt"
++	;;
+ i[34567]86-*-openbsd*)
+ 	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h"
+ 	tm_file="${tm_file} openbsd.h openbsd-stdint.h openbsd-libpthread.h i386/openbsdelf.h"
+--- a/libgcc/config.host
++++ b/libgcc/config.host
+@@ -802,6 +802,8 @@
+ x86_64-*-netbsd*)
+ 	tmake_file="${tmake_file} i386/t-crtstuff"
+ 	;;
++x86_64-*-minix*)
++	;;
+ i[34567]86-*-openbsd*)
+ 	;;
+ x86_64-*-openbsd*)
+--- /dev/null
++++ b/gcc/config/i386/minix64.h
+@@ -0,0 +1,50 @@
++/* Definitions of target machine for GCC, for x86-64/ELF MINIX 3 systems.
++   Copyright (C) 2002-2025 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++/* This is i386/netbsd64.h for MINIX: the same userland conventions with the
++   system identity from config/minix.h.  */
++
++#undef TARGET_OS_CPP_BUILTINS
++#define TARGET_OS_CPP_BUILTINS()		\
++  do						\
++    {						\
++      MINIX_OS_CPP_BUILTINS();			\
++    }						\
++  while (0)
++
++/* NetBSD's x86_64 crt0 exports _start, unlike most of its other ports.  */
++#define MINIX_ENTRY_POINT "_start"
++
++#undef LINK_SPEC
++#define LINK_SPEC \
++  "%{m32:-m elf_i386} \
++   %{m64:-m elf_x86_64} \
++   %(minix_link_spec)"
++
++#undef CPP_SPEC
++#define CPP_SPEC "%(minix_cpp_spec)"
++
++#undef FUNCTION_PROFILER
++#define FUNCTION_PROFILER(FILE, LABELNO)				\
++{									\
++  if (flag_pic)								\
++    fprintf (FILE, "\tcall *__mcount@PLT\n");				\
++  else									\
++    fprintf (FILE, "\tcall __mcount\n");				\
++}

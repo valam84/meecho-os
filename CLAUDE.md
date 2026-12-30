@@ -45,7 +45,8 @@ BSP `port/bsp/broadcom/` (BCM2711) остаётся в дереве как сп�
 
 | Решение | Итог |
 |---|---|
-| Разрядность | AArch64 нативно. 32-битный этап на `earm` **отменён** |
+| Разрядность | 64 бита нативно. 32-битный этап на `earm` **отменён** |
+| Архитектуры | AArch64 (плата, планшет) и, с 2026-12-30, **x86_64 — обычные ПК** (решение владельца проекта). AArch64 остаётся как есть |
 | База | Форк MINIX 3: generic-ядро + серверы + NetBSD userland |
 | seL4 | Убран из плана как цель и как ориентир |
 | Формальная верификация | Не цель |
@@ -67,6 +68,13 @@ Ubuntu `gcc-15-source`/`binutils-source` с патчами `port/toolchain/` с�
 ---
 
 ## Текущее состояние
+
+**Вторая архитектура — x86_64, обычные ПК (начата 2026-12-30).** Есть
+тулчейн (`XARCH=x86_64 port/build-xtools.sh`), заголовки, ABI, libc,
+`libsys`, `libmthread`; **ядра ещё нет**. Сборка — `MACHINE=amd64` у
+`tree-includes.sh` и `tree-libs.sh`. Библиотеки проверяются на хосте без
+ядра: `port/test/x86_64/run.sh` исполняет программы MEECHO под `ptrace`.
+Разбор — `PORTING-LOG.md`, «x86_64: первый шаг».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от
@@ -2670,7 +2678,7 @@ wsl -d Ubuntu -u minix -- bash -c 'cd /home/minix/minix-src/minix/kernel/arch/aa
 wsl -d Ubuntu -u minix -- bash -c 'JOBS=48 bash /home/minix/bin/build-minix.sh evbarm64-el tools'
 wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/tree-includes.sh'   # distrib-dirs + includes в ~/dest-evbarm64
 wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/tree-libs.sh'       # obj, csu, libc → DESTDIR
-wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/hello-aarch64.sh'   # статический hello-world
+wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/hello.sh'   # статический hello-world
 ```
 
 `tree-libs.sh` берёт каталоги аргументами; библиотеки ядра собираются так:

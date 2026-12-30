@@ -28,7 +28,8 @@ GICv2 — это новый драйвер, а не правка; (в) PAN по�
 
 | Решение | Итог |
 |---|---|
-| Разрядность | **AArch64 нативно.** 32-битный этап отменён |
+| Разрядность | **64 бита нативно.** 32-битный этап отменён |
+| Архитектуры | **AArch64** и, с 2026-12-30, **x86_64 (обычные ПК)**. Порядок: тулчейн и libc; ядро до `login:` в QEMU; загрузка на ПК с UEFI (framebuffer от загрузчика); драйверы. Графика для ПК пишется отдельно, на Rust |
 | База | Форк MINIX 3: generic-ядро + серверы + NetBSD userland |
 | Сравнение с seL4 | **Убрано из плана.** Не цель и не ориентир |
 | Формальная верификация | Не цель |
@@ -2502,10 +2503,10 @@ wsl -d Ubuntu -u minix -- bash -c 'cd /home/minix/minix-src && /home/minix/tools
 
 Проверять систему после любой правки заголовков — прежним порядком:
 `tree-includes.sh` (заголовки в `DESTDIR`), `tree-libs.sh` (csu и libc),
-`hello-aarch64.sh` (линковка и `sizeof(message)`).
+`hello.sh` (линковка и `sizeof(message)`).
 
 ```bash
-wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/tree-includes.sh && bash /home/minix/bin/tree-libs.sh && bash /home/minix/bin/hello-aarch64.sh'
+wsl -d Ubuntu -u minix -- bash -c 'bash /home/minix/bin/tree-includes.sh && bash /home/minix/bin/tree-libs.sh && bash /home/minix/bin/hello.sh'
 ```
 
 **PAN — сделан 2026-10-14** (`pan.c`, О7; разбор — `PORTING-LOG.md`,

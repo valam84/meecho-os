@@ -1312,7 +1312,7 @@ MKBINUTILS?=	${MKBFD}
 #
 # We want to build zfs only for amd64 by default for now.
 #
-.if ${MACHINE} == "amd64"
+.if ${MACHINE} == "amd64" && !defined(__MINIX)
 MKZFS?=		yes
 .endif
 
@@ -1349,6 +1349,10 @@ _MKVARS.yes+= \
 .if (${MACHINE_ARCH} == "i386")
 _MKVARS.yes+= \
 	MKWATCHDOG MKACPI MKAPIC MKDEBUGREG MKINSTALLBOOT MKPCI
+.endif
+.if (${MACHINE_ARCH} == "x86_64")
+_MKVARS.yes+= \
+	MKPCI
 .endif
 
 .for var in ${_MKVARS.yes}
@@ -1398,6 +1402,16 @@ _MKVARS.no+= \
 .if !empty(MACHINE_ARCH:Mearm*) || !empty(MACHINE_ARCH:Maarch64*)
 _MKVARS.no+= \
 	MKWATCHDOG MKPAE MKACPI MKAPIC MKDEBUGREG MKINSTALLBOOT MKPCI
+.endif
+#
+# x86-64 is a PC, but its kernel is new, and an option is on here only once
+# the code behind it exists: PCI is a user-space driver and is; the watchdog,
+# the debug registers and ACPI are not written for it yet. PAE is not an
+# option there at all - long mode pages are PAE pages - and installboot
+# writes the 32-bit boot blocks, which this port does not boot through.
+.if ${MACHINE_ARCH} == "x86_64"
+_MKVARS.no+= \
+	MKWATCHDOG MKPAE MKACPI MKAPIC MKDEBUGREG MKINSTALLBOOT
 .endif
 
 .for var in ${_MKVARS.no}

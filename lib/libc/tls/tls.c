@@ -145,6 +145,14 @@ __libc_static_tls_setup_cb(struct dl_phdr_info *data, size_t len, void *cookie)
 		tls_initaddr = (void *)(phdr->p_vaddr + data->dlpi_addr);
 		tls_initsize = phdr->p_filesz;
 		tls_size = phdr->p_memsz;
+#if defined(__minix) && defined(__HAVE_TLS_VARIANT_II)
+		/*
+		 * The linker counts the offsets back from the thread pointer
+		 * as if the block's size were rounded up to its alignment.
+		 */
+		if (phdr->p_align > 1)
+			tls_size = roundup2(tls_size, phdr->p_align);
+#endif
 #if defined(__minix) && defined(__HAVE_TLS_VARIANT_I)
 		/*
 		 * The block goes right past the 16-byte TCB, which is where

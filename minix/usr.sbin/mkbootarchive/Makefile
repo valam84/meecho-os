@@ -5,6 +5,6 @@ MAN=	mkbootarchive.8
 # program is built twice - for the target here, and as a host tool by
 # tools/mkbootarchive - and pointing at the source tree is the one spelling
 # of the include that works in both.
-CPPFLAGS+=	-I${NETBSDSRCDIR}/minix/include/arch/aarch64/include
+CPPFLAGS+=	-I${NETBSDSRCDIR}/minix/include/arch/${MACHINE_ARCH}/include
 
 .include <bsd.prog.mk>

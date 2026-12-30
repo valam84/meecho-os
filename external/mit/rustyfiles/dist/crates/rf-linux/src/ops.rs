@@ -190,12 +190,14 @@ fn reached_the_disk(synced: std::io::Result<()>) -> std::io::Result<()> {
 /// once: with a slow share or stick behind it the bar was at 100 % within seconds and then stood there, with no way to pause or
 /// cancel, until the last sync was through. Each full window is handed to the disk at once, and the one before it waited for, so at
 /// most two are on their way while a fast disk always has one to work on.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct WriteBehind {
     at: u64,
     works: bool,
 }
 
 impl WriteBehind {
+    #[cfg(target_os = "linux")]
     const WINDOW: u64 = 8 << 20;
 
     fn new() -> Self {
@@ -203,6 +205,12 @@ impl WriteBehind {
     }
 
     /// `written`: how much of the file has been written so far. An error here is one of the copy: the last sync may not tell of it again.
+    #[cfg(not(target_os = "linux"))]
+    fn follow(&mut self, _: &std::fs::File, _: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     fn follow(&mut self, to: &std::fs::File, written: u64) -> std::io::Result<()> {
         const START: libc::c_uint = libc::SYNC_FILE_RANGE_WRITE;
         const FINISH: libc::c_uint = libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
@@ -216,6 +224,8 @@ impl WriteBehind {
         Ok(())
     }
 
+    // MEECHO: these are Linux's calls.  Elsewhere the last sync does it alone, a file is written without gaps, and exFAT is not there.
+    #[cfg(target_os = "linux")]
     fn ask(&mut self, to: &std::fs::File, from: u64, flags: libc::c_uint) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
         // SAFETY: a plain call on a file that stays open.
@@ -261,6 +271,12 @@ fn copy_file(src: &Path, dst: &Path, run: &mut Run) -> std::io::Result<bool> {
 
 /// Whether the file system `new` is on can hold a file with gaps: parts nothing was written to, which read as zeros and take no
 /// space. Asked by making a gap in the still empty file. FAT and exFAT say no, and would write the zeros out themselves.
+#[cfg(not(target_os = "linux"))]
+fn can_hold_gaps(_: &std::fs::File) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn can_hold_gaps(new: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
     // SAFETY: a plain call on a file that stays open.
@@ -269,6 +285,12 @@ fn can_hold_gaps(new: &std::fs::File) -> bool {
 
 /// The next part of `from` with data in it, at or after `at`: where it starts and ends. `None`: only a gap is left. An error means
 /// that the file system cannot tell.
+#[cfg(not(target_os = "linux"))]
+fn next_data(_: &std::fs::File, _: u64) -> std::io::Result<Option<(u64, u64)>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
 fn next_data(from: &std::fs::File, at: u64) -> std::io::Result<Option<(u64, u64)>> {
     use std::os::fd::AsRawFd;
     let seek = |at: u64, to: libc::c_int| {
@@ -369,6 +391,7 @@ fn write_part(src: &Path, mut from: std::fs::File, mut to: std::fs::File, md: &s
         (run.tracker.on_progress)(run.total_items, run.done_items, Some(crate::fastcopy::VERIFYING.to_owned()));
         // Ask Linux to drop the synced pages. A filesystem can ignore the hint, so always read back.
         // SAFETY: the open file owns the descriptor throughout the call.
+        #[cfg(target_os = "linux")]
         unsafe { libc::posix_fadvise(to.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED); }
         let mut other = vec![0; copied.min(buf.len() as u64) as usize];
         let mut at = 0;
@@ -530,6 +553,12 @@ fn same_place(a: &Path, b: &Path) -> bool {
     a == b || (a.file_name() == b.file_name() && folder(a).is_some_and(|f| folder(b) == Some(f)))
 }
 
+#[cfg(not(target_os = "linux"))]
+fn on_exfat(_: &std::fs::File) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
 fn on_exfat(file: &std::fs::File) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
     const EXFAT_SUPER_MAGIC: u32 = 0x2011bab0;
@@ -546,9 +575,11 @@ fn on_exfat(file: &std::fs::File) -> std::io::Result<bool> {
 // The temporary file was synced before the rename. On exFAT the new directory entry
 // can still be lost on unplug (issue 5632). Flush the volume holding the destination
 // and check that the final name is still reachable before giving up the source.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn check_move_destination(dir: &std::fs::File, dst: &Path) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "linux")]
     if on_exfat(dir)? {
+        use std::os::fd::AsRawFd;
         // SAFETY: the directory stays open during the call.
         if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
             return Err(std::io::Error::last_os_error());

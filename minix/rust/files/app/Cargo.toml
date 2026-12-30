@@ -1,0 +1,13 @@
+[package]
+name = "files"
+version = "0.1.0"
+license = "BSD-2-Clause"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rf-core = { path = "../rf-core" }
+rf-archive = { path = "../rf-archive" }
+rf-ops = { path = "../rf-ops" }
+anyhow = "1"
+libc = "0.2"

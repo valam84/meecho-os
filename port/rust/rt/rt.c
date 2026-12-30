@@ -343,3 +343,4 @@ uintptr_t _Unwind_GetIP(void *c) { (void)c; return 0; }
 uintptr_t _Unwind_GetIPInfo(void *c, int *b)
 { (void)c; *b = 0; return 0; }
 void *_Unwind_FindEnclosingFunction(void *p) { return p; }
+uintptr_t _Unwind_GetCFA(void *c) { (void)c; return 0; }

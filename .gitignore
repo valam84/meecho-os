@@ -121,3 +121,4 @@ port/test/rust/stdtest/target/
 # these are pure build products - and one of them was committed once.
 __pycache__/
 *.pyc
+minix/rust/files/target/

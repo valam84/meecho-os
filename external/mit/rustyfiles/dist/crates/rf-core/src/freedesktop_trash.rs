@@ -14,7 +14,7 @@
 //!
 //! The pure parts (escaping, the `.trashinfo` format, collision naming) need no
 //! operating system and are tested on any platform. The `Trash` type itself, which
-//! moves files around, is Linux-only (`#[cfg(target_os = "linux")]`); `rf-linux`
+//! moves files around, was Linux-only and is any Unix's in MEECHO (`#[cfg(unix)]`); `rf-linux`
 //! will wire it into the app later, the way `rf_win::recycle::ShellBin` is wired in
 //! on Windows. Nothing here is used by the interface yet.
 
@@ -206,7 +206,7 @@ fn numbered_name(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
 
 /// [`numbered_name`] with room left for the `.trashinfo` its record is called by: a name takes 255 bytes at most, and one near that is
 /// made shorter in the trash (the record holds the whole path, so it comes back under its own name).
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn trash_name(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     const ROOM: usize = 255 - ".trashinfo".len();
@@ -251,19 +251,19 @@ pub fn home_trash_dir_from(xdg_data_home: Option<&str>, home: Option<&str>) -> O
 }
 
 /// The home trash directory, from the process's own environment.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn home_trash_dir() -> Option<PathBuf> {
     home_trash_dir_from(std::env::var("XDG_DATA_HOME").ok().as_deref(), std::env::var("HOME").ok().as_deref())
 }
 
 /// The home trash: a directory holding `files/` and `info/`.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub struct Trash {
     root: PathBuf,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl Trash {
     /// A trash at an explicit directory (tests use a temporary one, never the
     /// user's real trash).
@@ -546,7 +546,7 @@ impl Trash {
 
 /// Deletes a folder of the trash for good. Nothing can be taken out of a read-only folder (Go keeps its downloads in such ones), so
 /// where that stops it, the folders in it are made writable and it is tried once more.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn remove_folder(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(path) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -558,7 +558,7 @@ fn remove_folder(path: &Path) -> std::io::Result<()> {
 }
 
 /// Lets the owner write to `dir` and the folders in it, never through a link. What cannot be changed is left; the delete says so.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn make_writable(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
@@ -577,7 +577,7 @@ fn make_writable(dir: &Path) {
 /// The names in a directory, or the error that stopped them being read. An
 /// entry that cannot be read is an error too, not silently skipped: `empty`
 /// must not report success for a trash it could not fully see.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn read_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -590,7 +590,7 @@ fn read_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
 /// working directory, an absolute one is used as it is. `canonicalize` would
 /// not do here: it resolves a symlink to its target, and trashing the link
 /// would then move the target instead of the link.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -604,7 +604,7 @@ fn absolute(path: &Path) -> PathBuf {
 /// across devices fails with `CrossesDevices`). Only that error takes the copy
 /// path: any other failure is reported as it is, so a permission problem is
 /// not hidden behind a half-copied tree.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
@@ -645,7 +645,7 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
 /// as `/dev/zero` would be read forever.
 /// The copy has the dates and permissions of the item, as a rename on one device
 /// keeps them.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
@@ -675,7 +675,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Best effort: a copy without its date is still the item.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn keep_dates(copy: &Path, of: &std::fs::Metadata) {
     // (opened for reading: that is enough here, and a read-only file cannot be opened for writing)
     if let (Ok(file), Ok(accessed), Ok(modified)) = (std::fs::File::open(copy), of.accessed(), of.modified()) {
@@ -686,7 +686,7 @@ fn keep_dates(copy: &Path, of: &std::fs::Metadata) {
 /// The size of a trashed item: a file's length, a folder's files added up
 /// (best effort — a file that cannot be read counts as nothing, not as a
 /// failure of the whole listing).
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn dir_size(path: &Path, meta: &std::fs::Metadata) -> u64 {
     if !meta.is_dir() {
         return meta.len();
@@ -799,7 +799,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod linux_tests {
     use super::*;
     use std::fs;
@@ -1117,7 +1117,7 @@ mod linux_tests {
 
     /// `/dev/shm` is another device than the temporary folder nearly everywhere; where it is not, there is nothing to cross.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn a_folder_that_cannot_cross_drives_stays_and_leaves_no_part_in_the_trash() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let (trash, root) = test_trash("cross-fail");
@@ -1145,7 +1145,7 @@ mod linux_tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn a_folder_trashed_from_another_drive_keeps_its_dates_and_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let (_, root) = test_trash("keep-dates");

@@ -2522,7 +2522,9 @@ fn zstd_level(level: u32) -> i32 {
 fn zstd_encoder<W: Write>(out: W, level: u32) -> io::Result<zstd::Encoder<'static, W>> {
     let mut enc = zstd::Encoder::new(out, zstd_level(level))?;
     let _ = enc.long_distance_matching(level >= 7);
+    // MEECHO: zstd is built without its threads, which want <pthread.h>.
     // zstd's own worker threads (it compresses jobs of ~a few MB in parallel)
+    #[cfg(feature = "zstdmt")]
     let _ = enc.multithread(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) as u32);
     Ok(enc)
 }

@@ -1701,6 +1701,15 @@ static void tty_init()
   	}
   }
 
+#if defined(__x86_64__)
+  /* The console was to be a serial port and the machine has none, as most
+   * PCs: a console that opens nothing is no console, and the screen's works
+   * with or without a screen driver.
+   */
+  if (line2tty(consoleline) == NULL || !tty_active(line2tty(consoleline)))
+	consoleline = CONS_MINOR;
+#endif
+
 }
 
 /*===========================================================================*

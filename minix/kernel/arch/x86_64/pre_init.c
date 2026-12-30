@@ -451,6 +451,8 @@ get_parameters(kinfo_t *cbi, u32_t magic, phys_bytes info)
 		panic("started by something that is not a Multiboot loader "
 		    "(eax was 0x%x)", magic);
 
+	fbcon_init(cbi);
+
 	if (cbi->mmap_size == 0)
 		panic("the boot loader describes no memory");
 

@@ -9,9 +9,14 @@
 
 #include <machine/vm.h>
 
+#include "kernel/fbcon.h"
 #include "archconst.h"
 #include "arch_proto.h"
 #include "direct_utils.h"
+
+#define PANIC_SECONDS	30	/* for a person to read the screen */
+#define STR(x)		STR1(x)
+#define STR1(x)		#x
 
 /*
  * Wait for an interrupt.  STI takes effect after the instruction that
@@ -82,6 +87,11 @@ poweroff(void)
 __dead void
 arch_shutdown(int how)
 {
+	int i;
+
+	/* The last words are the kernel's, whoever had the screen. */
+	fbcon_owned(0);
+
 	if ((how & RB_POWERDOWN) == RB_POWERDOWN)
 		poweroff();
 
@@ -89,6 +99,17 @@ arch_shutdown(int how)
 		direct_print("The system is halted.\n");
 		for (;;)
 			__asm__ volatile("cli; hlt");
+	}
+
+	/*
+	 * Most PCs have no serial port for a log: what the panic said is on
+	 * the screen or nowhere, and a reset wipes it at once.
+	 */
+	if (kinfo.minix_panicing && fbcon_present()) {
+		direct_print("Restarting in " STR(PANIC_SECONDS)
+		    " seconds.\n");
+		for (i = 0; i < PANIC_SECONDS * 1000; i++)
+			busy_delay_ms(1);
 	}
 
 	reset();

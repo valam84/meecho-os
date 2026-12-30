@@ -72,7 +72,7 @@ def main():
         if subprocess.call([qemu_meechowm.XCC, "-O2", "-static", "-Wall",
                             "--sysroot=" + qemu_meechowm.DEST, "-I",
                             os.path.join(HERE, "..", "..", "..", "minix",
-                                         "drivers/video/fb/arch/aarch64"),
+                                         "drivers/video/fb"),
                             "-o", os.path.join(fbdir, "fblog"),
                             os.path.join(HERE, "..", "..", "test", "fb",
                                          "fblog.c")]) != 0:

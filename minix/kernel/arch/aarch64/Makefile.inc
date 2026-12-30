@@ -120,7 +120,7 @@ SRCS+=	head.S arch_system.c memory.c cache.c direct_tty_utils.c \
 	arch_reset.c arch_clock.c psci.c qcom_scm.c fpu.c \
 	gic.c gicv2.c gicv3.c \
 	generic_timer.c psci_reset.c \
-	serial.c pl011.c dw8250.c fbcon.c \
+	serial.c pl011.c dw8250.c fbcon.c fbcon_fdt.c \
 	hwwd.c dw_wdt.c \
 	usercopy.S pan.c exception.c vectors.S trap.c hw_intr.c fpu_asm.S
 

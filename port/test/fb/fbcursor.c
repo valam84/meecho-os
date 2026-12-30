@@ -36,7 +36,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../../../minix/drivers/video/fb/arch/aarch64/fb_ioc.h"
+#include "../../../minix/drivers/video/fb/fb_ioc.h"
 
 #define BG	0x00336699u		/* the frame */
 #define RED	0xffff0000u		/* opaque */

@@ -121,19 +121,8 @@ void pg_add_ram(phys_bytes base, phys_bytes size);
 void pg_cut_ram(phys_bytes base, phys_bytes size);
 int pg_is_ram(phys_bytes pa);
 
-/*
- * fbcon.c - the kernel's console on a frame buffer the loader left running
- * ("simple-framebuffer" in the device tree). Output goes there as well as to
- * the UART; a machine without such a node has neither cost nor effect.
- */
+/* fbcon_fdt.c: find a frame buffer for the kernel's console (fbcon.h). */
 void fbcon_init(phys_bytes dtb);
-void fbcon_putc(char c);
-/*
- * fbcon_owned(1): a driver has taken the frame buffer (SYS_DIAGCTL,
- * DIAGCTL_CODE_SCREEN) - stop drawing on it; 0: draw again.  A panic
- * draws regardless, since the driver may be what died.
- */
-void fbcon_owned(int owned);
 phys_bytes pg_alloc_page(kinfo_t *cbi);
 phys_bytes pg_roundup(phys_bytes b);
 phys_bytes pg_rounddown(phys_bytes b);

@@ -77,23 +77,32 @@ def entry(depth, name, path, mode="---755"):
 	return "\t" * depth + "%s %s 0 0 %s\n" % (name, mode, path)
 
 
-def make_proto():
+def base_proto():
+	"""The proto of the ramdisk the build made, its files where they are."""
 	ram = OBJ + "minix/drivers/storage/ramdisk/"
-	proto = open(ram + "proto.gen").read()
-	proto = re.sub(r"(---\d+ \d+ \d+ )(\S+)",
-	    lambda m: m.group(1) + ram + m.group(2), proto)
+	return re.sub(r"(---\d+ \d+ \d+ )(\S+)",
+	    lambda m: m.group(1) + ram + m.group(2),
+	    open(ram + "proto.gen").read())
+
+
+def insert(proto, path, text):
+	"""Put entries at the start of a directory of a proto."""
+	pos = 0
+	for depth, name in enumerate(path.split("/"), 1):
+		m = re.compile(r"^ {%d}%s d--\d+ \d+ \d+\n" %
+		    (depth, re.escape(name)), re.M).search(proto, pos)
+		if not m:
+			sys.exit("no /%s in proto.gen" % path)
+		pos = m.end()
+	return proto[:pos] + text + proto[pos:]
+
+
+def make_proto():
+	proto = base_proto()
 
 	def add(path, text):
-		"""Put entries at the start of a directory of the proto."""
 		nonlocal proto
-		pos = 0
-		for depth, name in enumerate(path.split("/"), 1):
-			m = re.compile(r"^ {%d}%s d--\d+ \d+ \d+\n" %
-			    (depth, re.escape(name)), re.M).search(proto, pos)
-			if not m:
-				sys.exit("no /%s in proto.gen" % path)
-			pos = m.end()
-		proto = proto[:pos] + text + proto[pos:]
+		proto = insert(proto, path, text)
 
 	text = entry(3, "[", "/usr/bin/test", "s--755")
 	# Not in sbin, where it belongs: the tests' own PATH has no sbin.
@@ -133,7 +142,7 @@ def make_proto():
 	return proto
 
 
-def make_image():
+def make_image(make_proto=make_proto):
 	os.makedirs(WORK + "strip", exist_ok=True)
 	with open(WORK + "proto", "w") as f:
 		f.write(make_proto())

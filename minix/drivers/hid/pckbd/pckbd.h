@@ -17,10 +17,15 @@
 #define KBC_EN_AUX	0xA8	/* Enable Auxiliary Device */
 #define KBC_DI_KBD	0xAD	/* Disable Keybard Interface */
 #define KBC_EN_KBD	0xAE	/* Enable Keybard Interface */
+#define KBC_WR_AUX	0xD4	/* The next byte is for the mouse */
+#define DEV_DEFAULTS	0xF6	/* command to either device: defaults */
+#define DEV_ENABLE	0xF4	/* command to either device: send data */
 #define LED_CODE	0xED	/* command to keyboard to set LEDs */
 
 #define KBC_WAIT_TIME	100000	/* wait this many usecs for a status update */
 #define KBC_READ_TIME	1000000	/* wait this many usecs for a result byte */
+
+#define KBC_AUX_TIME	200000	/* wait this many usecs for the mouse */
 
 #define KBC_IN_DELAY	7	/* wait 7 microseconds when polling */
 

@@ -130,6 +130,11 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   описания цели cargo не замечает: `rm -rf ~/obj-amd64/minix/rust/target`.
   Стенд — `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
   счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
+- **Экран на Radeon ноутбука — `radeon_fb`**: код `fb` и `radeon` через
+  `.PATH`, показ без разрывов в родном размере панели; включает `screen
+  radeon`, по умолчанию экран у `fb`. **Правка `fb.c`, `fbcon.c`, `fb.h` —
+  собирать и `radeon_fb`.** Стенды — `port/test/radeon/` (`run.sh`,
+  `mutate.sh`, `qemu-radeon-fb.py`).
 - Нет: контроллеров до USB 3, дисков USB, NVMe, сети, IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,

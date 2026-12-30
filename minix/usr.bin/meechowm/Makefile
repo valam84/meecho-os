@@ -47,7 +47,7 @@ CPPFLAGS+=	-I${DESTDIR}/usr/include/wlroots-0.20 \
 		-I${DESTDIR}/usr/include/gfxcompat
 # FBIOC_MAP and FBIOC_FLIP: the frame buffer driver's own requests, in its
 # arch header, which is not installed.
-CPPFLAGS+=	-I${NETBSDSRCDIR}/minix/drivers/video/fb/arch/aarch64
+CPPFLAGS+=	-I${NETBSDSRCDIR}/minix/drivers/video/fb
 # DRM_IOCTL_MEECHO_SCANOUT_IMPORT: the GPU service's own request, in its
 # header (fbout.c, the scanout buffers to the GPU).
 CPPFLAGS.fbout.c+=	-iquote ${NETBSDSRCDIR}/minix/drivers/video/mali

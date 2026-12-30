@@ -1728,6 +1728,31 @@ static int dt_grant_node(void *cookie, int depth, const char *name,
   return 0;
 }
 
+#if defined(__x86_64__)
+/*
+ * A PC has no tree, but it has one thing a tree would describe: the frame
+ * buffer its firmware left running, whose address is this boot's and no
+ * file's.  The boot loader told the kernel, and the name in system.conf is
+ * the one a device tree has for it.
+ */
+static int pc_grants(struct rproc *rp, struct rs_start *rs_start)
+{
+  static struct kinfo ki;
+  int i, r;
+
+  for (i = 0; i < rs_start->rss_nr_devicetree; i++)
+      if (!strncmp(rs_start->rss_devicetree[i], "simple-framebuffer",
+          RSS_DEVICETREE_LEN)) break;
+  if (i == rs_start->rss_nr_devicetree) return OK;
+
+  if ((r = sys_getkinfo(&ki)) != OK) return r;
+  if (ki.mbi.mi_fb_addr == 0) return OK;
+
+  return dt_add_mem(rp, ki.mbi.mi_fb_addr,
+      (phys_bytes) ki.mbi.mi_fb_pitch * ki.mbi.mi_fb_height);
+}
+#endif
+
 static int dt_grants(struct rproc *rp, struct rs_start *rs_start)
 {
   /*
@@ -1744,6 +1769,10 @@ static int dt_grants(struct rproc *rp, struct rs_start *rs_start)
       printf("RS: edit_slot: too many devicetree strings\n");
       return EINVAL;
   }
+
+#if defined(__x86_64__)
+  return pc_grants(rp, rs_start);
+#endif
 
   if (!dtb_tried) {
       dtb_tried = 1;

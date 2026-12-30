@@ -8,7 +8,7 @@
 
 #include "direct_utils.h"
 #include "bsp_serial.h"
-#include "arch_proto.h"
+#include "kernel/fbcon.h"
 
 void
 direct_cls(void)

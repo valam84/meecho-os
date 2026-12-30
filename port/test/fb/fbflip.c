@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../../minix/drivers/video/fb/arch/aarch64/fb_ioc.h"
+#include "../../../minix/drivers/video/fb/fb_ioc.h"
 
 static int checks, fails;
 

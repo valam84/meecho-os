@@ -104,6 +104,11 @@ void context_stop_idle(void);
 /* i8259.c */
 void pic_dispatch(int irq);
 
+/* fbcon_mb.c: the frame buffer of the kernel's console (kernel/fbcon.h) */
+void fbcon_init(const kinfo_t *cbi);
+phys_bytes fbcon_window(phys_bytes *pa, vir_bytes *va);
+void fbcon_move(void);
+
 /* serial.c */
 void serial_init(void);
 

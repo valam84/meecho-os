@@ -5,6 +5,7 @@
 
 #include "kernel/kernel.h"
 
+#include "kernel/fbcon.h"
 #include "arch_proto.h"
 #include "direct_utils.h"
 
@@ -50,8 +51,8 @@ serial_init(void)
 	present = 1;
 }
 
-void
-ser_putc(char c)
+static void
+uart_putc(char c)
 {
 	int i;
 
@@ -64,6 +65,14 @@ ser_putc(char c)
 	outb(COM_DATA, (unsigned char)c);
 }
 
+/* Both consoles; each does nothing on a machine that lacks it. */
+void
+ser_putc(char c)
+{
+	uart_putc(c);
+	fbcon_putc(c);
+}
+
 void
 direct_cls(void)
 {
@@ -73,7 +82,7 @@ void
 direct_print_char(char c)
 {
 	if (c == '\n')
-		ser_putc('\r');
+		uart_putc('\r');
 	ser_putc(c);
 }
 

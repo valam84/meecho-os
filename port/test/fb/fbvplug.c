@@ -13,7 +13,7 @@
  * ENOTTY on real hardware.
  *
  * Built by the stand with the cross compiler, against the driver's header:
- *   -I minix/drivers/video/fb/arch/aarch64
+ *   -I minix/drivers/video/fb
  */
 #include <sys/ioctl.h>
 

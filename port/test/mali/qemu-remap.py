@@ -44,8 +44,7 @@ def build():
     os.makedirs(out, exist_ok=True)
     r = subprocess.call([XCC, "-O2", "-static", "-Wall", "-Wextra",
                          "--sysroot=" + DEST, "-I",
-                         os.path.join(TREE, "minix/drivers/video/fb/arch/"
-                                      "aarch64"),
+                         os.path.join(TREE, "minix/drivers/video/fb"),
                          "-o", os.path.join(out, "remapfork"),
                          os.path.join(HERE, "remapfork.c")])
     if r != 0:

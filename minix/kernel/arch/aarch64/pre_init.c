@@ -462,7 +462,7 @@ load_boot_archive(kinfo_t *cbi, phys_bytes start, phys_bytes end)
  * On a Qualcomm SoC those are firewalled for TrustZone, the modem and the
  * DSPs, and a speculative read through a cacheable mapping is enough for an
  * external abort; one of them is also the frame buffer the loader left lit,
- * which fbcon.c maps as a device instead. The rest - CMA pools, OP-TEE's
+ * which fbcon_fdt.c maps as a device instead. The rest - CMA pools, OP-TEE's
  * shared memory on the CB2 - stay mapped and only leave the free list.
  */
 struct rsv_scan {
@@ -670,7 +670,7 @@ pre_init(phys_bytes dtb)
 	/*
 	 * And the frame buffer, if the loader left a display running and the
 	 * tree says where: on the Mi Pad 4 it is the only console there is
-	 * (fbcon.c).
+	 * (fbcon_fdt.c).
 	 */
 	fbcon_init(dtb);
 

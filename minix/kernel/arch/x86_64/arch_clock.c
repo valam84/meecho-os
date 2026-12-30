@@ -5,7 +5,8 @@
  * The TSC runs at a constant rate on every 64-bit processor worth the name,
  * but that rate is written down nowhere that can be relied on, so it is
  * measured once against the interval timer, whose rate is a constant of the
- * architecture.  The local APIC's timer, one per CPU, comes with SMP.
+ * architecture.  The interval timer interrupts the first CPU; the others have
+ * their local APIC's.
  *
  * The accounting is the aarch64 port's.
  */
@@ -23,10 +24,6 @@
 #if CPUSTATES != MINIX_CPUSTATES
 /* If this breaks, the accounting below has to be adapted accordingly. */
 #error "MINIX_CPUSTATES value is out of sync with NetBSD's!"
-#endif
-
-#ifdef CONFIG_SMP
-#error "context_stop() takes no kernel lock yet"
 #endif
 
 #include <machine/interrupt.h>
@@ -105,10 +102,74 @@ measure_tsc(void)
 	return (to - from) * CALIBRATE_HZ;
 }
 
+u64_t
+tsc_freq(void)
+{
+	if (tsc_hz == 0 && (tsc_hz = measure_tsc()) == 0)
+		panic("the interval timer does not count: no way to tell how "
+		    "fast this processor runs");
+	return tsc_hz;
+}
+
+#ifdef CONFIG_SMP
+/* Whether the tick of each CPU but the first is on. */
+static int ap_ticking[CONFIG_MAX_CPUS];
+
+static irq_handler_t tick_handler;
+
+/*
+ * Ticks come at fixed moments, whenever the timer was last stopped.  Started
+ * afresh at each end of idling, the period would never run out under a process
+ * that waits now and then for a server on another CPU, and then its virtual
+ * timers, which the tick counts down, stand still.  Every CPU has moments of
+ * its own, so as not to meet the others at the kernel lock.
+ */
+static u64_t ap_next_tick[CONFIG_MAX_CPUS];
+
+static void
+ap_timer_start(void)
+{
+	unsigned cpu = cpuid;
+	u64_t *next = &ap_next_tick[cpu], now = rdtsc_ordered();
+	u64_t period = tsc_per_tick[cpu];
+
+	if (*next == 0)
+		*next = period / CONFIG_MAX_CPUS * cpu;
+	if (*next <= now)
+		*next += ((now - *next) / period + 1) * period;
+	lapic_timer_once(*next - now);
+}
+
+int
+ap_timer_int_handler(void)
+{
+	if (ap_ticking[cpuid]) {
+		/* Done with, even if it came a little early. */
+		ap_next_tick[cpuid] += tsc_per_tick[cpuid];
+		ap_timer_start();
+	}
+	return tick_handler(&clock_hook);
+}
+
+void
+lockwd_arch_idle_wake(u64_t ticks)
+{
+	ap_ticking[cpuid] = 0;
+	lapic_timer_once(ticks);
+}
+#endif
+
 int
 init_local_timer(unsigned freq)
 {
 	unsigned count = (PIT_HZ + freq / 2) / freq;
+
+#ifdef CONFIG_SMP
+	if (!cpu_is_bsp(cpuid)) {
+		restart_local_timer();
+		return 0;
+	}
+#endif
 
 	if (count < 2 || count > 0xffff)
 		panic("the interval timer cannot tick at %u Hz", freq);
@@ -123,6 +184,13 @@ init_local_timer(unsigned freq)
 void
 stop_local_timer(void)
 {
+#ifdef CONFIG_SMP
+	if (!cpu_is_bsp(cpuid)) {
+		ap_ticking[cpuid] = 0;
+		lapic_timer_stop();
+		return;
+	}
+#endif
 	outb(PIT_MODE, PIT_CH0_SQUARE);		/* no count: it waits */
 }
 
@@ -130,11 +198,24 @@ void
 restart_local_timer(void)
 {
 	/* The boot CPU's timer is never stopped while idle. */
+#ifdef CONFIG_SMP
+	unsigned cpu = cpuid;
+
+	if (!cpu_is_bsp(cpu) && !ap_ticking[cpu]) {
+		ap_ticking[cpu] = 1;
+		ap_timer_start();
+	}
+#endif
 }
 
 int
 register_local_timer_handler(const irq_handler_t handler)
 {
+#ifdef CONFIG_SMP
+	tick_handler = handler;
+	if (!cpu_is_bsp(cpuid))
+		return 0;
+#endif
 	put_irq_handler(&clock_hook, CLOCK_IRQ, handler);
 
 	return 0;
@@ -153,9 +234,7 @@ cycles_accounting_init(void)
 {
 	unsigned cpu = cpuid;
 
-	if (tsc_hz == 0 && (tsc_hz = measure_tsc()) == 0)
-		panic("the interval timer does not count: no way to tell how "
-		    "fast this processor runs");
+	(void)tsc_freq();
 
 	tsc_per_ms[cpu] = (unsigned)(tsc_hz / 1000);
 	tsc_per_tick[cpu] = (unsigned)(tsc_hz / system_hz);
@@ -234,9 +313,67 @@ context_stop(struct proc *p)
 	u64_t *__tsc_ctr_switch = get_cpulocal_var_ptr(tsc_ctr_switch);
 	unsigned int cpu, tpt, counter;
 
+#ifdef CONFIG_SMP
+	int must_bkl_unlock = 0;
+
+	cpu = cpuid;
+
+	/*
+	 * This runs on every crossing between the kernel and a process and on
+	 * no other occasion, which makes it the one place where the big
+	 * kernel lock can be taken and released without threading it through
+	 * the entry and exit paths in assembly. Ending the account for KERNEL
+	 * means the kernel is being left, so the lock goes; ending it for
+	 * anything else means the kernel is being entered, so it is taken.
+	 */
+	if (p == proc_addr(KERNEL)) {
+		u64_t tmp;
+
+		read_tsc_64(&tsc);
+		tmp = tsc - *__tsc_ctr_switch;
+		kernel_ticks[cpu] = kernel_ticks[cpu] + tmp;
+		p->p_cycles = p->p_cycles + tmp;
+		must_bkl_unlock = 1;
+	} else {
+		u64_t bkl_tsc;
+		atomic_t succ;
+
+		read_tsc_64(&bkl_tsc);
+		/* Only an estimate: it may be taken between here and there. */
+		succ = big_kernel_lock.val;
+
+		/* With a time limit: see lockwd.c. */
+		bkl_lock_watched(p);
+
+		/*
+		 * Every way into the kernel passes here, so this is where a
+		 * core finds out that another one is stopping the machine -
+		 * before it runs the system call or handler it came in for.
+		 */
+		smp_halt_if_stopping();
+
+		read_tsc_64(&tsc);
+
+		bkl_ticks[cpu] = bkl_ticks[cpu] + tsc - bkl_tsc;
+		bkl_tries[cpu]++;
+		bkl_succ[cpu] += !(!(succ == 0));
+
+		p->p_cycles = p->p_cycles + tsc - *__tsc_ctr_switch;
+
+		/*
+		 * A scheduling IPI may have arrived while this core was
+		 * waiting for the lock, and the core that sent it may in turn
+		 * be waiting on one of ours. Handling it here, before doing
+		 * anything else, is what keeps two cores from waiting on each
+		 * other forever.
+		 */
+		smp_sched_handler();
+	}
+#else
 	read_tsc_64(&tsc);
 	p->p_cycles = p->p_cycles + tsc - *__tsc_ctr_switch;
 	cpu = 0;
+#endif
 
 	tsc_delta = tsc - *__tsc_ctr_switch;
 
@@ -315,6 +452,10 @@ context_stop(struct proc *p)
 
 	*__tsc_ctr_switch = tsc;
 
+#ifdef CONFIG_SMP
+	if (must_bkl_unlock)
+		bkl_unlock_watched();
+#endif
 }
 
 /*===========================================================================*

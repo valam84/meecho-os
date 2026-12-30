@@ -180,10 +180,12 @@ class Guest:
 		self.p = subprocess.Popen(["qemu-system-x86_64",
 		    "-cpu", os.environ.get("QEMU_CPU", "max"),
 		    "-m", os.environ.get("QEMU_MEM", "1024"),
+		    "-smp", os.environ.get("QEMU_SMP", "1"),
 		    "-net", "none", "-no-reboot", "-display", "none",
 		    "-serial", "stdio", "-kernel", WORK + "kernel.bin",
 		    "-initrd", WORK + "boot.mba",
-		    "-append", "bootramdisk=1 console=tty00"],
+		    "-append", "bootramdisk=1 console=tty00 " +
+		    os.environ.get("BOOTARGS", "")],
 		    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 		    stderr=subprocess.STDOUT)
 		self.buf = b""

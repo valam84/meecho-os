@@ -73,6 +73,17 @@ void smp_schedule_release_fpu(struct proc * p);
 void arch_send_smp_schedule_ipi(unsigned cpu);
 void arch_smp_halt_cpu(void);
 
+/*
+ * What lockwd.c needs from the architecture, where it is used: the rate of the counter that read_tsc_64() reads,
+ * whatever a core needs so that a wait for the lock ends at its deadline, that
+ * wait - nonzero if it ran out - and one interrupt on this core so many ticks
+ * from now.
+ */
+u64_t lockwd_arch_freq(void);
+void lockwd_arch_init(u64_t freq);
+int arch_spinlock_lock_until(atomic_t *lock, u64_t deadline);
+void lockwd_arch_idle_wake(u64_t ticks);
+
 /* deal with x-cpu scheduling event */
 void smp_sched_handler(void);
 

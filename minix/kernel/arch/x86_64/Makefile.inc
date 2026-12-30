@@ -41,6 +41,10 @@ SRCS+=	head.S vectors.S usercopy.S io.S acpi.c \
 	fpu.c i8259.c lapic.c serial.c fbcon.c fbcon_mb.c \
 	do_iopenable.c do_readbios.c do_sdevio.c
 
+.ifdef CONFIG_SMP
+SRCS+=	arch_smp.c lockwd.c
+.endif
+
 # The kernel console's font; see the note in arch/aarch64/Makefile.inc.
 CPPFLAGS.fbcon.c+=	-I${NETBSDSRCDIR}/sys/dev/wsfont
 

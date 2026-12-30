@@ -68,6 +68,7 @@ void pg_clear(void);
 phys_bytes pg_load(void);
 void pg_map(phys_bytes phys, vir_bytes vaddr, vir_bytes vaddr_end,
 	kinfo_t *cbi);
+void pg_ap_load(void);
 void pg_info(reg_t *root, u64_t **root_v);
 
 /* protect.c */
@@ -100,6 +101,8 @@ void set_gsbase(struct proc *p, reg_t base);
 
 /* arch_clock.c */
 void context_stop_idle(void);
+u64_t tsc_freq(void);
+int ap_timer_int_handler(void);
 
 /* i8259.c */
 void pic_dispatch(int irq);
@@ -107,10 +110,22 @@ void pic_dispatch(int irq);
 /* acpi.c */
 void acpi_init(phys_bytes rsdp);
 void acpi_poweroff(void);
+extern u32_t acpi_cpus[];	/* local APIC ids of the usable CPUs */
+extern unsigned acpi_ncpus;
 
 /* lapic.c */
 phys_bytes lapic_window(phys_bytes *pa, vir_bytes *va);
 void lapic_init(void);
+void lapic_ap_init(void);
+int lapic_usable(void);
+u32_t lapic_id(void);
+void lapic_ipi(u32_t id, u32_t what);
+void lapic_timer_calibrate(void);
+void lapic_timer_once(u64_t tsc_ticks);
+void lapic_timer_stop(void);
+#define ICR_INIT	0x4500		/* asserted */
+#define ICR_STARTUP	0x4600		/* | page to start at */
+#define ICR_FIXED	0x4000		/* | vector */
 void lapic_mask(int irq);
 void lapic_unmask(int irq);
 void lapic_ack(void);
@@ -120,6 +135,11 @@ void lapic_dispatch(int irq);
 void fbcon_init(const kinfo_t *cbi);
 phys_bytes fbcon_window(phys_bytes *pa, vir_bytes *va);
 void fbcon_move(void);
+
+/* arch_smp.c */
+void ap_low_ram(phys_bytes from, phys_bytes to);
+extern char ap_start16[], ap_start16_end[];
+extern volatile int ap_claim;
 
 /* serial.c */
 void serial_init(void);

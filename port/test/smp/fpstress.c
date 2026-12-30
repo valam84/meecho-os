@@ -22,6 +22,44 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+#ifdef __x86_64__
+/* The same with xmm0..xmm15; the pattern is in both halves of each. */
+#define FILL(n)	"movq %%r9, %%xmm" #n "\n\tpunpcklqdq %%xmm" #n ", %%xmm" #n \
+	"\n\tincq %%r9\n\t"
+#define CHECK(n) \
+	"movq %%xmm" #n ", %%r11\n\tcmpq %%r9, %%r11\n\tjne 9f\n\t" \
+	"psrldq $8, %%xmm" #n "\n\t" \
+	"movq %%xmm" #n ", %%r11\n\tcmpq %%r9, %%r11\n\tjne 9f\n\t" \
+	"incq %%r9\n\tincq %%r12\n\t"
+
+static long
+one_pass(uint64_t seed, uint64_t spin, uint64_t *got)
+{
+	long bad;
+	uint64_t val;
+
+	__asm__ volatile(
+	"movq %[seed], %%r9\n\t"
+	FILL(0) FILL(1) FILL(2) FILL(3) FILL(4) FILL(5) FILL(6) FILL(7)
+	FILL(8) FILL(9) FILL(10) FILL(11) FILL(12) FILL(13) FILL(14) FILL(15)
+	"movq %[spin], %%r10\n"
+	"1:\tdecq %%r10\n\tjnz 1b\n\t"
+	"movq %[seed], %%r9\n\txorl %%r12d, %%r12d\n\t"
+	CHECK(0) CHECK(1) CHECK(2) CHECK(3) CHECK(4) CHECK(5) CHECK(6) CHECK(7)
+	CHECK(8) CHECK(9) CHECK(10) CHECK(11) CHECK(12) CHECK(13) CHECK(14)
+	CHECK(15)
+	"movq $-1, %%r12\n\txorl %%r11d, %%r11d\n"
+	"9:\tmovq %%r12, %[bad]\n\tmovq %%r11, %[val]\n\t"
+	: [bad] "=r" (bad), [val] "=r" (val)
+	: [seed] "r" (seed), [spin] "r" (spin)
+	: "r9", "r10", "r11", "r12", "cc", "memory",
+	  "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+	  "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+
+	*got = val;
+	return bad;
+}
+#else
 #define FILL(n)	"dup v" #n ".2d, x9\n\tadd x9, x9, #1\n\t"
 #define CHECK(n) \
 	"umov x11, v" #n ".d[0]\n\tcmp x11, x9\n\tb.ne 9f\n\t" \
@@ -61,6 +99,7 @@ one_pass(uint64_t seed, uint64_t spin, uint64_t *got)
 	*got = val;
 	return bad;
 }
+#endif
 
 int
 main(int argc, char **argv)

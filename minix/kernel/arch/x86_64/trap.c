@@ -200,6 +200,35 @@ is_irq(u64_t trapno)
 	return trapno >= IRQ0_VECTOR && trapno < IRQ0_VECTOR + NR_IRQ_VECTORS;
 }
 
+/*
+ * What a CPU hears from its own local APIC and from the other CPUs.  Told
+ * that it is over first: these are edges, and nothing is waiting to be
+ * silenced.
+ */
+static int
+local_interrupt(u64_t trapno)
+{
+	switch (trapno) {
+	case SPURIOUS_VECTOR:
+		return 1;		/* not to be acknowledged */
+#ifdef CONFIG_SMP
+	case TIMER_VECTOR:
+		lapic_ack();
+		ap_timer_int_handler();
+		return 1;
+	case IPI_SCHED_VECTOR:
+		lapic_ack();
+		smp_ipi_sched_handler();
+		return 1;
+	case IPI_HALT_VECTOR:
+		lapic_ack();
+		smp_ipi_halt_handler();
+		return 1;
+#endif
+	}
+	return 0;
+}
+
 /*===========================================================================*
  *				trap_handler				     *
  *===========================================================================*/
@@ -227,7 +256,7 @@ trap_handler(struct stackframe_s *frame)
 		pic_dispatch(trapno - IRQ0_VECTOR);
 		return;
 	}
-	if (trapno == SPURIOUS_VECTOR)
+	if (local_interrupt(trapno))
 		return;
 
 	/*
@@ -285,9 +314,10 @@ trap_handler_kernel(struct stackframe_s *frame)
 		pic_dispatch(frame->trapno - IRQ0_VECTOR);
 		return 1;
 	}
-	if (frame->trapno == SPURIOUS_VECTOR) {
+	if (frame->trapno >= TIMER_VECTOR && frame->trapno <= SPURIOUS_VECTOR) {
 		context_stop_idle();
 		KTRACE_ENTER(KTE_IRQ_IDLE);
+		(void)local_interrupt(frame->trapno);
 		return 1;
 	}
 

@@ -1091,6 +1091,10 @@ impl<M: Memory> Desk<M> {
             self.next_window(time, mods & mods::SHIFT != 0);
             return true;
         }
+        if held == mods::SUPER && key == usage::SPACE {
+            self.keyboard.next_layout();
+            return true;
+        }
         let Some(name) = self.focus else { return false };
         let Some(i) = self.find(name) else { return false };
         if held == mods::ALT && key == usage::F4 {

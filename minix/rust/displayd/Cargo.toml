@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 meecho-display-proto = { path = "../proto" }
+meecho-motion = { path = "../motion" }
 meecho-palette = { path = "../palette" }
 meecho-raster = { path = "../raster" }
 meecho-text = { path = "../text" }

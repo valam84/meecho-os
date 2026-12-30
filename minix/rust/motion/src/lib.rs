@@ -27,6 +27,10 @@ impl Spring {
         ((self.offset + b * t) * e, (b - STIFF * (self.offset + b * t)) * e)
     }
 
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
     pub fn at(&self, now: u64) -> f32 {
         self.target + self.state(now).0
     }

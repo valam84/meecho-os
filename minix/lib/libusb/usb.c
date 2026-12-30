@@ -116,6 +116,22 @@ int usb_cancle_urb(struct usb_urb* urb)
 }
 
 /*****************************************************************************
+ *         usb_find_hcd                                                      *
+ ****************************************************************************/
+/*
+ * The host controller driver this client belongs to: the service labelled
+ * "usbd", or whatever the client's own hcd= argument names.  A PC has more
+ * than one controller, each with its own driver and its own clients.
+ */
+int usb_find_hcd(endpoint_t *endpt)
+{
+	char label[DS_MAX_KEYLEN] = "usbd";
+
+	(void)env_get_param("hcd", label, sizeof(label));
+	return ds_retrieve_label_endpt(label, endpt);
+}
+
+/*****************************************************************************
  *         usb_init                                                          *
  ****************************************************************************/
 int usb_init(char *name) 
@@ -124,10 +140,10 @@ int usb_init(char *name)
 	message msg;
 
 	/* get the endpoint of the HCD */
-	res = ds_retrieve_label_endpt("usbd", &hcd_ep);
+	res = usb_find_hcd(&hcd_ep);
 
 	if (res != 0) {
-		panic("usb_init: ds_retrieve_label_endpt failed for 'usb': %d", res);
+		panic("usb_init: no USB host controller driver: %d", res);
 	}
 
 	msg.m_type = USB_RQ_INIT;

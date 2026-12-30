@@ -65,19 +65,7 @@ reset(void)
 static __dead void
 poweroff(void)
 {
-	u32_t r[4];
-
-	/*
-	 * Switching a PC off is an ACPI matter, and the values to write are
-	 * in tables only the acpi service reads.  QEMU's are known.  The
-	 * port means nothing to a real machine, so ask whether this is one.
-	 */
-	cpuid_count(1, 0, r);
-	if (r[2] & (1U << 31)) {
-		outw(0x604, 0x2000);		/* q35 and pc */
-		outw(0xb004, 0x2000);		/* Bochs, older QEMU */
-		busy_delay_ms(50);
-	}
+	acpi_poweroff();
 
 	direct_print("It is now safe to switch the machine off.\n");
 	for (;;)

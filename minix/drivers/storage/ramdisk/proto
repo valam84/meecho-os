@@ -90,6 +90,10 @@ d--755 0 0
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
 		radeon ---755 0 0 radeon
+		xhci ---755 0 0 xhci
+		usb_hub ---755 0 0 usb_hub
+		usb_kbd ---755 0 0 usb_kbd
+		usb_mouse ---755 0 0 usb_mouse
 		ahci ---755 0 0 ahci
 		virtio_blk ---755 0 0 virtio_blk
 #endif

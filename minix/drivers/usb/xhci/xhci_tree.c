@@ -101,6 +101,20 @@ xhci_hub_by_id(unsigned id)
 }
 
 /*
+ * A client goes by the label it runs under, and where there are several
+ * controllers the clients of the second and later ones carry its number:
+ * "usb_kbd1" is a usb_kbd.
+ */
+static int
+named(const char *label, const char *driver)
+{
+	size_t len = strlen(driver);
+
+	return strncmp(label, driver, len) == 0 &&
+	    strspn(label + len, "0123456789") == strlen(label + len);
+}
+
+/*
  * Which driver handles this device.
  *
  * This is the job devman does in the system this stack came from: it reads
@@ -151,14 +165,14 @@ int
 xhci_wants(const struct xhci_device *dev, const char *driver)
 {
 	if (dev->class == 9)
-		return strcmp(driver, "usb_hub") == 0;
+		return named(driver, "usb_hub");
 	if (dev->class == 8 || dev->iface_class == 8)
-		return strcmp(driver, "usb_storage") == 0;
-	if (strcmp(driver, "usb_kbd") == 0)
+		return named(driver, "usb_storage");
+	if (named(driver, "usb_kbd"))
 		return has_iface(dev, 3, 1, 1);
-	if (strcmp(driver, "usb_mouse") == 0)
+	if (named(driver, "usb_mouse"))
 		return has_iface(dev, 3, 1, 2);
-	if (strcmp(driver, "usb_ecm") == 0)
+	if (named(driver, "usb_ecm"))
 		return has_iface(dev, 2, 6, 0);
 	return 0;
 }

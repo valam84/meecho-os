@@ -555,7 +555,7 @@ mouse_init(int type, sef_init_info_t *info)
 	 * usb_init() panics and RS would restart the panic for ever.
 	 */
 	if (inject_n == 0) {
-		if ((r = ds_retrieve_label_endpt("usbd", &usbd_ep)) != OK) {
+		if ((r = usb_find_hcd(&usbd_ep)) != OK) {
 			log_warn(&mouse_log, "no USB host controller is "
 			    "running (no \"usbd\": %d)\n", r);
 			return r;

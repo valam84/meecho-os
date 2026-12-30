@@ -26,6 +26,10 @@
 #endif
 #if defined(__x86_64__)
 			radeon ---644 0 0 etc/system.conf.d/radeon
+			xhci ---644 0 0 etc/system.conf.d/xhci
+			usb_hub ---644 0 0 etc/system.conf.d/usb_hub
+			usb_kbd ---644 0 0 etc/system.conf.d/usb_kbd
+			usb_mouse ---644 0 0 etc/system.conf.d/usb_mouse
 #endif
 		$
 		ssh d--755 0 0

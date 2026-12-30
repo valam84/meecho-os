@@ -26,6 +26,8 @@
  *   xhci_rk.c    Rockchip's glue: power domain, clocks, resets, PHY
  *   xhci_qcom.c  Qualcomm's glue, dwc3_ecm's files: the block as the boot
  *                loader left it
+ *   xhci_pci.c   a PC's: found on the PCI bus, taken from the firmware;
+ *                instead of the four files around it here
  *   xhci_dwc3.c  the DWC3 core around the xHCI: its mode, its PHY interface
  *   xhci_ring.c  the structures the controller and the driver share
  *   xhci_dev.c   one device: its slot, contexts, endpoints, transfers
@@ -40,7 +42,7 @@
  */
 
 #define XHCI_MAX_RESETS		4
-#define XHCI_MAX_PORTS		8
+#define XHCI_MAX_PORTS		32	/* a PC's chipset has up to 26 */
 
 /*
  * How many devices the driver keeps, root ports and hubs together.  It was
@@ -48,12 +50,13 @@
  * thing as soon as a hub was driven: on the CB2 the one root port carries
  * the Terminus hub, a keyboard, a mouse and a flash drive, and a USB-C dock
  * behind the hub is a hub of its own with an Ethernet chip, a card reader
- * and whatever is plugged into its ports.  Thirty-two is that twice over
- * plus a margin; an entry is a few hundred bytes until a device takes it.
+ * and whatever is plugged into its ports.  Thirty-two behind hubs is that
+ * twice over plus a margin; an entry is a few hundred bytes until a device
+ * takes it.
  * Entries below XHCI_MAX_PORTS stay the root ports' own (xhci.c puts the
  * device on root port p at entry p); devices behind hubs take the rest.
  */
-#define XHCI_MAX_DEVS		32
+#define XHCI_MAX_DEVS		64
 
 /*
  * The page the controller counts in.  PAGESIZE in its own register says 4
@@ -323,6 +326,8 @@ struct xhci_glue {
 	 * core needs, so that it can be spoken to.  OK, or why not.
 	 */
 	int (*up)(void);
+	/* The core around the xHCI, xhci_dwc3_init(); NULL for a bare one. */
+	int (*core)(void);
 	/* After the core is in host mode: the wrapper's own host bits. */
 	void (*host)(void);
 	/* The glue's registers against the reference, after the xHCI is up. */

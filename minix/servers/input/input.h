@@ -8,11 +8,11 @@
 
 #define KBDMUX_MINOR		0
 #define KBD0_MINOR		1
-#define KBD_MINORS		4
+#define KBD_MINORS		8
 
 #define MOUSEMUX_MINOR		64
 #define MOUSE0_MINOR		65
-#define MOUSE_MINORS		4
+#define MOUSE_MINORS		8
 
 /* Constants. */
 #define KBDMUX_DEV		0

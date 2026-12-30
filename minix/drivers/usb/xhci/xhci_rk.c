@@ -783,5 +783,6 @@ const struct xhci_glue xhci_rk_glue = {
 	.compatible	= "rockchip,rk3568-dwc3",
 	.find		= rk_find,
 	.up		= rk_up,
+	.core		= xhci_dwc3_init,
 	.report		= rk_report,
 };

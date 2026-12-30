@@ -8,7 +8,8 @@ monitor, cell by cell, with the font it was drawn with.
 
 	qemu-screen.py [-s shots-dir] [-k] [case ...]
 
-Cases: bios, uefi, uefi-1080 (the font is drawn doubled there).  -s keeps a
+Cases: bios, uefi, uefi-1080 (the font is drawn doubled there), usb-bios and
+usb-uefi (no PS/2: a USB keyboard and mouse; ends with poweroff).  -s keeps a
 picture of each step as PNG (needs PIL), -k keeps the image of the previous
 run.  Needs what releasetools/amd64_diskimage.sh needs, OVMF for the UEFI
 cases, and the system built by port/build-amd64.sh.
@@ -33,7 +34,17 @@ WORK = suite.WORK = os.environ.get("WORK_DIR",
 OVMF = os.environ.get("OVMF", "/usr/share/OVMF")
 PROGRAMS = ["port/test/fb/fbflip.c", "port/test/usbmouse/mouseev.c"]
 CASES = {"bios": [], "uefi": [], "uefi-1080": ["-vga", "none", "-device",
-    "VGA,edid=on,xres=1920,yres=1080,vgamem_mb=32"]}
+    "VGA,edid=on,xres=1920,yres=1080,vgamem_mb=32"],
+    # No PS/2 at all: everything comes over USB.  nec-usb-xhci interrupts by
+    # message and UEFI on q35 puts its registers above 4 GiB; qemu-xhci has a
+    # wire, the keyboard hangs off a hub and the mouse is on a controller of
+    # its own.
+    "usb-bios": ["-machine", "pc,i8042=off", "-device", "qemu-xhci,id=a",
+	"-device", "usb-hub,bus=a.0,port=1", "-device",
+	"usb-kbd,bus=a.0,port=1.3", "-device", "nec-usb-xhci,id=b",
+	"-device", "usb-mouse,bus=b.0"],
+    "usb-uefi": ["-machine", "q35,i8042=off", "-device", "nec-usb-xhci",
+	"-device", "usb-kbd", "-device", "usb-mouse"]}
 
 
 def make_disk():
@@ -84,7 +95,7 @@ class Machine:
 		    "-monitor", "unix:%s,server,nowait" % mon,
 		    "-drive", "format=raw,snapshot=on,file=" + WORK +
 		    "disk.img"] + CASES[case]
-		if case != "bios":
+		if "bios" not in case:
 			shutil.copy(OVMF + "/OVMF_VARS_4M.fd", WORK + case +
 			    ".vars")
 			cmd += ["-drive", "if=pflash,format=raw,readonly=on,"
@@ -234,6 +245,12 @@ def steps(m):
 	m.wait(r"^MOUSE events 6 x 25 y 27 wheel 0 b1 1/1 b2 0/0 b3 0/0", 15)
 	yield "the mouse: movement and a click"
 
+	if "usb" in m.case:
+		m.type("poweroff\n")
+		m.p.wait(30)
+		yield "poweroff switches the machine off"
+		return
+
 	m.type("minix-service refresh tty\n")	# it cannot be: the system stops
 	m.wait(r"^Restarting in 30 seconds", 20)
 	if "kernel panic: " not in m.text():
@@ -260,7 +277,7 @@ def main():
 			for name in steps(m):
 				print("ok    %-10s %s" % (case, name),
 				    flush=True)
-		except RuntimeError as e:
+		except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
 			bad += 1
 			print("FAIL  %-10s %s" % (case, e), flush=True)
 		finally:

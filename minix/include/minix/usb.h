@@ -158,6 +158,9 @@ int usb_cancle_urb(struct usb_urb* urb);
 /** Gets the USB device ID of an USB device **/
 int usb_get_device_id(int dev_id, struct usb_device_id *usb_device_id);
 
+/* the endpoint of the HCD usb_init() will talk to, or an error for none */
+int usb_find_hcd(endpoint_t *endpt);
+
 /* this initializes a session with the HCD */
 int usb_init(char *name);
 

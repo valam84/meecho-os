@@ -195,8 +195,8 @@ impl Ui {
         let before = f.clone();
         if had {
             let mut clip = None;
-            if let Some(k) = self.key(|k| wanted(k)) {
-                out = edit(f, &k, &self.clipboard().to_owned(), &mut clip);
+            if let Some(k) = self.key(wanted) {
+                out = edit(f, &k, self.clipboard(), &mut clip);
             }
             if let Some(c) = clip {
                 self.set_clipboard(&c);
@@ -362,7 +362,8 @@ impl Ui {
             }
             let hot = self.moving(self.id(("hot", id)), if t.hot || t.held { 1.0 } else { 0.0 });
             let w = 4 + (hot * 4.0) as i32;
-            let top = at(s.0.at(now));
+            // At rest it is where it was sent, to the pixel.
+            let top = at(if s.0.rests(0.4, now) { s.target() as f32 } else { s.0.at(now) });
             let thumb = Rect::new(track.right() - 2 - w, top + 2, w, len - 4);
             self.round(thumb, w / 2, solid(Ui::between(theme::LINE & 0xff_ffff, theme::FAINT, 0.5 + hot / 2.0)));
         }

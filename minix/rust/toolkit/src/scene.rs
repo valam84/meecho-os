@@ -222,7 +222,7 @@ fn round(c: &mut Canvas, p: Rect, clip: Rect, radius: i32, color: u32) {
     solid(c, Rect::new(p.x, p.y + r, p.w, p.h - 2 * r));
     solid(c, Rect::new(p.x + r, p.y, p.w - 2 * r, r));
     solid(c, Rect::new(p.x + r, p.bottom() - r, p.w - 2 * r, r));
-    corners(c, p, clip, r, |d| coverage(d), color);
+    corners(c, p, clip, r, coverage, color);
 }
 
 /// A line of one pixel along the inside of the edge.

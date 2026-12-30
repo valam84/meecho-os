@@ -1,0 +1,6 @@
+rarchive: reads RAR, ZIP and 7z; rf-archive (../rustyfiles) stands on it.
+
+Upstream:  https://github.com/gelenmedya/rarchive  (MIT, dist/LICENSE)
+Commit:    19f7f66424c1df80084a73fc85dbc2cf73fe7028  (the one rustyfiles pins)
+
+The tests (archives of 6 MB) are not here.

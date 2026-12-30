@@ -35,6 +35,7 @@ static phys_bytes ap_page;
 volatile int ap_claim = -1;
 
 static volatile int ap_cpu_ready = -1;
+static volatile u64_t ap_tsc;
 
 /* The CPU that is stopping the others, or -1, and which of them have. */
 static volatile int halt_requester = -1;
@@ -148,6 +149,22 @@ delay_us(unsigned us)
 		arch_pause();
 }
 
+/*
+ * Programs read the time from the counter of the CPU they are on, so the
+ * counters have to agree.  They do on any PC of the last fifteen years, unless
+ * the firmware has meddled; this only notices a difference of milliseconds.
+ */
+static void
+check_tsc(unsigned cpu, u64_t from)
+{
+	u64_t it = ap_tsc, to = rdtsc_ordered();
+
+	if (it < from || it > to)
+		printf("SMP: the clock of CPU %u is %s by about %u ms\n", cpu,
+		    it < from ? "behind" : "ahead", (unsigned)
+		    ((it < from ? from - it : it - to) / (tsc_freq() / 1000)));
+}
+
 /*===========================================================================*
  *				start_ap				     *
  *===========================================================================*/
@@ -156,6 +173,7 @@ static int
 start_ap(unsigned cpu)
 {
 	u32_t id = cpu_apic_id[cpu];
+	u64_t from = rdtsc_ordered();
 	int i, try;
 
 	ap_claim = (int)cpu;
@@ -168,8 +186,10 @@ start_ap(unsigned cpu)
 	for (try = 0; try < 2; try++) {
 		lapic_ipi(id, ICR_STARTUP | (u32_t)(ap_page >> 12));
 		for (i = 0; i < (try == 0 ? 10 : 2000); i++) {
-			if (ap_cpu_ready == (int)cpu)
+			if (ap_cpu_ready == (int)cpu) {
+				check_tsc(cpu, from);
 				return 1;
+			}
 			delay_us(100);
 		}
 	}
@@ -247,6 +267,7 @@ smp_ap_boot(unsigned cpu)
 	cpu_apic_id[cpu] = lapic_id();	/* it may be one given up on before */
 
 	/* Before any lock: the first CPU waits for this with the big one. */
+	ap_tsc = rdtsc_ordered();
 	barrier();
 	ap_cpu_ready = (int)cpu;
 

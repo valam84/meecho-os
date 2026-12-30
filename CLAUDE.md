@@ -126,7 +126,13 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   `displayd & sleep 1; windemo`, выход — Ctrl-Alt-Backspace. Стенд —
   `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
   счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
-- Нет: контроллеров до USB 3, дисков USB, NVMe, сети, IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
+- **Ядер — до 8 (`arch_smp.c`), список из ACPI (MADT).** Устройства
+  прерывают только первое ядро (8259 и MSI), остальные тикают своим
+  локальным APIC; IOAPIC не нужен. Больше ничего своего нет: большой замок
+  в `context_stop()`, `sched`, сторож `lockwd=N` (теперь общий,
+  `kernel/lockwd.c`) — как на AArch64. `no_smp=1` — одно ядро. Стенды берут
+  `QEMU_SMP=4`.
+- Нет: контроллеров до USB 3, дисков USB, NVMe, сети, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
 UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск»,

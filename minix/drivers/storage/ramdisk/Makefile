@@ -171,6 +171,15 @@ PROGRAMS+=		ahci
 dir.ahci:=	minix/drivers/storage/ahci
 PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
+# The graphics of AMD's Trinity and Richland, and gputest, which runs it.
+# Nothing starts it by itself.
+PROGRAMS+=		radeon
+dir.radeon:=	minix/drivers/video/radeon
+ETC+=			system.conf.d/radeon
+ETCSRC.system.conf.d/radeon= \
+	${NETBSDSRCDIR}/minix/drivers/video/radeon/radeon.conf
+ETC+=			gputest
+ETCSRC.gputest=	${NETBSDSRCDIR}/minix/drivers/video/radeon/gputest.sh
 .endif # ${MACHINE_ARCH} == "x86_64"
 # The screen, when there is one the fb driver can draw on.  On a ramdisk root
 # this is the only console a machine without a serial line has - the Mi Pad

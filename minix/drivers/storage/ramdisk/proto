@@ -32,6 +32,9 @@ d--755 0 0
 		dd ---755 0 0 dd
 		df ---755 0 0 df
 #endif
+#ifdef __x86_64__
+		gputest ---755 0 0 etc/gputest
+#endif
 	$
 	sbin d--755 0 0
 		minix-service ---755 0 0 minix-service
@@ -86,6 +89,7 @@ d--755 0 0
 #ifdef __x86_64__
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
+		radeon ---755 0 0 radeon
 		ahci ---755 0 0 ahci
 		virtio_blk ---755 0 0 virtio_blk
 #endif

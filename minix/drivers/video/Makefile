@@ -16,4 +16,10 @@ SUBDIR+=	mali
 SUBDIR+=	adreno
 .endif # ${MACHINE_ARCH} == "aarch64"
 
+# The graphics of AMD's Trinity and Richland APUs, found on the PCI bus.
+.if ${MACHINE_ARCH} == "x86_64"
+SUBDIR+=	fb
+SUBDIR+=	radeon
+.endif # ${MACHINE_ARCH} == "x86_64"
+
 .include <bsd.subdir.mk>

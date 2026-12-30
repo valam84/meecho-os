@@ -90,6 +90,7 @@ class Machine:
 		self.case, self.shots, self.nshot = case, shots, 0
 		mon = WORK + case + ".mon"
 		cmd = ["qemu-system-x86_64", "-cpu", "max", "-m", "1024",
+		    "-smp", os.environ.get("QEMU_SMP", "1"),
 		    "-net", "none", "-no-reboot", "-display", "none",
 		    "-serial", "none", "-parallel", "none",
 		    "-monitor", "unix:%s,server,nowait" % mon,

@@ -562,7 +562,8 @@ __switch_address_space(struct proc *p, struct proc **__ptproc)
 
 	*__ptproc = p;
 
-	if (cr3 == read_cr3())
+	/* On another CPU VM cannot flush; it leaves a mark on the process. */
+	if (cr3 == read_cr3() && !(p->p_misc_flags & MF_FLUSH_TLB))
 		return;
 
 	KTRACE_EV(KTV_ASIDSW);

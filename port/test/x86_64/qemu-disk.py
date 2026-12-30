@@ -63,6 +63,7 @@ def make():
 class Machine(suite.Guest):
 	def __init__(self, case, disk, args):
 		cmd = ["qemu-system-x86_64", "-cpu", "max", "-m", "1024",
+		    "-smp", os.environ.get("QEMU_SMP", "1"),
 		    "-nic", "none", "-no-reboot", "-display", "none",
 		    "-serial", "stdio", "-drive",
 		    "if=none,id=d,format=raw,file=" + disk] + CASES[case]

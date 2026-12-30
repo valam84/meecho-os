@@ -33,8 +33,8 @@ int cpu_nx;
  * hands.  The cost of a wrong guess would be one process running with
  * another's thread pointer.
  */
-static struct proc *fsbase_owner;
-static reg_t fsbase_loaded;
+static struct proc *fsbase_owner[CONFIG_MAX_CPUS];
+static reg_t fsbase_loaded[CONFIG_MAX_CPUS];
 
 /*
  * The same for the GS base, which waits in MSR_KERNEL_GS_BASE for the SWAPGS
@@ -43,16 +43,28 @@ static reg_t fsbase_loaded;
  * at zero is still zero.  Almost all processes are of that kind, and
  * switching between them costs no WRMSR.
  */
-static struct proc *gsbase_owner;
-static reg_t gsbase_loaded;
+static struct proc *gsbase_owner[CONFIG_MAX_CPUS];
+static reg_t gsbase_loaded[CONFIG_MAX_CPUS];
+
+/*
+ * Forgotten on every CPU: a process that has been on several has left its
+ * base in each, and may come back to any.
+ */
+static void
+forget_base(struct proc *owner[], struct proc *p)
+{
+	int cpu;
+
+	for (cpu = 0; cpu < CONFIG_MAX_CPUS; cpu++)
+		if (owner[cpu] == p)
+			owner[cpu] = NULL;
+}
 
 static void
 forget_segbases(struct proc *p)
 {
-	if (fsbase_owner == p)
-		fsbase_owner = NULL;
-	if (gsbase_owner == p)
-		gsbase_owner = NULL;
+	forget_base(fsbase_owner, p);
+	forget_base(gsbase_owner, p);
 }
 
 /* SETFSBASE_INTR: a process, or libc on its behalf, sets its TLS pointer. */
@@ -63,8 +75,7 @@ set_fsbase(struct proc *p, reg_t base)
 
 	/* Loading a selector into FS clears the base behind the kernel's back,
 	 * so asking for the old value again has to reach the register. */
-	if (fsbase_owner == p)
-		fsbase_owner = NULL;
+	forget_base(fsbase_owner, p);
 }
 
 /* SETGSBASE_INTR.  Forgotten even if the value is the old one: a process that
@@ -73,8 +84,7 @@ void
 set_gsbase(struct proc *p, reg_t base)
 {
 	p->p_seg.p_gsbase = base;
-	if (gsbase_owner == p)
-		gsbase_owner = NULL;
+	forget_base(gsbase_owner, p);
 }
 
 /* fork: both bases came with p_seg; the slot is a new process's. */
@@ -291,6 +301,9 @@ void
 arch_init(void)
 {
 	cpu_features();
+#ifdef CONFIG_SMP
+	lockwd_cpu_init();
+#endif
 }
 
 /*===========================================================================*
@@ -300,6 +313,7 @@ struct proc *
 arch_finish_switch_to_user(void)
 {
 	struct proc *p = get_cpulocal_var(proc_ptr);
+	unsigned cpu = cpuid;
 
 	if (p->p_misc_flags & MF_STEP)
 		p->p_reg.psw |= PSW_TF;
@@ -322,17 +336,17 @@ arch_finish_switch_to_user(void)
 		p->p_reg.trapno = 0;
 	}
 
-	if (fsbase_owner != p || fsbase_loaded != p->p_seg.p_fsbase) {
+	if (fsbase_owner[cpu] != p || fsbase_loaded[cpu] != p->p_seg.p_fsbase) {
 		wrmsr(MSR_FS_BASE, p->p_seg.p_fsbase);
-		fsbase_owner = p;
-		fsbase_loaded = p->p_seg.p_fsbase;
+		fsbase_owner[cpu] = p;
+		fsbase_loaded[cpu] = p->p_seg.p_fsbase;
 	}
 
-	if (gsbase_loaded != p->p_seg.p_gsbase ||
-	    (gsbase_loaded != 0 && gsbase_owner != p)) {
+	if (gsbase_loaded[cpu] != p->p_seg.p_gsbase ||
+	    (gsbase_loaded[cpu] != 0 && gsbase_owner[cpu] != p)) {
 		wrmsr(MSR_KERNEL_GS_BASE, p->p_seg.p_gsbase);
-		gsbase_owner = p;
-		gsbase_loaded = p->p_seg.p_gsbase;
+		gsbase_owner[cpu] = p;
+		gsbase_loaded[cpu] = p->p_seg.p_gsbase;
 	}
 
 	return p;

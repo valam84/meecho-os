@@ -30,6 +30,7 @@
 #include "psci.h"
 
 #include "bsp_intr.h"
+#include "bsp_timer.h"
 
 /* Where PSCI starts a secondary, so its physical address can be taken. */
 extern char _start_ap[];
@@ -489,4 +490,47 @@ smp_shutdown_aps(void)
 
 done:
 	ncpus = 1;
+}
+
+/*===========================================================================*
+ *			  what lockwd.c asks of a core			     *
+ *===========================================================================*/
+u64_t
+lockwd_arch_freq(void)
+{
+	u64_t freq;
+
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+
+	return freq;
+}
+
+void
+lockwd_arch_init(u64_t freq)
+{
+	u64_t cntkctl, evnti;
+
+	/*
+	 * The event stream: an event each time bit EVNTI of the virtual
+	 * counter goes from 0 to 1, that is every 2^(EVNTI+1) ticks. Aim for
+	 * about a millisecond whatever the counter's rate - 0.5 ms at QEMU's
+	 * 62.5 MHz, 0.7 ms at the CB2's 24 MHz. Only a core waiting in wfe
+	 * notices it at all.
+	 */
+	freq /= 1000;
+	for (evnti = 0; evnti < 15 && (2ULL << (evnti + 1)) <= freq; evnti++)
+		;
+
+	__asm__ volatile("mrs %0, cntkctl_el1" : "=r"(cntkctl));
+	cntkctl &= ~(AARCH64_CNTKCTL_EVNTI_MASK | AARCH64_CNTKCTL_EVNTDIR);
+	cntkctl |= AARCH64_CNTKCTL_EVNTEN |
+	    (evnti << AARCH64_CNTKCTL_EVNTI_SHIFT);
+	__asm__ volatile("msr cntkctl_el1, %0" :: "r"(cntkctl));
+	__asm__ volatile("isb");
+}
+
+void
+lockwd_arch_idle_wake(u64_t ticks)
+{
+	bsp_timer_idle_wake(ticks);
 }

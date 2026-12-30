@@ -43,7 +43,7 @@ struct stackframe_s {
 	reg_t psw;
 	reg_t sp;
 	reg_t ss;
-};
+} __attribute__((__aligned__(16)));
 
 #endif /* !__ASSEMBLER__ */
 

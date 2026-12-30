@@ -60,7 +60,7 @@
  * the maximum needed by any given driver. The number of interrupt hooks may
  * be incremented on systems with many device drivers. 
  */
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
 /*
  * Hooks are what drivers register on the 512 lines a GICv3 can have, and a
  * driver that gets ENOSPC from sys_irqsetpolicy() does not always look.

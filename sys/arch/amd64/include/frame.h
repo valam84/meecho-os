@@ -120,15 +120,17 @@ struct sigframe_siginfo {
 
 #if defined(__minix) && !defined(_LOCORE)
 /*
- * Signal frame.  The kernel pushes it, points rsp at it and jumps to the
+ * Signal frame.  The kernel pushes it, points rsp at sf_ra and jumps to the
  * handler, as if the handler had been called: sf_ra is where it returns, and
  * __sigreturn finds sf_scp on top of the stack.  At the entry of a function
- * rsp is 8 modulo 16, which leaves sf_scp, and the context, aligned.
+ * rsp is 8 modulo 16; the word before sf_ra is what lets the frame itself,
+ * and with it the FPU state in the context, sit on a multiple of 16.
  */
 struct sigframe_sigcontext {
+	uint64_t	sf_pad0;
 	uint64_t	sf_ra;		/* return address for handler */
 	struct sigcontext *sf_scp;	/* let __sigreturn find sigcontext */
-	uint64_t	sf_pad;
+	uint64_t	sf_pad1;
 	struct sigcontext sf_sc;	/* actual saved context */
 };
 #endif /* defined(__minix) && !defined(_LOCORE) */

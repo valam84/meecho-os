@@ -21,9 +21,12 @@ touch-genfiles:
 
 .SUFFIXES:      .mfs .c .o
 
+# What BFD calls the architecture, which is not always what make does.
+IMGRD_BFDARCH=	${MACHINE_CPU:S/^x86_64$/i386:x86-64/}
+
 .mfs.o:
 	${_MKTARGET_CREATE}
-	${OBJCOPY} -Ibinary -B${MACHINE_CPU} -O${MACHINE_GNU_PLATFORM} $< $@
+	${OBJCOPY} -Ibinary -B${IMGRD_BFDARCH} -O${MACHINE_GNU_PLATFORM} $< $@
 
 CLEANFILES+=	../ramdisk/image
 # BJG - don't invoke parallel Makes

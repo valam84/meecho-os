@@ -258,6 +258,8 @@ void print_proc(struct proc *pp)
 		ex64lo(pp->p_cycles), pp->p_cpu,
 #if defined(__i386__)
 		pp->p_seg.p_cr3,
+#elif defined(__x86_64__)
+		(unsigned long)pp->p_seg.p_cr3,
 #elif defined(__arm__)
 		pp->p_seg.p_ttbr,
 #elif defined(__aarch64__)

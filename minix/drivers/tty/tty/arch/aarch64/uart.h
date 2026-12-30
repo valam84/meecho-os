@@ -16,10 +16,11 @@
  * DesignWare 8250. The kernel's own console driver draws the same line for
  * the same reason (minix/kernel/arch/aarch64/serial.h); this is the tty
  * side of it.
+ *
+ * The PC port uses the 8250 file with its registers at I/O ports.
  */
 
-#include <minix/fdt.h>
-
+struct fdt_node;
 struct uart;
 
 struct uart_ops {
@@ -89,6 +90,13 @@ struct uart {
 	unsigned flags;			/* UART_F_* */
 	unsigned imask;			/* shadow of the interrupt mask */
 };
+
+/*
+ * Find the console's UART: fill in *u, registers reachable, and the rate the
+ * line runs at in *speed (zero if not known).  FALSE if there is none.  One
+ * per machine: uart_fdt.c here, uart_pc.c for x86_64.
+ */
+int uart_attach(struct uart *u, unsigned *speed);
 
 extern const struct uart_ops pl011_ops;
 extern const struct uart_ops ns8250_ops;

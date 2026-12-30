@@ -13,7 +13,7 @@ d--755 0 0
 		umount ---755 0 0 umount
 		grep ---755 0 0 grep
 		sh ---755 0 0 sh
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
 		cat ---755 0 0 cat
 		ls ---755 0 0 ls
 		readclock ---755 0 0 readclock
@@ -35,7 +35,7 @@ d--755 0 0
 	$
 	sbin d--755 0 0
 		minix-service ---755 0 0 minix-service
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
 		reboot ---755 0 0 reboot
 		shutdown ---755 0 0 shutdown
 /* This image is the whole system until there is a root to switch to, so it
@@ -75,18 +75,24 @@ d--755 0 0
 #ifdef __arm__
 		mmc ---755 0 0 mmc
 #endif
+#if defined(__aarch64__) || defined(__x86_64__)
 #ifdef __aarch64__
 		virtio_blk ---755 0 0 virtio_blk
 		sdmmc ---755 0 0 sdmmc
+#endif
 		readclock.drv ---755 0 0 readclock.drv
 		mib ---755 0 0 mib
+#ifdef __aarch64__
 		fb ---755 0 0 fb
 		qcom_pmic ---755 0 0 qcom_pmic
 		qcom_touch ---755 0 0 qcom_touch
 		qcom_rpm ---755 0 0 qcom_rpm
 		dwc3_ecm ---755 0 0 dwc3_ecm
+#endif
 		lwip ---755 0 0 lwip
+#ifdef __aarch64__
 		virtio_net ---755 0 0 virtio_net
+#endif
 #endif
 		mfs ---755 0 0 mfs
 		procfs ---755 0 0 procfs
@@ -95,11 +101,11 @@ d--755 0 0
 	usr d--755 0 0
 		bin d--755 0 0
 			loadramdisk ---755 0 0 loadramdisk
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
 			login ---755 0 0 login
 #endif
 		$
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
 		libexec d--755 0 0
 			getty ---755 0 0 getty
 		$
@@ -107,7 +113,7 @@ d--755 0 0
 	$
 	proc d--755 0 0
 	$
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
 /* The image is the root here, so it needs the places a running system
  * writes to: a home for root, /var/run for utmpx, /var/log for wtmpx and
  * lastlogx, and a /tmp. Without the directories libc cannot create the

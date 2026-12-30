@@ -22,7 +22,7 @@
  * Whether this architecture keeps the FP register file in an area of its own
  * that p_seg.fpu_state points at, and how big that area is.
  *
- * i386 and aarch64 both do; earm has no such area and needs none of the lines
+ * i386, x86_64 and aarch64 do; earm has no such area and needs none of the lines
  * that follow. The struct copy below hands the child the parent's pointer
  * along with everything else, so the pointer has to be put back and the
  * contents copied instead. Miss that and the two share one save area for as
@@ -33,7 +33,7 @@
  */
 #if defined(__i386__)
 #define FPU_SAVE_AREA_SIZE	FPU_XFP_SIZE
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__x86_64__)
 #define FPU_SAVE_AREA_SIZE	FPU_STATE_SIZE
 #endif
 
@@ -89,7 +89,7 @@ int do_fork(struct proc * caller, message * m_ptr)
 	gen = 1;			/* generation number wraparound */
   rpc->p_nr = m_ptr->m_lsys_krn_sys_fork.slot;	/* this was obliterated by copy */
   rpc->p_endpoint = _ENDPOINT(gen, rpc->p_nr);	/* new endpoint of slot */
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
   /* The thread pointer is kept outside struct proc; by slot, so after
    * p_nr is the child's own (PORTING-LOG, "TLS").
    */
@@ -147,7 +147,7 @@ int do_fork(struct proc * caller, message * m_ptr)
   RTS_UNSET(rpc, (RTS_SIGNALED | RTS_SIG_PENDING | RTS_P_STOP));
   (void) sigemptyset(&rpc->p_pending);
 
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
   rpc->p_seg.p_cr3 = 0;
   rpc->p_seg.p_cr3_v = NULL;
 #elif defined(__arm__)

@@ -156,6 +156,21 @@ int do_trace(struct proc * caller, message * m_ptr)
 		SETPSW(rp, tr_data);
 	else
 		*(reg_t *) ((char *) &rp->p_reg + i) = (reg_t) tr_data;
+#elif defined(__x86_64__)
+	/* The segments and the two words that are not registers are not the
+	 * debugger's; of the flags, only what the process may change. */
+	if (i == (int) offsetof(struct stackframe_s, cs) ||
+	    i == (int) offsetof(struct stackframe_s, ss) ||
+	    i == (int) offsetof(struct stackframe_s, trapno) ||
+	    i == (int) offsetof(struct stackframe_s, err))
+		return(EFAULT);
+
+	if (i == (int) offsetof(struct stackframe_s, psw))
+		SET_USR_PSW(rp, (reg_t) tr_data);
+	else
+		*(reg_t *) ((char *) &rp->p_reg + i) = (reg_t) tr_data;
+	/* rcx and r11 count from now on: leave by IRET, not SYSRET. */
+	rp->p_reg.trapno = 0;
 #elif defined(__arm__) || defined(__aarch64__)
 	/*
 	 * offsetof, not the address of a field of a null pointer: the older

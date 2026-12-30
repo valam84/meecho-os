@@ -2,6 +2,7 @@
 #include <lib.h>
 #include "namespace.h"
 
+#include <minix/minlib.h>
 #include <string.h>
 #include <sys/time.h>
 
@@ -12,6 +13,14 @@ __weak_alias(clock_getres, __clock_getres50);
 int clock_getres(clockid_t clock_id, struct timespec *res)
 {
   message m;
+  u64_t ns;
+
+  if ((clock_id == CLOCK_MONOTONIC || clock_id == CLOCK_MONOTONIC_RAW) &&
+      minix_monotonic_ns(&ns) == 0) {	/* see clock_gettime.c */
+	res->tv_sec = 0;
+	res->tv_nsec = 1000;
+	return 0;
+  }
 
   memset(&m, 0, sizeof(m));
   m.m_lc_pm_time.clk_id = clock_id;

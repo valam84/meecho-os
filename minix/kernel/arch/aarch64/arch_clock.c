@@ -176,6 +176,12 @@ cycles_accounting_init(void)
 
 	read_tsc_64(get_cpu_var_ptr(cpu, tsc_ctr_switch));
 
+	/* The clock of programs, minix_monotonic_ns(): from the first CPU. */
+	if (kuserinfo.kui_frc_hz == 0) {
+		read_tsc_64(&kuserinfo.kui_frc_base);
+		kuserinfo.kui_frc_hz = freq;
+	}
+
 	get_cpu_var(cpu, cpu_last_tsc) = 0;
 	get_cpu_var(cpu, cpu_last_idle) = 0;
 }

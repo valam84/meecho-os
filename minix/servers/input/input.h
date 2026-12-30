@@ -4,7 +4,11 @@
 #include <minix/input.h>
 
 /* Configuration. */
-#define EVENTBUF_SIZE		32
+/*
+ * A second and more of a mouse that sends 125 reports a second: a display
+ * server that is late with its frame must not lose a button's release.
+ */
+#define EVENTBUF_SIZE		512
 
 #define KBDMUX_MINOR		0
 #define KBD0_MINOR		1

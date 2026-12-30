@@ -23,6 +23,9 @@ void arch_fb_flush(int minor, size_t off, size_t len);
 int arch_fb_ioctl(int minor, unsigned long request, endpoint_t ep,
 	cp_grant_id_t gid, endpoint_t user_ep);
 
+/* select(2): which of CDEV_OP_RD and CDEV_OP_WR are ready, or an error. */
+int arch_fb_select(int minor, unsigned int ops, endpoint_t endpt);
+
 /* The device's last close: whatever a program took over is given back. */
 void arch_fb_release(int minor);
 

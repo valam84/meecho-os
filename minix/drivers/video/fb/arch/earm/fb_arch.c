@@ -438,3 +438,10 @@ arch_fb_init(int minor, struct edid_info *info)
 	return OK;
 }
 
+/* No FBIOC_ATTACH here, so nothing to wait for: the answer select(2) had. */
+int
+arch_fb_select(int UNUSED(minor), unsigned int UNUSED(ops),
+	endpoint_t UNUSED(endpt))
+{
+	return EBADF;
+}

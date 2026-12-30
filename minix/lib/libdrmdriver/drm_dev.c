@@ -21,6 +21,7 @@
  * adreno service became the second render node (hw-gpu.md, step 7).
  */
 
+#include <minix/minlib.h>
 #include <minix/drivers.h>
 #include <minix/chardriver.h>
 #include <minix/syslib.h>
@@ -127,14 +128,21 @@ drm_ctx_free(struct drmdrv_ctx *c)
 
 /* ---- time ------------------------------------------------------------- */
 
-/* CLOCK_MONOTONIC as PM gives it to the client: boot time plus uptime. */
+/*
+ * CLOCK_MONOTONIC as the client's libc gives it (clock_gettime.c): the
+ * free-running counter, or PM's answer - boot time plus uptime.
+ */
 int64_t
 drmdrv_now_ns(void)
 {
 	clock_t ticks, realtime;
 	time_t boottime;
-	uint32_t hz = sys_hz();
+	uint32_t hz;
+	u64_t ns;
 
+	if (minix_monotonic_ns(&ns) == 0)
+		return (int64_t)ns;
+	hz = sys_hz();
 	if (getuptime(&ticks, &realtime, &boottime) != OK)
 		return 0;
 	return (int64_t)boottime * 1000000000LL +

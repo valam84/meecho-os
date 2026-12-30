@@ -90,6 +90,7 @@ d--755 0 0
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
 		radeon ---755 0 0 radeon
+		uds ---755 0 0 uds
 		xhci ---755 0 0 xhci
 		usb_hub ---755 0 0 usb_hub
 		usb_kbd ---755 0 0 usb_kbd
@@ -120,6 +121,10 @@ d--755 0 0
 #endif
 #if defined(__x86_64__)
 			winrun ---755 0 0 winrun
+#if RAMDISK_RUST == 1
+			displayd ---755 0 0 displayd
+			windemo ---755 0 0 windemo
+#endif
 #endif
 		$
 #if defined(__aarch64__) || defined(__x86_64__)

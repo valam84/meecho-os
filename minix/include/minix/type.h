@@ -206,6 +206,13 @@ struct arm_frclock {
 struct kuserinfo {
 	size_t kui_size;	/* size of this structure, for ABI testing */
 	vir_bytes kui_user_sp;	/* initial stack pointer for exec'd process */
+	/*
+	 * The free-running counter read_tsc_64() reads: its rate, and its
+	 * value when the system started.  Zero: not known, the clock ticks
+	 * are all there is.  See minix_monotonic_ns().
+	 */
+	u64_t kui_frc_hz;
+	u64_t kui_frc_base;
 };
 
 /* If MINIX_KIF_USERINFO is set, use this to check for a particular field. */

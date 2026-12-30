@@ -19,6 +19,8 @@
 #define KBC_EN_KBD	0xAE	/* Enable Keybard Interface */
 #define KBC_WR_AUX	0xD4	/* The next byte is for the mouse */
 #define DEV_DEFAULTS	0xF6	/* command to either device: defaults */
+#define DEV_IDENTIFY	0xF2	/* command to either device: its type */
+#define DEV_RATE	0xF3	/* command to the mouse: reports a second */
 #define DEV_ENABLE	0xF4	/* command to either device: send data */
 #define LED_CODE	0xED	/* command to keyboard to set LEDs */
 

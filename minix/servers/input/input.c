@@ -2,6 +2,7 @@
 #include <minix/drivers.h>
 #include <minix/chardriver.h>
 #include <minix/ds.h>
+#include <minix/minlib.h>
 #include <sys/ioctl.h>
 #include <sys/kbdio.h>
 
@@ -333,7 +334,16 @@ static void
 input_process(struct input_dev *input_dev, const message *m)
 {
 	unsigned int next;
+	u64_t now;
 	int r;
+
+	/*
+	 * One clock for every device, and the one programs read.  Taken here
+	 * and not in the drivers: they send an event as soon as they have it.
+	 */
+	if (minix_monotonic_ns(&now) != 0)
+		now = 0;
+	now /= 1000;
 
 	if (input_dev_buf_full(input_dev)) {
 		/* Overflow.  Overwrite the oldest event. */
@@ -350,8 +360,8 @@ input_process(struct input_dev *input_dev, const message *m)
 	input_dev->eventbuf[next].value = m->m_linputdriver_input_event.value;
 	input_dev->eventbuf[next].flags = m->m_linputdriver_input_event.flags;
 	input_dev->eventbuf[next].devid = m->m_linputdriver_input_event.id;
-	input_dev->eventbuf[next].rsvd[0] = 0;
-	input_dev->eventbuf[next].rsvd[1] = 0;
+	input_dev->eventbuf[next].time[0] = (uint32_t)now;
+	input_dev->eventbuf[next].time[1] = (uint32_t)(now >> 32);
 	input_dev->count++;
 
 	/*

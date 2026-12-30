@@ -60,6 +60,10 @@ void
 set_fsbase(struct proc *p, reg_t base)
 {
 	p->p_seg.p_fsbase = base;
+
+	/* Loading a selector into FS clears the base behind the kernel's back,
+	 * so asking for the old value again has to reach the register. */
+	forget_fsbase(p);
 }
 
 /* SETGSBASE_INTR.  Forgotten even if the value is the old one: a process that

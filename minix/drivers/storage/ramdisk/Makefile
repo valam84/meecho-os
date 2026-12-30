@@ -282,6 +282,11 @@ dir.df:=	bin/df
 # root nothing else can turn them.
 PROGRAMS+=		sysctl
 dir.sysctl:=	sbin/sysctl
+.if ${MACHINE_ARCH} == "x86_64"
+# What exec starts for a Windows program (minix/usr.bin/winrun).
+PROGRAMS+=		winrun
+dir.winrun:=	minix/usr.bin/winrun
+.endif
 # A filesystem that is only ever read can be sized to its contents exactly,
 # and that is what mkfs.mfs does by default.  This one is written to - utmpx,
 # wtmpx, lastlogx, /tmp - so it needs free inodes and free blocks, or the

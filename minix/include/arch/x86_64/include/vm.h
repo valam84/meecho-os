@@ -53,6 +53,8 @@ amd64/vm.h
 #define AMD64_CR0_TS		0x00000008
 #define AMD64_CR0_NE		0x00000020
 #define AMD64_CR0_WP		0x00010000
+#define AMD64_CR0_NW		0x20000000
+#define AMD64_CR0_CD		0x40000000
 #define AMD64_CR0_PG		0x80000000
 
 /* CR4 bits */

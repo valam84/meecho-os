@@ -1,5 +1,5 @@
 /*
- * ACPI, as far as switching the machine off.
+ * ACPI, as far as switching the machine off and counting its CPUs.
  *
  * On a PC power is a register whose address and whose value for "off" are in
  * tables the firmware leaves in memory.  The value sits in the DSDT's
@@ -63,6 +63,17 @@ _Static_assert(offsetof(struct fadt, x_pm1_cnt) == 172, "FADT");
 #define HAS(t, f) \
 	((t)->h.length >= offsetof(struct fadt, f) + sizeof((t)->f))
 
+/* The interrupt controllers: this, and then entries of all kinds. */
+struct madt {
+	struct sdt h;
+	u32_t lapic, flags;
+	u8_t entries[];
+} __attribute__((packed));
+
+#define MADT_LAPIC	0	/* length 8 */
+#define MADT_X2APIC	9	/* length 16 */
+#define MADT_ENABLED	0x1
+
 /* PM1 control */
 #define SCI_EN		0x0001		/* ACPI, not the firmware, is in charge */
 #define SLP_TYP(t)	((t) << 10)
@@ -75,6 +86,10 @@ _Static_assert(offsetof(struct fadt, x_pm1_cnt) == 172, "FADT");
 #define AML_BYTE	0x0a
 #define AML_WORD	0x0b
 #define AML_PACKAGE	0x12
+
+#define MAX_LISTED	256
+u32_t acpi_cpus[MAX_LISTED];
+unsigned acpi_ncpus;
 
 static u16_t pm1_cnt[2], smi_cmd;
 static u8_t enable_cmd, slp_typ[2];
@@ -147,6 +162,30 @@ find_s5(const struct sdt *t)
 	return 0;
 }
 
+/*
+ * The CPUs the firmware offers.  An entry is there for every socket and core
+ * the board could have; those that exist are marked.
+ */
+static void
+list_cpus(const struct madt *m)
+{
+	const u8_t *p = m->entries, *end = (const u8_t *)m + m->h.length;
+	u32_t id, flags;
+
+	for (; p + 2 <= end && p[1] >= 2 && p + p[1] <= end; p += p[1]) {
+		if (p[0] == MADT_LAPIC && p[1] >= 8) {
+			id = p[3];
+			memcpy(&flags, p + 4, 4);
+		} else if (p[0] == MADT_X2APIC && p[1] >= 16) {
+			memcpy(&id, p + 4, 4);
+			memcpy(&flags, p + 8, 4);
+		} else
+			continue;
+		if ((flags & MADT_ENABLED) && acpi_ncpus < MAX_LISTED)
+			acpi_cpus[acpi_ncpus++] = id;
+	}
+}
+
 static u16_t
 io_port(const struct gas *x, u32_t old)
 {
@@ -207,10 +246,16 @@ acpi_init(phys_bytes rsdp_pa)
 #define ENTRY(i) (width == 8 ? ((const u64_t *)(root + 1))[i] : \
 	((const u32_t *)(root + 1))[i])
 
-	for (i = 0; i < n && fadt == NULL; i++)
-		if ((t = table(ENTRY(i))) != NULL &&
-		    memcmp(t->sig, "FACP", 4) == 0 && t->length >= 72)
+	for (i = 0; i < n; i++) {
+		if ((t = table(ENTRY(i))) == NULL)
+			continue;
+		if (memcmp(t->sig, "FACP", 4) == 0 && t->length >= 72 &&
+		    fadt == NULL)
 			fadt = (const struct fadt *)t;
+		if (memcmp(t->sig, "APIC", 4) == 0 && acpi_ncpus == 0 &&
+		    t->length >= sizeof(struct madt))
+			list_cpus((const struct madt *)t);
+	}
 	if (fadt == NULL)
 		return;
 

@@ -2177,3 +2177,11 @@ arch_fb_ioctl(int minor, unsigned long request, endpoint_t ep,
 		d.text[i] = ring[(from + i) % RING_BYTES];
 	return sys_safecopyto(ep, gid, 0, (vir_bytes)&d, sizeof(d));
 }
+
+/* No FBIOC_ATTACH here, so nothing to wait for: the answer select(2) had. */
+int
+arch_fb_select(int UNUSED(minor), unsigned int UNUSED(ops),
+	endpoint_t UNUSED(endpt))
+{
+	return EBADF;
+}

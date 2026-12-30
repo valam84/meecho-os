@@ -31,6 +31,7 @@ static ssize_t fb_write(devminor_t minor, u64_t pos, endpoint_t ep,
 	cp_grant_id_t gid, size_t size, int flags, cdev_id_t id);
 static int fb_ioctl(devminor_t minor, unsigned long request, endpoint_t ep,
 	cp_grant_id_t gid, int flags, endpoint_t user_ep, cdev_id_t id);
+static int fb_select(devminor_t minor, unsigned int ops, endpoint_t endpt);
 static int fb_init_display(int minor);
 static void paint_testcard(int minor);
 static int do_get_varscreeninfo(int minor, endpoint_t ep, cp_grant_id_t gid);
@@ -49,6 +50,7 @@ static struct chardriver fb_tab =
 	.cdr_read	= fb_read,
 	.cdr_write	= fb_write,
 	.cdr_ioctl	= fb_ioctl,
+	.cdr_select	= fb_select,
 	.cdr_alarm	= fb_alarm,
 	.cdr_other	= fb_other
 };
@@ -205,6 +207,14 @@ fb_ioctl(devminor_t minor, unsigned long request, endpoint_t ep,
 	}
 
 	return arch_fb_ioctl(minor, request, ep, gid, user_ep);
+}
+
+static int
+fb_select(devminor_t minor, unsigned int ops, endpoint_t endpt)
+{
+	if (minor < 0 || minor >= FB_DEV_NR) return ENXIO;
+
+	return arch_fb_select(minor, ops, endpt);
 }
 
 static int

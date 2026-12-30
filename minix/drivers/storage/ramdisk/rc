@@ -218,16 +218,40 @@ then
 	# Unix sockets: programs reach the display server through one.
 	minix-service up /service/uds || :
 
+	minix-service -c up /service/pci -dev /dev/pci || :
+
+	# USB keyboards and mice; usb=0 leaves it all to the firmware, which
+	# may pass a USB keyboard off as a PS/2 one.  A PC has several
+	# controllers, and each gets a driver and clients of its own, so that
+	# one that misbehaves takes nothing else down.  A disk on USB has no
+	# driver here and is left alone.  usblog= is the drivers' log level.
+	usblog="`sysenv usblog`" || usblog=1
+	n=
+	for i in 0 1 2 3
+	do
+		[ "`sysenv usb`" != 0 ] || break
+		if minix-service -c up /service/xhci -label usbd$n \
+		    -args "instance=$i log=$usblog" 2>/dev/null
+		then
+			for drv in usb_hub usb_kbd usb_mouse
+			do
+				minix-service -c up /service/$drv \
+				    -label $drv$n \
+				    -args "hcd=usbd$n log=$usblog" || :
+			done
+		fi
+		n=$((i + 1))
+	done
+
 	# The disk, when the root is on it or blkdrv= names a driver; without
-	# either, not even the PCI bus is looked at, so a system started from
-	# a USB stick leaves the machine's own disks alone.  With no blkdrv=
-	# a SATA controller is tried first and virtio after it.  A driver that
-	# finds no device of its own says so and leaves.  -c: see above.
+	# either, a system started from a USB stick leaves the machine's own
+	# disks alone.  With no blkdrv= a SATA controller is tried first and
+	# virtio after it.  A driver that finds no device of its own says so
+	# and leaves.  -c: see above.
 	if [ -z "$ramroot" ] || sysenv blkdrv >/dev/null
 	then
 		blkdrv="`sysenv blkdrv`" || blkdrv="ahci virtio_blk"
 		disk=
-		minix-service -c up /service/pci -dev /dev/pci || :
 		for drv in $blkdrv
 		do
 			[ -z "$disk" ] && [ -x /service/$drv ] || continue

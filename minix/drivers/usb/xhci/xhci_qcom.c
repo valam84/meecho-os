@@ -162,6 +162,7 @@ const struct xhci_glue xhci_qcom_glue = {
 	.compatible	= "qcom,dwc3",
 	.find		= qcom_find,
 	.up		= qcom_up,
+	.core		= xhci_dwc3_init,
 	.host		= qcom_host,
 	.down		= qcom_down,
 };

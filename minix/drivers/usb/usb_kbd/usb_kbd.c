@@ -848,7 +848,7 @@ kbd_init(int type, sef_init_info_t *info)
 	 * start is restarted by RS, panics again, and fills the console.
 	 * Only typing from inject= needs none.
 	 */
-	if ((r = ds_retrieve_label_endpt("usbd", &usbd_ep)) != OK) {
+	if ((r = usb_find_hcd(&usbd_ep)) != OK) {
 		if (inject_len == 0) {
 			log_warn(&kbd_log, "no USB host controller is running "
 			    "(no \"usbd\": %d)\n", r);

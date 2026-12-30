@@ -35,7 +35,7 @@ CFLAGS+=	-fno-omit-frame-pointer
 
 .PATH:	${HERE}
 
-SRCS+=	head.S vectors.S usercopy.S io.S \
+SRCS+=	head.S vectors.S usercopy.S io.S acpi.c \
 	arch_system.c arch_clock.c arch_do_vmctl.c arch_reset.c \
 	memory.c pg_utils.c pre_init.c protect.c trap.c exception.c \
 	fpu.c i8259.c lapic.c serial.c fbcon.c fbcon_mb.c \

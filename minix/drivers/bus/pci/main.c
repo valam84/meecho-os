@@ -479,16 +479,18 @@ static void
 do_get_bar(message *mp)
 {
 	int r, devind, port, ioflag;
-	u32_t base, size;
+	u32_t base, high, size;
 
 	devind= mp->m_lsys_pci_busc_get_bar.devind;
 	port= mp->m_lsys_pci_busc_get_bar.port;
 
-	mp->m_type= _pci_get_bar(devind, port, &base, &size, &ioflag);
+	mp->m_type= _pci_get_bar(devind, port, &base, &high, &size,
+	    &ioflag);
 
 	if (mp->m_type == OK)
 	{
 		mp->m_pci_lsys_busc_get_bar.base= base;
+		mp->m_pci_lsys_busc_get_bar.base_high= high;
 		mp->m_pci_lsys_busc_get_bar.size= size;
 		mp->m_pci_lsys_busc_get_bar.flags= ioflag;
 	}

@@ -1843,8 +1843,9 @@ typedef struct {
 	int base;
 	size_t size;
 	uint32_t flags;
+	uint32_t base_high;	/* of a 64-bit BAR; see pci_get_bar64() */
 
-	uint8_t padding[100];
+	uint8_t padding[96];
 } mess_pci_lsys_busc_get_bar;
 _ASSERT_MSG_SIZE(mess_pci_lsys_busc_get_bar);
 

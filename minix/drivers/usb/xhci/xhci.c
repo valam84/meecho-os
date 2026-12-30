@@ -1,7 +1,7 @@
 /*
- * The USB host controller of the RK3566/RK3568: an xHCI 1.1 inside a
+ * The USB host controller: xHCI.  On the RK3566/RK3568 it is inside a
  * Synopsys DWC3, on the BIGTREETECH CB2 with a USB 2.0 hub plugged into
- * the port of the first one.
+ * the port of the first one; on a PC it is a PCI device (xhci_pci.c).
  *
  * This file is the controller and the driver's own life.  At this
  * milestone it does what can be proved in one boot and no more: find the
@@ -269,6 +269,28 @@ read_ports(void)
 }
 
 /*
+ * Power to the ports.  A controller that can switch it may have come out of
+ * its reset with the ports off; a device then takes a moment to appear, and
+ * appears as news (xhci_root_ports()).
+ */
+static void
+power_ports(void)
+{
+	unsigned p, reg;
+	uint32_t v;
+
+	if (!XHCI_HCC1_PPC(xhci_rd(xhci.regs, XHCI_HCCPARAMS1)))
+		return;
+	for (p = 0; p < xhci.nports; p++) {
+		reg = xhci.caplength + XHCI_PORTSC(p);
+		v = xhci_rd(xhci.regs, reg);
+		if (!(v & XHCI_PORTSC_PP))
+			xhci_wr(xhci.regs, reg,
+			    XHCI_PORTSC_KEEP(v) | XHCI_PORTSC_PP);
+	}
+}
+
+/*
  * Reset the ports that have something attached and that this driver can
  * account for.
  *
@@ -300,9 +322,8 @@ reset_ports(void)
 			continue;
 		}
 		if (xhci.port_major[p] != 2) {
-			log_info(&xhci_log, "port %u: usb %u, which this "
-			    "controller has no PHY for; left alone\n", p + 1,
-			    xhci.port_major[p]);
+			log_info(&xhci_log, "port %u: usb %u; only USB 2 "
+			    "ports are driven\n", p + 1, xhci.port_major[p]);
 			continue;
 		}
 
@@ -460,12 +481,15 @@ xhci_init(int type, sef_init_info_t *info)
 	if ((r = xhci_find(&xhci.info, instance)) != OK)
 		return r;
 
-	/* The SoC's wrapper first: power, clocks, resets, PHY. */
+	/*
+	 * What is around it first: a SoC's power, clocks, resets and PHY, or
+	 * a PC's firmware.
+	 */
 	if ((r = xhci.info.glue->up()) != OK)
 		return r;
 	up = 1;
 
-	if ((r = xhci_dwc3_init()) != OK)
+	if (xhci.info.glue->core != NULL && (r = xhci.info.glue->core()) != OK)
 		return r;
 	if (xhci.info.glue->host != NULL)
 		xhci.info.glue->host();
@@ -543,6 +567,7 @@ xhci_init(int type, sef_init_info_t *info)
 	 * resetting a port that has no PHY is asking the hardware a
 	 * question about wiring that does not exist.
 	 */
+	power_ports();
 	reset_ports();
 
 	/*

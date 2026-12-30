@@ -16,8 +16,8 @@ goes in the middle of writing, and the next boot must repair the file system
 and still have the file.
 
 Two more cases are about somebody else's disk.  "untouched": started without a
-word about disks, the system must leave a SATA disk exactly as it was and not
-even look for one.  "readonly": told to look (blkdrv=ahci disk_ro=1), it must
+word about disks, the system must leave a SATA disk exactly as it was and run
+no driver for it (the PCI bus is read all the same: USB keyboards are there).  "readonly": told to look (blkdrv=ahci disk_ro=1), it must
 read the disk right and refuse every way of writing to it.
 
 Needs the system built by port/build-amd64.sh; bios and uefi need what
@@ -115,8 +115,8 @@ def foreign(case):
 	text = m.command("cat /proc/pci; dd if=/dev/c0d0 of=/dev/null "
 	    "bs=64k count=9", 60)[1]
 	if case == "untouched":
-		if "1/6/1" in text or "not configured" not in text:
-			m.fail("the disk was looked at")
+		if "not configured" not in text:
+			m.fail("the disk has a driver")
 	else:
 		if "1/6/1" not in text or "9+0 records in" not in text:
 			m.fail("the disk was not read")

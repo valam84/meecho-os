@@ -97,7 +97,7 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   видеокарты система не трогает. Ядро рисует на нём с первой строки
   (`kernel/fbcon.c`, общий с AArch64; где кадр — `fbcon_mb.c` и
   `fbcon_fdt.c`), потом его берёт `fb` (`arch/x86_64/fb_arch.c`). У QEMU с
-  `-kernel` кадра нет. Клавиатура и мышь — `pckbd` (PS/2). Нет COM1 —
+  `-kernel` кадра нет. Клавиатура и мышь — `pckbd` (PS/2) и USB. Нет COM1 —
   `tty` сам переводит консоль на экран; паника ждёт 30 с, чтобы её
   прочли. Стенд — `port/test/x86_64/qemu-screen.py`: машина без
   последовательного порта, набор через `sendkey`, ответ читается с
@@ -108,9 +108,16 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   это фронт. Порт SATA N — `/dev/c0dN`. Корень на диске —
   `amd64_ramimage.sh -d` (`DISK_IF=ahci|virtio`), диск с GRUB и корнем —
   `ROOT_IMG=` у `amd64_diskimage.sh` (`c0d0p1`). **Диск ПК чужой: без
-  `blkdrv=` и с `bootramdisk=1` не читается даже PCI; `blkdrv=ahci
+  `blkdrv=` и с `bootramdisk=1` драйвера диска нет; `blkdrv=ahci
   disk_ro=1` — только смотреть.** `rc` корня общий с AArch64 —
   `releasetools/rc.disk`. Стенд — `port/test/x86_64/qemu-disk.py`.
+- **USB — тот же стек, что на платах; контроллер ищет `xhci_pci.c`** (класс
+  c/3/30). На каждый контроллер свой `xhci` (`usbd`, `usbd1`…) и свои
+  клиенты с `hcd=usbdN`; новый клиент обязан звать `usb_find_hcd()`.
+  `usb=0`, `usblog=N` — аргументы загрузки. BAR бывает выше 4 ГиБ —
+  `pci_get_bar64()`. Стенд — `qemu-screen.py usb-bios usb-uefi`.
+- **`poweroff` — ACPI** (`kernel/arch/x86_64/acpi.c`): таблицы читаются на
+  загрузке, байткод не исполняется.
 - **Графика ПК — `minix/rust`: `displayd`, экранный сервер, и `windemo`,
   пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
   собирается без них). Протокол — `proto/src/lib.rs`, экран —
@@ -119,12 +126,12 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   `displayd & sleep 1; windemo`, выход — Ctrl-Alt-Backspace. Стенд —
   `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
   счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
-- Нет: USB-клавиатуры (только если прошивка выдаёт её за PS/2), NVMe,
-  сети, ACPI (выключения), IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
+- Нет: контроллеров до USB 3, дисков USB, NVMe, сети, IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
-UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск» и
-«x86_64: программы на Rust и экранный сервер».
+UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск»,
+«x86_64: клавиатура USB и выключение питания» и «x86_64: программы на Rust и
+экранный сервер».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от

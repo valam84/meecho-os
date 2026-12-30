@@ -1,0 +1,21 @@
+#!/bin/bash
+# cargo for MEECHO on x86_64: "bash port/rust/cargo build --release" makes the
+# crate in the current directory for the system, with the sysroot made by
+# sysroot.sh (made now if it is not there or is old).  Anything that is not
+# build, check or clippy, "test" before all, goes to the host's cargo as it is.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+OUT=${MEECHO_RUST:-$HOME/meecho-rust}
+XT=${XTOOLS:-$HOME/xtools-x86_64}
+case "${1:-}" in
+build|check|clippy)	;;
+*)	exec cargo "$@" ;;
+esac
+bash "$HERE/sysroot.sh" >&2
+cmd=$1; shift
+export PATH=$XT/bin:$PATH RUSTC_BOOTSTRAP=1
+export CARGO_TARGET_X86_64_UNKNOWN_MEECHO_RUSTFLAGS="--sysroot $OUT/sysroot \
+-L native=$OUT/sysroot/lib/rustlib/x86_64-unknown-meecho/lib \
+${MEECHO_RUSTFLAGS:-}"
+exec cargo "$cmd" -Z json-target-spec \
+    --target "$HERE/x86_64-unknown-meecho.json" "$@"

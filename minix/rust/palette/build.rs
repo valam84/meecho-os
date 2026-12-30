@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 const PALETTE: &str = "../../share/style/palette";
-const WANTED: [&str; 7] =
-    ["ink_deep", "ink", "surface", "accent", "accent_deep", "magenta", "bright"];
+const WANTED: [&str; 14] =
+    ["ink_deep", "ink", "surface", "green", "yellow", "line", "dim", "muted", "text", "bright", "accent",
+    "accent_deep", "red", "magenta"];
 
 fn main() {
     println!("cargo:rerun-if-changed={PALETTE}");

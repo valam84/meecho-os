@@ -31,16 +31,31 @@
 //! `Shown` tells that a commit has reached the screen and when: a client that
 //! animates draws its next frame then, and never faster than the screen.
 //!
+//! **Windows.**  A surface is what is inside of a window; the frame around it,
+//! its title and its shadow are the server's, and so are moving it, its size
+//! and its place among the others.  `Resize` asks for a size and has a serial
+//! number; the client draws a buffer of that size, and its commit says which
+//! `Resize` it has obeyed.  The next one comes only then, so a slow client is
+//! asked for the last size, not for all of them.  `Close` is a wish: the
+//! client destroys the surface, or asks its user first.
+//!
+//! **Hanging and falling.**  A `Ping` is to be answered with a `Pong`; without
+//! an answer the server tells the user that the program hangs.  If the
+//! connection ends without `Error` or `Bye`, the server has fallen and will be
+//! back: a client connects again and makes its surfaces anew, under the same
+//! names, and they come back to their places.
+//!
 //! **Input.**  Events are for the surface they name and carry the time at
-//! which the device gave them.  The keyboard belongs to the surface under the
-//! pointer; over the background, to the last one there was.  When `Focus` is
+//! which the device gave them.  The keyboard belongs to the surface that was
+//! clicked or shown last, the wheel to the one under the pointer.  When `Focus` is
 //! lost all keys count as released, and no `Key` tells so.  While a button is
 //! held the pointer stays with the surface it was pressed on.
 #![no_std]
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MEEC");
 pub const MAJOR: u32 = 1;
-pub const MINOR: u32 = 0;
+/// 1 has titles, limits, serials of sizes, `Ping`, `Close` and `Bye`.
+pub const MINOR: u32 = 1;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -112,9 +127,21 @@ pub enum Request {
     DestroyBuffer { buffer: u32 },
     /// Changed since the last `Commit`; a commit without any is all new.
     Damage { surface: u32, x: i32, y: i32, width: i32, height: i32 },
-    /// `seq` comes back in `Shown`.
-    Commit { surface: u32, buffer: u32, seq: u64 },
+    /// `seq` comes back in `Shown`; `resize` is the serial of the last
+    /// `Resize` that the buffer's size answers, 0 if there was none.
+    Commit { surface: u32, buffer: u32, seq: u64, resize: u32 },
+    /// A piece of the window's title, UTF-8, that begins at byte `at` of
+    /// `len`.  It is the title when the last piece has come.
+    Title { surface: u32, at: u32, len: u32, text: [u8; TITLE_PIECE] },
+    /// The sizes that make sense; a maximum of 0 is none.  A surface whose
+    /// two sizes are the same is never asked to change.
+    Limits { surface: u32, min_width: u32, min_height: u32, max_width: u32, max_height: u32 },
+    Pong { serial: u32 },
 }
+
+/// Bytes of a title in one message, and the most it may have.
+pub const TITLE_PIECE: usize = 16;
+pub const TITLE_MAX: usize = 256;
 
 /// From the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +151,7 @@ pub enum Event {
     /// The last thing a client hears.
     Error { fault: u32, object: u32 },
     /// The size the surface should have; it has it when the client commits it.
-    Resize { surface: u32, width: u32, height: u32 },
+    Resize { surface: u32, width: u32, height: u32, serial: u32 },
     Released { buffer: u32 },
     /// `period` is what a frame lasts, in microseconds.
     Shown { surface: u32, seq: u64, time: u64, period: u32 },
@@ -139,6 +166,12 @@ pub enum Event {
     /// `key` is the USB HID usage: page << 16 | code.  Layouts are the
     /// client's.
     Key { surface: u32, time: u64, key: u32, pressed: bool, mods: u32 },
+    /// Are you there?
+    Ping { serial: u32 },
+    /// The user wants the window gone.
+    Close { surface: u32 },
+    /// The server stops and will not be back.
+    Bye,
 }
 
 struct Raw {
@@ -178,6 +211,9 @@ const CREATE_BUFFER: u16 = 0x04;
 const DESTROY_BUFFER: u16 = 0x05;
 const DAMAGE: u16 = 0x06;
 const COMMIT: u16 = 0x07;
+const TITLE: u16 = 0x08;
+const LIMITS: u16 = 0x09;
+const PONG: u16 = 0x0a;
 
 const WELCOME: u16 = 0x81;
 const ERROR: u16 = 0x82;
@@ -190,6 +226,9 @@ const POINTER_LEAVE: u16 = 0x88;
 const BUTTON: u16 = 0x89;
 const WHEEL: u16 = 0x8a;
 const KEY: u16 = 0x8b;
+const PING: u16 = 0x8c;
+const CLOSE: u16 = 0x8d;
+const BYE: u16 = 0x8e;
 // 0x90 to 0x9f are kept for touch and gestures.
 
 impl Request {
@@ -213,9 +252,20 @@ impl Request {
             Request::Damage { surface, x, y, width, height } => {
                 raw(DAMAGE, surface, 0, [x, y, width, height])
             }
-            Request::Commit { surface, buffer, seq } => {
-                raw(COMMIT, surface, seq, [buffer as i32, 0, 0, 0])
+            Request::Commit { surface, buffer, seq, resize } => {
+                raw(COMMIT, surface, seq, [buffer as i32, resize as i32, 0, 0])
             }
+            Request::Title { surface, at, len, text } => {
+                let word = |i| i32::from_le_bytes([text[i], text[i + 1], text[i + 2], text[i + 3]]);
+                raw(TITLE, surface, at as u64 | (len as u64) << 32, [0, 4, 8, 12].map(word))
+            }
+            Request::Limits { surface, min_width, min_height, max_width, max_height } => raw(
+                LIMITS,
+                surface,
+                0,
+                [min_width, min_height, max_width, max_height].map(|v| v as i32),
+            ),
+            Request::Pong { serial } => raw(PONG, serial, 0, [0; 4]),
         }
     }
 
@@ -232,7 +282,20 @@ impl Request {
             }
             DESTROY_BUFFER => Request::DestroyBuffer { buffer: id },
             DAMAGE => Request::Damage { surface: id, x: a[0], y: a[1], width: a[2], height: a[3] },
-            COMMIT => Request::Commit { surface: id, buffer: a0, seq: time },
+            COMMIT => Request::Commit { surface: id, buffer: a0, seq: time, resize: a1 },
+            TITLE => {
+                let mut text = [0; TITLE_PIECE];
+                text.copy_from_slice(&w[16..16 + TITLE_PIECE]);
+                Request::Title { surface: id, at: time as u32, len: (time >> 32) as u32, text }
+            }
+            LIMITS => Request::Limits {
+                surface: id,
+                min_width: a0,
+                min_height: a1,
+                max_width: a2,
+                max_height: a3,
+            },
+            PONG => Request::Pong { serial: id },
             _ => return None,
         })
     }
@@ -249,8 +312,8 @@ impl Event {
                 [major as i32, minor as i32, width as i32, height as i32],
             ),
             Event::Error { fault, object } => raw(ERROR, object, 0, [fault as i32, 0, 0, 0]),
-            Event::Resize { surface, width, height } => {
-                raw(RESIZE, surface, 0, [width as i32, height as i32, 0, 0])
+            Event::Resize { surface, width, height, serial } => {
+                raw(RESIZE, surface, 0, [width as i32, height as i32, serial as i32, 0])
             }
             Event::Released { buffer } => raw(RELEASED, buffer, 0, [0; 4]),
             Event::Shown { surface, seq, time, period } => {
@@ -270,6 +333,9 @@ impl Event {
             Event::Key { surface, time, key, pressed, mods } => {
                 raw(KEY, surface, time, [key as i32, pressed as i32, mods as i32, 0])
             }
+            Event::Ping { serial } => raw(PING, serial, 0, [0; 4]),
+            Event::Close { surface } => raw(CLOSE, surface, 0, [0; 4]),
+            Event::Bye => raw(BYE, 0, 0, [0; 4]),
         }
     }
 
@@ -282,7 +348,7 @@ impl Event {
                 Event::Welcome { major: a0, minor: a1, width: a2, height: a3, refresh: time as u32 }
             }
             ERROR => Event::Error { fault: a0, object: id },
-            RESIZE => Event::Resize { surface: id, width: a0, height: a1 },
+            RESIZE => Event::Resize { surface: id, width: a0, height: a1, serial: a2 },
             RELEASED => Event::Released { buffer: id },
             SHOWN => {
                 Event::Shown { surface: id, seq: a0 as u64 | (a1 as u64) << 32, time, period: a2 }
@@ -302,6 +368,9 @@ impl Event {
             },
             WHEEL => Event::Wheel { surface: id, time, dx: a[0], dy: a[1] },
             KEY => Event::Key { surface: id, time, key: a0, pressed: a1 != 0, mods: a2 },
+            PING => Event::Ping { serial: id },
+            CLOSE => Event::Close { surface: id },
+            BYE => Event::Bye,
             _ => return None,
         })
     }
@@ -326,7 +395,10 @@ mod tests {
             },
             Request::DestroyBuffer { buffer: 3 },
             Request::Damage { surface: 1, x: -5, y: 6, width: 7, height: i32::MAX },
-            Request::Commit { surface: 1, buffer: 3, seq: u64::MAX - 1 },
+            Request::Commit { surface: 1, buffer: 3, seq: u64::MAX - 1, resize: 7 },
+            Request::Title { surface: 2, at: 16, len: 21, text: *b"0123456789abcdef" },
+            Request::Limits { surface: 2, min_width: 1, min_height: 2, max_width: 3, max_height: 4 },
+            Request::Pong { serial: 99 },
         ];
         for r in all {
             assert_eq!(Request::decode(&r.encode()), Some(r));
@@ -340,7 +412,7 @@ mod tests {
         let all = [
             Event::Welcome { major: 1, minor: 0, width: 1920, height: 1080, refresh: 59_940 },
             Event::Error { fault: 3, object: 12 },
-            Event::Resize { surface, width: 5, height: 6 },
+            Event::Resize { surface, width: 5, height: 6, serial: 8 },
             Event::Released { buffer: 2 },
             Event::Shown { surface, seq: 1 << 40 | 3, time, period: 16_667 },
             Event::Focus { surface, time, gained: true, mods: mods::ALT },
@@ -349,6 +421,9 @@ mod tests {
             Event::Button { surface, time, button: 1, pressed: true, x: 1, y: -2 },
             Event::Wheel { surface, time, dx: -NOTCH, dy: NOTCH },
             Event::Key { surface, time, key: 7 << 16 | 4, pressed: false, mods: 3 },
+            Event::Ping { serial: 5 },
+            Event::Close { surface },
+            Event::Bye,
         ];
         for e in all {
             assert_eq!(Event::decode(&e.encode()), Some(e));

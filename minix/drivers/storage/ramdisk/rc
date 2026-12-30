@@ -215,6 +215,8 @@ then
 	minix-service up /service/fb -dev /dev/fb0 -args "card=0 kmess=2" || :
 	minix-service up /service/input -dev /dev/kbdmux || :
 	minix-service up /service/pckbd || :
+	# Unix sockets: programs reach the display server through one.
+	minix-service up /service/uds || :
 
 	# The disk, when the root is on it or blkdrv= names a driver; without
 	# either, not even the PCI bus is looked at, so a system started from

@@ -286,6 +286,20 @@ dir.sysctl:=	sbin/sysctl
 # What exec starts for a Windows program (minix/usr.bin/winrun).
 PROGRAMS+=		winrun
 dir.winrun:=	minix/usr.bin/winrun
+# Unix sockets, over which programs talk to the display server.
+PROGRAMS+=		uds
+dir.uds:=	minix/net/uds
+ETC+=			system.conf.d/uds
+ETCSRC.system.conf.d/uds=	${NETBSDSRCDIR}/minix/net/uds/uds.conf
+# The display server and a window to try it with (minix/rust), where the
+# "rust" stage of port/build-amd64.sh has made them.
+.if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/displayd/displayd)
+RAMDISK_DEFINES+=	-DRAMDISK_RUST=1
+PROGRAMS+=		displayd
+dir.displayd:=	minix/rust/displayd
+PROGRAMS+=		windemo
+dir.windemo:=	minix/rust/windemo
+.endif
 .endif
 # A filesystem that is only ever read can be sized to its contents exactly,
 # and that is what mkfs.mfs does by default.  This one is written to - utmpx,

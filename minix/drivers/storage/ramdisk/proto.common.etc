@@ -26,6 +26,7 @@
 #endif
 #if defined(__x86_64__)
 			radeon ---644 0 0 etc/system.conf.d/radeon
+			uds ---644 0 0 etc/system.conf.d/uds
 #endif
 		$
 		ssh d--755 0 0

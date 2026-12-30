@@ -379,7 +379,7 @@ int do_map_phys(message *m)
 		return ENOMEM;
 	}
 
-	phys_setphys(vr, startaddr);
+	phys_setphys(vr, startaddr, m->m_source);
 
 	m->m_lsys_vm_map_phys.reply = (void *) (vr->vaddr + offset);
 
@@ -552,9 +552,12 @@ int do_munmap(message *m)
 	if(target == SELF)
 		target = m->m_source;
 
-        if((r=vm_isokendpt(target, &n)) != OK) {
-                panic("do_mmap: message from strange source: %d", m->m_source);
-        }
+	/*
+	 * The target may come from the message, so a bad one is the caller's
+	 * mistake. The source itself has been checked in the main loop.
+	 */
+	if((r=vm_isokendpt(target, &n)) != OK)
+		return EINVAL;
 
         vmp = &vmproc[n];
 
@@ -582,7 +585,19 @@ int do_munmap(message *m)
 
 	if(addr % VM_PAGE_SIZE)
 		return EFAULT;
- 
+
+	/*
+	 * Every process may make this call, and the region goes as a whole: in
+	 * another process, only a physical mapping that the caller itself has
+	 * made there (the PCI driver does, for PCI_IOC_MAP). VM_SHM_UNMAP is
+	 * different: the right to that call is given to the IPC server alone.
+	 */
+	if(m->m_type == VM_UNMAP_PHYS && target != m->m_source) {
+		if(!(vr = map_lookup(vmp, addr, NULL)) ||
+		    !phys_mapped_by(vr, m->m_source))
+			return EPERM;
+	}
+
 	if(m->m_type == VM_UNMAP_PHYS || m->m_type == VM_SHM_UNMAP) {
 		struct vir_region *vr;
 	        if(!(vr = map_lookup(vmp, addr, NULL))) {

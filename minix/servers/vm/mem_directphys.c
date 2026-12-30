@@ -62,7 +62,7 @@ static int phys_pagefault(struct vmproc *vmp, struct vir_region *region,
     struct phys_region *ph, int write, vfs_callback_t cb, void *state,
     int len, int *io)
 {
-	phys_bytes arg = region->param.phys, phmem;
+	phys_bytes arg = region->param.direct.phys, phmem;
 	assert(arg != MAP_NONE);
 	assert(ph->ph->phys == MAP_NONE);
 	phmem = arg + ph->offset;
@@ -77,14 +77,25 @@ static int phys_writable(struct phys_region *pr)
         return pr->ph->phys != MAP_NONE;
 }
 
-void phys_setphys(struct vir_region *vr, phys_bytes phys)
+void phys_setphys(struct vir_region *vr, phys_bytes phys, endpoint_t mapper)
 {
-	vr->param.phys = phys;
+	vr->param.direct.phys = phys;
+	vr->param.direct.mapper = mapper;
+}
+
+/*
+ * Is this a direct physical mapping that 'who' has made?  Besides the process
+ * that has the mapping, nobody but its maker may take it away (do_munmap()).
+ */
+int phys_mapped_by(struct vir_region *vr, endpoint_t who)
+{
+	return vr->def_memtype == &mem_type_directphys &&
+	    vr->param.direct.mapper == who;
 }
 
 static int phys_copy(struct vir_region *vr, struct vir_region *newvr)
 {
-	newvr->param.phys = vr->param.phys;
+	newvr->param.direct = vr->param.direct;
 
 	return OK;
 }

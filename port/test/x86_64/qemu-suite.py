@@ -48,8 +48,9 @@ SERVICES = ["minix/net/uds/uds", "minix/drivers/tty/pty/pty",
 
 TESTS = [str(n) for n in range(1, 97) if n not in (47, 51, 57, 63)] + \
         ["interp"]
-SLOW = {"37": 90, "42": 150, "76": 120, "41": 240, "43": 240, "50": 240, "64": 240, "70": 240, "71": 900,
-        "72": 240, "74": 2400, "75": 240, "79": 240, "80": 240}
+SLOW = {"18": 90, "37": 90, "41": 240, "42": 150, "43": 240, "48": 90,
+        "50": 240, "64": 240, "70": 240, "71": 900, "72": 240, "73": 90,
+        "74": 2400, "75": 240, "76": 120, "79": 240, "80": 240, "90": 120}
 
 SETUP = """export PATH=$PATH:/usr/sbin; cd /usr/tests/minix-posix; chown bin .
 minix-service up /service/uds

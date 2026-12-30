@@ -8,7 +8,7 @@
 # Each directory gets "obj" first: without an object directory nbmake
 # builds in the source tree and litters it with products.
 set -uo pipefail
-M=${M:-$HOME/minix-src}
+M=${M:-${SRCDIR:-$HOME/minix-src}}
 MACHINE=${MACHINE:-evbarm64-el}
 MAKE=$HOME/tools-${MACHINE%%-*}/bin/nbmake-$MACHINE
 JOBS=${JOBS:-24}

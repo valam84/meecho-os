@@ -18,3 +18,7 @@
 SHA-256 архива: `02cfcb2f356cf19644c0c32ae8ccf3a841ab228092cc2650002d4d67a6ba6bcb`
 
 Загрузчик в образе — GNU GRUB 2.12 (GPLv3+) из Ubuntu 24.04 без изменений, исходники: https://launchpad.net/ubuntu/+source/grub2
+
+---
+
+`meecho-usb-disk-2026-12-30.zip` — второй образ: видит устройства PCI и диск SATA, диск только читает (`disk_ro=1`). Собран из коммита 2a3c3eea2, шаги в `README.txt` внутри.

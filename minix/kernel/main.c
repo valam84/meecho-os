@@ -353,14 +353,19 @@ void kmain(kinfo_t *local_cbi)
  *===========================================================================*/
 static void announce(void)
 {
+#if defined(__x86_64__)
+#define ARCH_NAME "x86_64"
+#else
+#define ARCH_NAME "aarch64"
+#endif
   /* Display the MEECHO startup banner.  Built by string concatenation, with
    * no printf arguments: the format and the data cannot drift apart.  The
    * architecture is a literal because MACHINE_ARCH is a make variable here,
-   * not a C macro -- revisit when a second architecture appears.
+   * not a C macro.
    */
   printf("\n"
       "  |\\/|\n"
-      "==<-->==   " OS_NAME " " OS_RELEASE " (aarch64)\n"
+      "==<-->==   " OS_NAME " " OS_RELEASE " (" ARCH_NAME ")\n"
       "           microkernel. messages.\n"
       "\n"
       "Copyright (c) 2026 MEECHO Project.  BSD-3-Clause.\n"

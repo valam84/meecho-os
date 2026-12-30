@@ -54,7 +54,9 @@ CPPFLAGS += -D_MINIX_SYSTEM=1
 # relies on it to leave d8-d15 alone (ucontext.S); port/fp-free.sh checks
 # the installed services. A service that really computes in floating point
 # sets SERVICE_FP=yes before including this file.
-.if ${MACHINE_ARCH} == "aarch64" && ${SERVICE_FP:Uno} != "yes"
+# x86-64 is the same with XMM registers and CR0.TS.
+.if (${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64") && \
+    ${SERVICE_FP:Uno} != "yes"
 CFLAGS+=	-mgeneral-regs-only
 .endif
 

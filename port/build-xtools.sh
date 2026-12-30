@@ -1,8 +1,9 @@
 #!/bin/bash
 #
-# Сборка внешнего кросс-тулчейна для цели aarch64-elf64-minix.
+# Сборка внешнего кросс-тулчейна для цели aarch64-elf64-minix или, с
+# XARCH=x86_64, для x86_64-elf64-minix.
 #
-#	bash build-xtools.sh [binutils|gcc|cxx|headers|all]
+#	[XARCH=x86_64] bash build-xtools.sh [binutils|gcc|cxx|headers|all]
 #
 # Собирает binutils 2.46 и GCC 15.2 из исходников пакетов Ubuntu
 # (binutils-source, gcc-15-source) с патчами из port/toolchain/ и ставит
@@ -29,10 +30,19 @@ SRCDIR=${SRCDIR:-$(cd "$PORT/.." && pwd)}
 
 WHAT="${1:-all}"
 
-TARGET=aarch64-elf64-minix
-PREFIX="${PREFIX:-$HOME/xtools-aarch64}"
-PREFIX_CXX="${PREFIX_CXX:-$HOME/xtools-aarch64-cxx}"
-SYSROOT="${SYSROOT:-$HOME/dest-evbarm64}"
+# The patches are cumulative: the aarch64 one carries what every MINIX target
+# shares (gcc/config/minix.h, stddef.h), the x86_64 one goes on top of it.
+XARCH="${XARCH:-aarch64}"
+case "${XARCH}" in
+aarch64)	MACHINE=evbarm64; EMULATION=aarch64elf_minix; ARCHES="aarch64" ;;
+x86_64)		MACHINE=amd64; EMULATION=elf_x86_64; ARCHES="aarch64 x86_64" ;;
+*)		echo "XARCH: aarch64 или x86_64, не ${XARCH}" >&2; exit 1 ;;
+esac
+
+TARGET=${XARCH}-elf64-minix
+PREFIX="${PREFIX:-$HOME/xtools-${XARCH}}"
+PREFIX_CXX="${PREFIX_CXX:-$HOME/xtools-${XARCH}-cxx}"
+SYSROOT="${SYSROOT:-$HOME/dest-${MACHINE}}"
 WORK="${WORK:-$HOME/xtools-build}"
 PATCHES="${PATCHES:-$PORT/toolchain}"
 JOBS="${JOBS:-$(nproc)}"
@@ -42,9 +52,11 @@ GCC_VER=15.2.0
 BINUTILS_TAR=/usr/src/binutils/binutils-${BINUTILS_VER}.tar.xz
 GCC_TAR=/usr/src/gcc-15/gcc-${GCC_VER}.tar.xz
 
-for p in "${PATCHES}/binutils-${BINUTILS_VER}-aarch64-minix.patch" \
-	 "${PATCHES}/gcc-${GCC_VER}-aarch64-minix.patch"; do
-	[ -f "$p" ] || { echo "нет патча $p" >&2; exit 1; }
+for a in ${ARCHES}; do
+	for p in "${PATCHES}/binutils-${BINUTILS_VER}-$a-minix.patch" \
+		 "${PATCHES}/gcc-${GCC_VER}-$a-minix.patch"; do
+		[ -f "$p" ] || { echo "нет патча $p" >&2; exit 1; }
+	done
 done
 
 mkdir -p "${WORK}" "${PREFIX}"
@@ -52,20 +64,30 @@ mkdir -p "${WORK}" "${PREFIX}"
 # пустой; сам он его не создаёт.
 mkdir -p "${SYSROOT}/usr/include"
 
-unpack() {	# unpack <tarball> <dir> <patch>
-	local tar="$1" dir="$2" patch="$3"
+# Each patch leaves a stamp, so a tree unpacked for one architecture takes the
+# other's patch instead of being built without it.
+unpack() {	# unpack <tarball> <dir>
+	local tar="$1" dir="$2" a stamp
 	if [ ! -d "${WORK}/${dir}" ]; then
 		echo "==> распаковка ${tar}"
 		tar -C "${WORK}" -xf "${tar}"
-		echo "==> патч ${patch}"
-		patch -d "${WORK}/${dir}" -p1 < "${patch}"
+	elif [ ! -f "${WORK}/${dir}/.patched-aarch64" ]; then
+		# Unpacked by an older version of this script, which patched
+		# for aarch64 and left no stamp.
+		touch "${WORK}/${dir}/.patched-aarch64"
 	fi
+	for a in ${ARCHES}; do
+		stamp="${WORK}/${dir}/.patched-$a"
+		[ -f "${stamp}" ] && continue
+		echo "==> патч ${dir}-$a-minix.patch"
+		patch -d "${WORK}/${dir}" -p1 < "${PATCHES}/${dir}-$a-minix.patch"
+		touch "${stamp}"
+	done
 }
 
 build_binutils() {
-	unpack "${BINUTILS_TAR}" "binutils-${BINUTILS_VER}" \
-		"${PATCHES}/binutils-${BINUTILS_VER}-aarch64-minix.patch"
-	local bld="${WORK}/build-binutils"
+	unpack "${BINUTILS_TAR}" "binutils-${BINUTILS_VER}"
+	local bld="${WORK}/build-binutils-${XARCH}"
 	rm -rf "${bld}"; mkdir -p "${bld}"; cd "${bld}"
 	"${WORK}/binutils-${BINUTILS_VER}/configure" \
 		--target=${TARGET} --prefix="${PREFIX}" --with-sysroot="${SYSROOT}" \
@@ -74,14 +96,13 @@ build_binutils() {
 		--disable-libdecnumber --disable-readline
 	make -j"${JOBS}"
 	make install
-	"${PREFIX}/bin/${TARGET}-ld" -V | grep -q aarch64elf_minix
+	"${PREFIX}/bin/${TARGET}-ld" -V | grep -q "${EMULATION}"
 	echo "==> binutils готов"
 }
 
 build_gcc() {
-	unpack "${GCC_TAR}" "gcc-${GCC_VER}" \
-		"${PATCHES}/gcc-${GCC_VER}-aarch64-minix.patch"
-	local bld="${WORK}/build-gcc"
+	unpack "${GCC_TAR}" "gcc-${GCC_VER}"
+	local bld="${WORK}/build-gcc-${XARCH}"
 	rm -rf "${bld}"; mkdir -p "${bld}"; cd "${bld}"
 	export PATH="${PREFIX}/bin:${PATH}"
 	# Только C и статический libgcc: libc ещё нет, её этот компилятор и
@@ -115,11 +136,10 @@ build_gcc() {
 # takes a std::mutex runs to the next such call anyway.  Its target
 # configuration is NetBSD's (patch: configure.host, crossconfig.m4).
 build_cxx() {
-	unpack "${GCC_TAR}" "gcc-${GCC_VER}" \
-		"${PATCHES}/gcc-${GCC_VER}-aarch64-minix.patch"
+	unpack "${GCC_TAR}" "gcc-${GCC_VER}"
 	[ -f "${SYSROOT}/usr/lib/libc.a" ] || {
 		echo "нет ${SYSROOT}/usr/lib/libc.a — сначала libc" >&2; exit 1; }
-	local bld="${WORK}/build-gcc-cxx" cxx="${PREFIX_CXX}"
+	local bld="${WORK}/build-gcc-cxx-${XARCH}" cxx="${PREFIX_CXX}"
 	rm -rf "${bld}"; mkdir -p "${bld}"; cd "${bld}"
 	export PATH="${PREFIX}/bin:${PATH}"
 	"${WORK}/gcc-${GCC_VER}/configure" \
@@ -155,8 +175,7 @@ build_cxx() {
 # after tree-includes.sh installs them. Recreate the header from the same
 # three inputs used by GCC's stmp-int-hdrs rule once the sysroot is populated.
 refresh_headers() {
-	unpack "${GCC_TAR}" "gcc-${GCC_VER}" \
-		"${PATCHES}/gcc-${GCC_VER}-aarch64-minix.patch"
+	unpack "${GCC_TAR}" "gcc-${GCC_VER}"
 	local gcc="${PREFIX}/bin/${TARGET}-gcc"
 	[ -x "$gcc" ] || { echo "нет $gcc — сначала соберите gcc" >&2; exit 1; }
 	[ -f "${SYSROOT}/usr/include/limits.h" ] || {

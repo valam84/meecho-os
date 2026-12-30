@@ -32,17 +32,6 @@
 
 RCSID("$NetBSD: crtend.S,v 1.1 2010/08/07 18:01:34 joerg Exp $")
 
-	.section	.ctors, "aw", @progbits
-	.align 8
-	.global		__CTOR_LIST_END__
-	.hidden 	__CTOR_LIST_END__
-__CTOR_LIST_END__:
-	.quad 0
-
-	.section	.dtors, "aw", @progbits
-	.align 8
-	.quad 0
-
 	.section	.eh_frame, "a", @progbits
 	.align 8
 	.quad 0

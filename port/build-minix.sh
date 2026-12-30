@@ -8,6 +8,7 @@
 #	bash build-minix.sh evbarm64-el tools
 #	bash build-minix.sh evbearm-el tools
 #	bash build-minix.sh evbarm64-el -j 48 distribution
+#	bash build-minix.sh amd64 tools			обычный ПК, x86-64
 #
 # Каждая архитектура собирается в свой набор каталогов, так что параллельные
 # сборки разных целей не мешают друг другу.
@@ -72,7 +73,9 @@ export HOST_CFLAGS="${HOST_CFLAGS:--O -fcommon -std=gnu17 -D_GNU_SOURCE}"
 MKINFO="${MKINFO:-no}"
 
 # ---------------------------------------------------------------------------
-# Тулчейн для aarch64 — внешний и современный.
+# Тулчейн для обеих 64-битных целей — внешний и современный. Ниже сказано про
+# aarch64; с x86_64-elf64-minix всё то же самое, собирает его тот же скрипт
+# с XARCH=x86_64 в ~/xtools-x86_64.
 #
 # Тулчейн в дереве (binutils 2.23.2, GCC 4.8.5, patches/ к ним) цели
 # aarch64-minix не знает, и учить его — значит патчить код 2013 года, который
@@ -95,11 +98,16 @@ MKINFO="${MKINFO:-no}"
 # ветка EXTERNAL_TOOLCHAIN в bsd.own.mk --sysroot не добавляет.
 # ---------------------------------------------------------------------------
 XTOOLS_VARS=()
+XARCH=
 case "${SUFFIX}" in
-evbarm64)
-	XTOOLS="${XTOOLS:-$HOME/xtools-aarch64}"
-	if [ ! -x "${XTOOLS}/bin/aarch64-elf64-minix-gcc" ] && [ "${TARGETS[*]}" != "tools" ]; then
-		echo "нет ${XTOOLS}/bin/aarch64-elf64-minix-gcc — сначала bash build-xtools.sh" >&2
+evbarm64)	XARCH=aarch64 ;;
+amd64)		XARCH=x86_64 ;;
+esac
+case "${XARCH}" in
+?*)
+	XTOOLS="${XTOOLS:-$HOME/xtools-${XARCH}}"
+	if [ ! -x "${XTOOLS}/bin/${XARCH}-elf64-minix-gcc" ] && [ "${TARGETS[*]}" != "tools" ]; then
+		echo "нет ${XTOOLS}/bin/${XARCH}-elf64-minix-gcc — сначала XARCH=${XARCH} bash build-xtools.sh all" >&2
 		exit 1
 	fi
 	XTOOLS_VARS=(

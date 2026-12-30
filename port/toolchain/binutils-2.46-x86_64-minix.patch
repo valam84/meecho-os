@@ -1,0 +1,38 @@
+diff --git a/bfd/config.bfd b/bfd/config.bfd
+index 62b694a7..90cc4c57 100644
+--- a/bfd/config.bfd
++++ b/bfd/config.bfd
+@@ -702,7 +702,7 @@ case "${targ}" in
+     targ_selvecs="i386_elf32_vec"
+     want64=true
+     ;;
+-  x86_64-*-netbsd* | x86_64-*-openbsd*)
++  x86_64-*-netbsd* | x86_64-*-openbsd* | x86_64-*-minix*)
+     targ_defvec=x86_64_elf64_vec
+     targ_selvecs="i386_elf32_vec iamcu_elf32_vec i386_coff_vec i386_pei_vec x86_64_pe_vec x86_64_pei_vec"
+     want64=true
+diff --git a/gas/configure.tgt b/gas/configure.tgt
+index e75088fb..2fb83317 100644
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -250,6 +250,7 @@ case ${generic_target} in
+   | i386-*-go32*)			fmt=coff em=go32 ;;
+   i386-*-gnu*)				fmt=elf em=gnu ;;
+   i386-*-msdos*)			fmt=aout ;;
++  i386-*-minix*)			fmt=elf ;;
+   i386-*-moss*)				fmt=elf ;;
+   i386-*-pe)				fmt=coff em=pe ;;
+   i386-*-cygwin*)
+diff --git a/ld/configure.tgt b/ld/configure.tgt
+index c1e65eb2..82c7713a 100644
+--- a/ld/configure.tgt
++++ b/ld/configure.tgt
+@@ -973,7 +973,7 @@ x86_64-*-solaris2*)
+ 			targ_extra_libpath=elf_i386_sol2
+ 			targ_extra_emuls="elf_x86_64 elf_i386"
+ 			;;
+-x86_64-*-netbsd* | x86_64-*-openbsd*)
++x86_64-*-netbsd* | x86_64-*-openbsd* | x86_64-*-minix*)
+ 			targ_emul=elf_x86_64
+ 			targ_extra_emuls="elf_i386 elf_iamcu"
+ 			tdir_elf_iamcu=`echo ${targ_alias} | \

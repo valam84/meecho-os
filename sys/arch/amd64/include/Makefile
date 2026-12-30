@@ -1,0 +1,32 @@
+#	$NetBSD: Makefile,v 1.18 2014/07/23 18:19:43 alnsn Exp $
+
+INCSDIR= /usr/include/amd64
+
+# No fpu.h: minix/include/arch/x86_64/include installs its own there, and with
+# two of them the last one installed would win.
+
+INCS=	ansi.h aout_machdep.h asm.h \
+	bootinfo.h bswap.h byte_swap.h \
+	cdefs.h cpu.h \
+	disklabel.h \
+	elf_machdep.h endian.h endian_machdep.h \
+	float.h frame.h frame_regs.h \
+	gdt.h \
+	ieee.h ieeefp.h fenv.h \
+	int_const.h int_fmtio.h int_limits.h int_mwgwtypes.h int_types.h \
+	intr.h intrdefs.h \
+	joystick.h \
+	kcore.h \
+	limits.h linux32_machdep.h lock.h \
+	math.h mcontext.h mutex.h mtrr.h \
+	netbsd32_machdep.h \
+	param.h pcb.h pci_machdep.h pio.h pmap.h pmc.h proc.h \
+	profile.h psl.h pte.h ptrace.h \
+	reg.h rwlock.h \
+	segments.h setjmp.h signal.h sljit_machdep.h specialreg.h sysarch.h \
+	trap.h tss.h types.h \
+	userret.h \
+	vmparam.h \
+	wchar_limits.h
+
+.include <bsd.kinc.mk>

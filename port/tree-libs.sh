@@ -1,16 +1,18 @@
 #!/bin/bash
-# Build and install the C run-time and libc for evbarm64 into DESTDIR:
+# Build and install the C run-time and libc into DESTDIR:
 # the stage 1 goal. Run after tree-includes.sh.
 #
 #	bash tree-libs.sh [dir ...]	default: lib/csu lib/libc
+#	MACHINE=amd64 bash tree-libs.sh		default: evbarm64-el
 #
 # Each directory gets "obj" first: without an object directory nbmake
 # builds in the source tree and litters it with products.
 set -uo pipefail
-M=${M:-/home/minix/minix-src}
-MAKE=/home/minix/tools-evbarm64/bin/nbmake-evbarm64-el
+M=${M:-${SRCDIR:-$HOME/minix-src}}
+MACHINE=${MACHINE:-evbarm64-el}
+MAKE=$HOME/tools-${MACHINE%%-*}/bin/nbmake-$MACHINE
 JOBS=${JOBS:-24}
-LOG=/home/minix/build-libs.log
+LOG=$HOME/build-libs.log
 DIRS=("$@")
 [ ${#DIRS[@]} -eq 0 ] && DIRS=(lib/csu lib/libc)
 cd "$M"

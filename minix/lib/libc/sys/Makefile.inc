@@ -39,7 +39,7 @@ SRCS+=	${MINIX_SYS_SRCS}
 # a pipe took 40000 of them in a window (O58; PORTING-LOG, "O8").  None of
 # these files has arithmetic of its own.  The services are built the same
 # way (minix.service.mk).
-.if ${MACHINE_ARCH} == "aarch64"
+.if ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
 .for _f in ${MINIX_SYS_SRCS}
 COPTS.${_f}+=	-mgeneral-regs-only
 .endfor

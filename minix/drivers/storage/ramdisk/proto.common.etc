@@ -10,7 +10,7 @@
 #if defined(__i386__)
 		rs.single ---755 0 0 etc/rs.single
 #endif
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
 		ttys ---644 0 0 ttys
 		gettytab ---644 0 0 etc/gettytab
 		man.conf ---644 0 0 etc/man.conf
@@ -21,7 +21,9 @@
 		protocols ---644 0 0 etc/protocols
 		system.conf.d d--755 0 0
 			lwip ---644 0 0 etc/system.conf.d/lwip
+#if defined(__aarch64__)
 			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
+#endif
 		$
 		ssh d--755 0 0
 			sshd_config ---644 0 0 etc/sshd_config

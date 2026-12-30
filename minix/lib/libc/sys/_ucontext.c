@@ -253,6 +253,42 @@ void makecontext(ucontext_t *ucp, void (*func)(void), int argc, ...)
 	if (stack_top == ucp->uc_stack.ss_sp) {
 		_UC_MACHINE_SET_STACK(ucp, 0);
 	}
+#elif defined(__x86_64__)
+	/* The first six arguments travel in registers and the rest on the
+	   stack, above the return address, which is ctx_start.  The stack
+	   pointer is a multiple of 16 before a call, so at the entry of
+	   `func' it is 8 less than one.  The ucp is parked in rbx,
+	   callee-saved, where ctx_start finds it. */
+	static const int argreg[6] = { _REG_RDI, _REG_RSI, _REG_RDX,
+	    _REG_RCX, _REG_R8, _REG_R9 };
+	int i;
+
+	stack_top = (uintptr_t *)(((uintptr_t)ucp->uc_stack.ss_sp +
+	    ucp->uc_stack.ss_size) & ~(uintptr_t)0xf);
+	if (argc > 6)
+		stack_top -= (argc - 6 + 1) & ~1;
+	stack_top--;
+
+	/* If there is no stack space, invalidate the stack pointer:
+	   swapcontext will choke on this and return ENOMEM. */
+	if ((uintptr_t)stack_top <= (uintptr_t)ucp->uc_stack.ss_sp) {
+		_UC_MACHINE_SET_STACK(ucp, 0);
+		return;
+	}
+
+	_UC_MACHINE_SET_FP(ucp, 0);
+	_UC_MACHINE_SET_STACK(ucp, (reg_t) stack_top);
+	_UC_MACHINE_SET_PC(ucp, (reg_t) func);
+	ucp->uc_mcontext.__gregs[_REG_RBX] = (reg_t) ucp;
+	ucp->uc_mcontext.__gregs[_REG_RAX] = 0;	/* no vector arguments */
+	*stack_top++ = (uintptr_t) ctx_start;
+
+	va_start(ap, argc);
+	for (i = 0; i < 6 && argc > 0; i++, argc--)
+		ucp->uc_mcontext.__gregs[argreg[i]] = va_arg(ap, uintptr_t);
+	while (argc-- > 0)
+		*stack_top++ = va_arg(ap, uintptr_t);
+	va_end(ap);
 #else
 # error "Unsupported platform"
 #endif

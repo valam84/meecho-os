@@ -203,6 +203,21 @@ then
 	fi
 fi
 
+if [ X`sysenv arch` = Xx86_64 ]
+then
+	# The CMOS clock.  A machine whose clock cannot be read gets a fixed
+	# date rather than the epoch, as above.
+	minix-service -c up /service/readclock.drv
+	readclock -q || date 201301010000
+
+	# There is no disk driver on this port yet: the root is this image,
+	# whatever the boot arguments say.
+	if [ -z "$ramroot" ]
+	then
+		no_disk_root "this system has no disk driver for a PC yet"
+	fi
+fi
+
 # Load ProcFS from the ramdisk to minimize the chance of a desync with the boot
 # image services from which it obtains data structures directly.  As we move to
 # the MIB service, this will eventually become obsolete.
@@ -317,7 +332,7 @@ fi
 # the crash was injected - with a path they die the same way, one step
 # later.  Measured with port/test/audit/boot-restart.py.  On a ramdisk root
 # there is no /service/mib, and nothing to do.
-if [ X`sysenv arch` = Xaarch64 -a -x /service/mib ]
+if [ X`sysenv arch` = Xaarch64 -o X`sysenv arch` = Xx86_64 ] && [ -x /service/mib ]
 then
 	minix-service edit /service/mib -label mib || :
 fi

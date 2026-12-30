@@ -1,0 +1,9 @@
+[package]
+name = "uidemo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meecho-raster = { path = "../raster" }
+meecho-toolkit = { path = "../toolkit" }

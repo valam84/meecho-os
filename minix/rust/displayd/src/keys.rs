@@ -13,6 +13,7 @@ pub mod usage {
     pub const LEFT: u16 = 0x50;
     pub const DOWN: u16 = 0x51;
     pub const UP: u16 = 0x52;
+    pub const SPACE: u16 = 0x2c;
     pub const LEFT_CTRL: u16 = 0xe0;
     pub const RIGHT_GUI: u16 = 0xe7;
 }
@@ -46,23 +47,35 @@ impl KeySet {
 pub struct Keyboard {
     down: KeySet,
     locks: u32,
+    /// Alt and Shift are down together and nothing else has been pressed:
+    /// letting go changes the layout.
+    switching: bool,
 }
 
 impl Keyboard {
     /// False if this tells nothing new: a keyboard that repeats by itself.
     pub fn change(&mut self, key: u16, pressed: bool) -> bool {
         if !pressed {
+            if std::mem::take(&mut self.switching) {
+                self.next_layout();
+            }
             return self.down.remove(key);
         }
         if !self.down.insert(key) {
             return false;
         }
+        self.switching = (usage::LEFT_CTRL..=usage::RIGHT_GUI).contains(&key)
+            && self.mods() & (mods::ALT | mods::SHIFT | mods::CTRL | mods::SUPER) == mods::ALT | mods::SHIFT;
         match key {
             usage::CAPS_LOCK => self.locks ^= mods::CAPS_LOCK,
             usage::NUM_LOCK => self.locks ^= mods::NUM_LOCK,
             _ => {}
         }
         true
+    }
+
+    pub fn next_layout(&mut self) {
+        self.locks ^= mods::SECOND_LAYOUT;
     }
 
     pub fn mods(&self) -> u32 {
@@ -95,5 +108,19 @@ mod tests {
         k.change(0xe4, true);
         assert_eq!(k.mods(), mods::ALT | mods::CTRL);
         assert!(!k.change(300, true) && !k.change(4, false));
+    }
+
+    #[test]
+    fn alt_and_shift_change_the_layout() {
+        let mut k = Keyboard::default();
+        let mut tap = |keys: &[u16]| {
+            keys.iter().for_each(|key| assert!(k.change(*key, true)));
+            keys.iter().rev().for_each(|key| assert!(k.change(*key, false)));
+            k.mods()
+        };
+        assert_eq!(tap(&[0xe2, 0xe1]), mods::SECOND_LAYOUT);
+        assert_eq!(tap(&[0xe2, 0xe1, usage::TAB]), mods::SECOND_LAYOUT, "Alt-Shift-Tab is another");
+        assert_eq!(tap(&[0xe0, 0xe2, 0xe1]), mods::SECOND_LAYOUT);
+        assert_eq!(tap(&[0xe1, 0xe2]), 0);
     }
 }

@@ -307,7 +307,9 @@ RAMDISK_DEFINES+=	-DRAMDISK_RUST=1
 PROGRAMS+=		displayd
 dir.displayd:=	minix/rust/displayd
 PROGRAMS+=		windemo
+PROGRAMS+=		uidemo
 dir.windemo:=	minix/rust/windemo
+dir.uidemo:=	minix/rust/uidemo
 ETC+=			desktest
 ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
 .endif

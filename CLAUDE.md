@@ -70,8 +70,9 @@ Ubuntu `gcc-15-source`/`binutils-source` с патчами `port/toolchain/` с�
 ## Текущее состояние
 
 **Вторая архитектура — x86_64, обычные ПК (начата 2026-12-30): `login:` в
-QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; на настоящем ПК не
-запускалось. Собирает всё `port/build-amd64.sh` (`MACHINE=amd64`), запускает
+QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки загрузилась и на
+настоящем ПК (HP Pavilion 15, AMD A10-5745M, 2026-12-30: экран, клавиатура,
+вход). Собирает всё `port/build-amd64.sh` (`MACHINE=amd64`), запускает
 `releasetools/amd64_ramimage.sh -r`, образ для флешки —
 `releasetools/amd64_diskimage.sh`, тесты — `port/test/x86_64/qemu-suite.py`
 (библиотеки без ядра — `run.sh` там же). Что помнить:
@@ -93,11 +94,20 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; на настоящем
   прочли. Стенд — `port/test/x86_64/qemu-screen.py`: машина без
   последовательного порта, набор через `sendkey`, ответ читается с
   картинки.
-- Нет: USB-клавиатуры (только если прошивка выдаёт её за PS/2), диска,
-  ACPI, APIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
+- **Диск — SATA (`ahci`) и `virtio_blk` через PCI-сервер.** Прерывания PCI —
+  MSI в локальный APIC (`lapic.c`), IRQ 32 и выше раздаёт PCI-сервер, драйвер
+  читает их из `PCI_ILR`. Обработчик MSI крутится, пока причина не погасла:
+  это фронт. Порт SATA N — `/dev/c0dN`. Корень на диске —
+  `amd64_ramimage.sh -d` (`DISK_IF=ahci|virtio`), диск с GRUB и корнем —
+  `ROOT_IMG=` у `amd64_diskimage.sh` (`c0d0p1`). **Диск ПК чужой: без
+  `blkdrv=` и с `bootramdisk=1` не читается даже PCI; `blkdrv=ahci
+  disk_ro=1` — только смотреть.** `rc` корня общий с AArch64 —
+  `releasetools/rc.disk`. Стенд — `port/test/x86_64/qemu-disk.py`.
+- Нет: USB-клавиатуры (только если прошивка выдаёт её за PS/2), NVMe,
+  сети, ACPI (выключения), IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
-UEFI и BIOS» и «x86_64: экран и клавиатура».
+UEFI и BIOS», «x86_64: экран и клавиатура» и «x86_64: диск».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от

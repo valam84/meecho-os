@@ -7,6 +7,12 @@ pub mod usage {
     pub const BACKSPACE: u16 = 0x2a;
     pub const CAPS_LOCK: u16 = 0x39;
     pub const NUM_LOCK: u16 = 0x53;
+    pub const TAB: u16 = 0x2b;
+    pub const F4: u16 = 0x3d;
+    pub const RIGHT: u16 = 0x4f;
+    pub const LEFT: u16 = 0x50;
+    pub const DOWN: u16 = 0x51;
+    pub const UP: u16 = 0x52;
     pub const LEFT_CTRL: u16 = 0xe0;
     pub const RIGHT_GUI: u16 = 0xe7;
 }

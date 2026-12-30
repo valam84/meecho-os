@@ -123,8 +123,12 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   собирается без них). Протокол — `proto/src/lib.rs`, экран —
   `FBIOC_ATTACH/PRESENT/SHOWN` (`fb_ioc.h`). Rust собирает `port/rust/cargo`:
   `std` полная, потоков нет, LTO нет. Запуск из консоли —
-  `displayd & sleep 1; windemo`, выход — Ctrl-Alt-Backspace. Стенд —
-  `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
+  `displayd & sleep 1; windemo -n 3`, выход — Ctrl-Alt-Backspace. Рамки,
+  тени и движение окон рисует сервер; `displayd` — сторож, сервер — его
+  ребёнок, после падения окна возвращаются (`keeper.rs`). **Печатать —
+  `say!`/`warn!`, не `println!`** (паникует на полном диске). Правку
+  описания цели cargo не замечает: `rm -rf ~/obj-amd64/minix/rust/target`.
+  Стенд — `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
   счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
 - **Ядер — до 8 (`arch_smp.c`), список из ACPI (MADT).** Устройства
   прерывают только первое ядро (8259 и MSI), остальные тикают своим
@@ -137,7 +141,7 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
 UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск»,
 «x86_64: клавиатура USB и выключение питания» и «x86_64: программы на Rust и
-экранный сервер».
+экранный сервер» и «x86_64: композитор `displayd`».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от

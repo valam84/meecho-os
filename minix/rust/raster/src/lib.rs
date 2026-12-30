@@ -3,6 +3,7 @@
 //! so no argument makes it touch memory outside of what it was given.
 #![no_std]
 
+mod blend;
 mod damage;
 pub mod shape;
 
@@ -188,6 +189,11 @@ impl<'a> Canvas<'a> {
     /// The image with its corner at (x, y), only the part inside `clip`:
     /// copied if it is opaque, else blended over what is there.
     pub fn draw(&mut self, image: &Image, x: i32, y: i32, clip: Rect) {
+        self.draw_faded(image, x, y, clip, 255);
+    }
+
+    /// The same, all of it `opacity` of 255 there.
+    pub fn draw_faded(&mut self, image: &Image, x: i32, y: i32, clip: Rect, opacity: u32) {
         let r = image.bounds().moved(x, y).intersect(&clip).intersect(&self.bounds());
         for row in r.y..r.bottom() {
             let from = (row - y) as usize * image.stride + (r.x - x) as usize;
@@ -196,16 +202,148 @@ impl<'a> Canvas<'a> {
             // from_raw() or new() vouched for; `to` is ours alone.
             unsafe {
                 let src = image.ptr.add(from);
-                if image.alpha {
-                    for (i, d) in to.iter_mut().enumerate() {
-                        *d = over(src.add(i).read(), *d);
-                    }
+                if image.alpha || opacity < 255 {
+                    blend::row(src, to, !image.alpha, opacity);
                 } else {
                     core::ptr::copy_nonoverlapping(src, to.as_mut_ptr(), to.len());
                 }
             }
         }
     }
+
+    /// One premultiplied colour over everything in `r`.
+    pub fn wash(&mut self, r: Rect, color: u32) {
+        let r = r.intersect(&self.bounds());
+        if color >> 24 == 0 {
+            return;
+        }
+        for y in r.y..r.bottom() {
+            for d in self.row(y, r.x, r.right()) {
+                *d = over(color, *d);
+            }
+        }
+    }
+
+    /// A picture whose middle row and middle column are repeated until it
+    /// fills `place`: a frame or a shadow of any size out of one small one.
+    /// Its sides must be odd and `place` not smaller.
+    pub fn draw_stretched(&mut self, image: &Image, place: Rect, clip: Rect, opacity: u32) {
+        let r = place.intersect(&clip).intersect(&self.bounds());
+        let (cx, cy) = (image.width / 2, image.height / 2);
+        if place.w < image.width || place.h < image.height {
+            return;
+        }
+        // Where the repeated part ends.
+        let (mx, my) = (place.right() - cx, place.bottom() - cy);
+        for y in r.y..r.bottom() {
+            let from_y = if y >= my { y - my + cy + 1 } else { (y - place.y).min(cy) };
+            let left = Rect::new(place.x, y, cx, 1).intersect(&r);
+            let mid = Rect::new(place.x + cx, y, mx - place.x - cx, 1).intersect(&r);
+            let right = Rect::new(mx, y, cx, 1).intersect(&r);
+            // SAFETY: the parts of the picture are inside it: from_y is below
+            // its height, left and right are cx wide at most.
+            unsafe {
+                let row = image.ptr.add(from_y as usize * image.stride);
+                if !left.is_empty() {
+                    let src = row.add((left.x - place.x) as usize);
+                    blend::row(src, self.row(y, left.x, left.right()), false, opacity);
+                }
+                if !right.is_empty() {
+                    let src = row.add((right.x - mx + cx + 1) as usize);
+                    blend::row(src, self.row(y, right.x, right.right()), false, opacity);
+                }
+                if !mid.is_empty() {
+                    let color = fade(row.add(cx as usize).read(), opacity);
+                    if color >> 24 != 0 {
+                        for d in self.row(y, mid.x, mid.right()) {
+                            *d = over(color, *d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A straight colour, `opacity` of 255 of it, through a stencil.
+    pub fn tint(&mut self, s: &Stencil, x: i32, y: i32, clip: Rect, color: u32, opacity: u32) {
+        let r = s.bounds().moved(x, y).intersect(&clip).intersect(&self.bounds());
+        for row in r.y..r.bottom() {
+            let mask = s.row(row - y, r.x - x);
+            for (d, a) in self.row(row, r.x, r.right()).iter_mut().zip(mask) {
+                if *a != 0 {
+                    *d = over(premultiply(color, div255(*a as u32 * opacity)), *d);
+                }
+            }
+        }
+    }
+
+    /// `image` with its corner at `at`, through a stencil with its corner at
+    /// (x, y).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_masked(
+        &mut self,
+        image: &Image,
+        at: (i32, i32),
+        s: &Stencil,
+        x: i32,
+        y: i32,
+        clip: Rect,
+        opacity: u32,
+    ) {
+        let r = s.bounds().moved(x, y).intersect(&clip).intersect(&self.bounds());
+        let r = r.intersect(&image.bounds().moved(at.0, at.1));
+        let solid = if image.alpha { 0 } else { 0xff00_0000 };
+        for row in r.y..r.bottom() {
+            let from = (row - at.1) as usize * image.stride + (r.x - at.0) as usize;
+            let mask = s.row(row - y, r.x - x);
+            for (i, (d, a)) in self.row(row, r.x, r.right()).iter_mut().zip(mask).enumerate() {
+                // SAFETY: r is inside the image.
+                let p = unsafe { image.ptr.add(from + i).read() } | solid;
+                *d = over(fade(p, div255(*a as u32 * opacity)), *d);
+            }
+        }
+    }
+}
+
+/// Coverages, 0 to 255, row after row: a shape without a colour.
+#[derive(Clone, Copy)]
+pub struct Stencil<'a> {
+    coverage: &'a [u8],
+    width: i32,
+    height: i32,
+}
+
+impl<'a> Stencil<'a> {
+    pub fn new(coverage: &'a [u8], width: i32) -> Stencil<'a> {
+        let width = width.max(0);
+        let height = coverage.len().checked_div(width as usize).unwrap_or(0) as i32;
+        Stencil { coverage, width, height }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.height)
+    }
+
+    /// From (x, y) to the end of the row; both are inside.
+    fn row(&self, y: i32, x: i32) -> &'a [u8] {
+        let from = y as usize * self.width as usize;
+        &self.coverage[from + x as usize..from + self.width as usize]
+    }
+}
+
+/// v / 255, rounded, for products of two numbers up to 255.
+#[inline(always)]
+fn div255(v: u32) -> u32 {
+    let t = v + 128;
+    (t + (t >> 8)) >> 8
 }
 
 /// `src`, premultiplied, over `dst`.
@@ -222,6 +360,16 @@ pub fn over(src: u32, dst: u32) -> u32 {
     // A client may lie about being premultiplied: a sum that does not fit
     // spoils its own colour and nothing else.
     src.wrapping_add(rb | ag << 8)
+}
+
+/// All four channels of a premultiplied colour, `opacity` of 255 of them.
+#[inline(always)]
+pub fn fade(color: u32, opacity: u32) -> u32 {
+    let scale = |two: u32| {
+        let t = two * opacity + 0x0080_0080;
+        ((t + ((t >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff
+    };
+    scale(color & 0x00ff_00ff) | scale((color >> 8) & 0x00ff_00ff) << 8
 }
 
 /// A straight colour 0xRRGGBB with coverage 0 to 255, premultiplied.
@@ -261,6 +409,63 @@ mod tests {
                 let d = v * 0x0101_0101;
                 let want = (v * (255 - a) * 2 + 255) / 510;
                 assert_eq!(over(a << 24, d) & 0xff, want, "alpha {a} value {v}");
+            }
+        }
+    }
+
+    /// The rows done four pixels at a time against one at a time.
+    #[test]
+    fn rows_are_the_same_as_pixels() {
+        let mut seed = 3u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            seed >> 8 ^ seed << 13
+        };
+        for round in 0..400 {
+            let n = round % 23;
+            let kind = round % 4;
+            let src: std::vec::Vec<u32> = (0..n)
+                .map(|_| match kind {
+                    0 => 0,
+                    1 => next() | 0xff00_0000,
+                    2 => next(), // not premultiplied: a liar
+                    _ => premultiply(next(), next() & 0xff),
+                })
+                .collect();
+            let dst: std::vec::Vec<u32> = (0..n).map(|_| next()).collect();
+            for (opaque, opacity) in [(false, 255), (false, 99), (true, 128), (true, 255), (false, 0)] {
+                let mut fast = dst.clone();
+                unsafe { blend::row(src.as_ptr(), &mut fast, opaque, opacity) };
+                for i in 0..n {
+                    let s = if opaque { src[i] | 0xff00_0000 } else { src[i] };
+                    let s = if opacity == 255 { s } else { fade(s, opacity) };
+                    assert_eq!(fast[i], over(s, dst[i]), "{:08x} {:08x} {opacity}", src[i], dst[i]);
+                }
+            }
+        }
+    }
+
+    /// Every pixel comes from where it should, also through a small clip.
+    #[test]
+    fn stretching() {
+        let src: std::vec::Vec<u32> = (0..25).map(|i| 0xff00_0000 | i).collect();
+        let image = Image::new(&src, 5, 5, true).unwrap();
+        let place = Rect::new(2, -1, 9, 7);
+        let mut whole = vec![0u32; 12 * 8];
+        Canvas::new(&mut whole, 12, 8, 12).unwrap().draw_stretched(&image, place, Rect::new(0, 0, 12, 8), 255);
+        for y in 0..8 {
+            for x in 0..12 {
+                let from = |at: i32, len: i32| if at < 2 { at } else { (at - (len - 5)).max(2) };
+                let want = if place.has(x, y) {
+                    0xff00_0000 | (from(y + 1, 7) * 5 + from(x - 2, 9)) as u32
+                } else {
+                    0
+                };
+                assert_eq!(whole[(y * 12 + x) as usize], want, "{x},{y}");
+                let mut one = vec![0u32; 12 * 8];
+                let mut c = Canvas::new(&mut one, 12, 8, 12).unwrap();
+                c.draw_stretched(&image, place, Rect::new(x, y, 1, 1), 255);
+                assert_eq!(one[(y * 12 + x) as usize], want);
             }
         }
     }

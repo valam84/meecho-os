@@ -124,8 +124,8 @@ pub fn receive(s: &UnixStream, buf: &mut [u8], fds: &mut impl Extend<OwnedFd>) -
     Ok(n as usize)
 }
 
-/// Whether the other end is our own user's program, or root's.
-pub fn peer_is_trusted(s: &UnixStream) -> io::Result<bool> {
+/// The process at the other end, if it is our own user's or root's.
+pub fn trusted_peer(s: &UnixStream) -> io::Result<Option<c_int>> {
     let mut id = PeerId { pid: 0, uid: u32::MAX, gid: 0 };
     let mut len = size_of::<PeerId>() as c_uint;
     // SAFETY: the option writes a struct of this size; geteuid only answers.
@@ -134,5 +134,5 @@ pub fn peer_is_trusted(s: &UnixStream) -> io::Result<bool> {
         check(getsockopt(s.as_raw_fd(), 0, LOCAL_PEEREID, v, &mut len))?;
         geteuid()
     };
-    Ok(id.uid == 0 || id.uid == us)
+    Ok((id.uid == 0 || id.uid == us).then_some(id.pid))
 }

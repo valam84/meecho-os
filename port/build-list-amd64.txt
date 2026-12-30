@@ -87,6 +87,7 @@ minix/commands/readclock
 minix/commands/sysenv
 minix/commands/umount
 minix/usr.bin/grep
+minix/usr.bin/winrun
 minix/usr.sbin/diskctl
 minix/usr.sbin/mkfs.mfs/v3
 external/historical/nawk/bin

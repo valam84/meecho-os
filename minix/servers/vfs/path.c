@@ -102,7 +102,6 @@ advance(struct vnode *dirp, struct lookup *resolve, struct fproc *rfp)
 		 * marked as pending lock, so get_free_vnode hasn't
 		 * reinitialized the vnode yet. */
 		vp->v_fs_count = 1;
-		if (vp->v_mapfs_e != NONE) vp->v_mapfs_count = 1;
 	} else {
 		vp->v_fs_count++;	/* We got a reference from the FS */
 	}

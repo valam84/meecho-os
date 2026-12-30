@@ -69,12 +69,26 @@ Ubuntu `gcc-15-source`/`binutils-source` с патчами `port/toolchain/` с�
 
 ## Текущее состояние
 
-**Вторая архитектура — x86_64, обычные ПК (начата 2026-12-30).** Есть
-тулчейн (`XARCH=x86_64 port/build-xtools.sh`), заголовки, ABI, libc,
-`libsys`, `libmthread`; **ядра ещё нет**. Сборка — `MACHINE=amd64` у
-`tree-includes.sh` и `tree-libs.sh`. Библиотеки проверяются на хосте без
-ядра: `port/test/x86_64/run.sh` исполняет программы MEECHO под `ptrace`.
-Разбор — `PORTING-LOG.md`, «x86_64: первый шаг».
+**Вторая архитектура — x86_64, обычные ПК (начата 2026-12-30): `login:` в
+QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; на настоящем ПК не
+запускалось. Собирает всё `port/build-amd64.sh` (`MACHINE=amd64`), запускает
+`releasetools/amd64_ramimage.sh -r`, образ для флешки —
+`releasetools/amd64_diskimage.sh`, тесты — `port/test/x86_64/qemu-suite.py`
+(библиотеки без ядра — `run.sh` там же). Что помнить:
+
+- **Общий с AArch64 код один**: `tty` (`rs232.c`, `ns8250.c` лежат в
+  `arch/aarch64`, берутся по `.PATH`), ramdisk, `readclock` с i386. Правка
+  там меняет обе машины — собирать обе.
+- Кто переписывает `p_reg`, ставит `trapno = 0`, иначе `SYSRET` потеряет
+  правку. Ядро в PML4 — один слот, вписывает его само ядро, VM о нём не
+  знает.
+- **После правки заголовка — `nbmake-amd64 -C minix/include includes`**, как
+  на AArch64.
+- Нет: экрана и клавиатуры (консоль — COM1), диска, ACPI, APIC/SMP, RAM
+  выше 4 ГиБ, защиты от Meltdown/LazyFP.
+
+Разбор — `PORTING-LOG.md`, «x86_64: первый шаг» и «x86_64: ядро, `login:`,
+UEFI и BIOS».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от

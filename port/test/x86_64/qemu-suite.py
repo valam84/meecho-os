@@ -48,7 +48,7 @@ SERVICES = ["minix/net/uds/uds", "minix/drivers/tty/pty/pty",
 
 TESTS = [str(n) for n in range(1, 97) if n not in (47, 51, 57, 63)] + \
         ["interp"]
-SLOW = {"41": 240, "43": 240, "50": 240, "64": 240, "70": 240, "71": 900,
+SLOW = {"37": 90, "42": 150, "76": 120, "41": 240, "43": 240, "50": 240, "64": 240, "70": 240, "71": 900,
         "72": 240, "74": 2400, "75": 240, "79": 240, "80": 240}
 
 SETUP = """export PATH=$PATH:/usr/sbin; cd /usr/tests/minix-posix; chown bin .
@@ -95,6 +95,8 @@ def make_proto():
 		proto = proto[:pos] + text + proto[pos:]
 
 	text = entry(3, "[", "/usr/bin/test", "s--755")
+	# Not in sbin, where it belongs: the tests' own PATH has no sbin.
+	text += entry(3, "chgrp", "/usr/sbin/chown", "s--755")
 	for d in COMMANDS:
 		name = "awk" if "nawk" in d else os.path.basename(d)
 		text += entry(3, name, stripped(OBJ + d + "/" + name),
@@ -111,8 +113,7 @@ def make_proto():
 	add("etc/system.conf.d", conf)
 
 	chown = stripped(OBJ + "sbin/chown/chown")
-	text = "\t\tsbin d--755 0 0\n" + entry(3, "chown", chown) + \
-	    entry(3, "chgrp", "/usr/sbin/chown", "s--755") + "\t\t$\n"
+	text = "\t\tsbin d--755 0 0\n" + entry(3, "chown", chown) + "\t\t$\n"
 	text += "\t\ttests d--755 0 0\n\t\t\tminix-posix d--755 2 0\n"
 	tests = OBJ + "minix/tests/"
 	for f in sorted(os.listdir(tests)):

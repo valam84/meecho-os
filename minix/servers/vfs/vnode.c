@@ -295,6 +295,14 @@ void put_vnode(struct vnode *vp)
   if (vp->v_mapfs_e != NONE && vp->v_mapfs_e != vp->v_fs_e)
 	req_putnode(vp->v_mapfs_e, vp->v_mapinode_nr, vp->v_mapfs_count);
 
+  /* That node is gone, and the vnode may not be: a thread that found it
+   * before the calls above takes it over as soon as it is unlocked (see
+   * advance()).  An open of a FIFO must then map a new node - with the old
+   * mapping left here it read and wrote one PFS had freed.
+   */
+  vp->v_mapfs_e = NONE;
+  vp->v_mapinode_nr = 0;
+
   vp->v_fs_count = 0;
   vp->v_ref_count = 0;
   vp->v_mapfs_count = 0;

@@ -28,6 +28,7 @@
 #include <minix/fdt.h>
 #include <minix/vm.h>
 #include <sys/mman.h>
+#include <sys/termios.h>
 #include <stdlib.h>
 #include <string.h>
 

@@ -10,7 +10,10 @@ PORT=$(cd "$(dirname "$0")" && pwd)
 SRCDIR=${SRCDIR:-$(cd "$PORT/.." && pwd)}
 
 M=$SRCDIR
-MAKE=$HOME/tools-evbarm64/bin/nbmake-evbarm64-el
+case "${MACHINE:-evbarm64}" in
+amd64)	MAKE=$HOME/tools-amd64/bin/nbmake-amd64 ;;
+*)	MAKE=$HOME/tools-evbarm64/bin/nbmake-evbarm64-el ;;
+esac
 JOBS=${JOBS:-48}
 cd "$M" || exit 1
 rc=0

@@ -27,6 +27,15 @@
  */
 #define SETFSBASE_INTR 34	/* rdi = new base */
 
+/*
+ * The same for GS, which nothing in this system uses and Windows programs
+ * cannot start without: their thread environment block is found through it.
+ * Reading it back tells more than the caller knows, because loading a
+ * selector into GS replaces the base.  Programs say sysarch(2).
+ */
+#define SETGSBASE_INTR 35	/* rdi = new base */
+#define GETGSBASE_INTR 36	/* the base comes back in rax */
+
 #define IPC_STATUS_REG		dx
 
 #endif  /* _AMD64_IPCCONST_H_ */

@@ -134,7 +134,7 @@ prot_cpu_init(unsigned cpu)
 	area->tss = &tss[cpu];
 
 	/* In the kernel GS is the area; SWAPGS brings in the process's
-	 * zero on the way out. */
+	 * on the way out, which is zero until arch_system.c says otherwise. */
 	wrmsr(MSR_GS_BASE, (vir_bytes)area);
 	wrmsr(MSR_KERNEL_GS_BASE, 0);
 	wrmsr(MSR_FS_BASE, 0);

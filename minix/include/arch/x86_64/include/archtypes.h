@@ -12,6 +12,7 @@ typedef struct segframe {
 	u64_t	*p_cr3_v;	/* the same table through the direct map */
 	char	*fpu_state;	/* FXSAVE area */
 	reg_t	p_fsbase;	/* thread pointer: the FS segment base */
+	reg_t	p_gsbase;	/* the GS segment base; zero for most */
 } segframe_t;
 
 struct cpu_info {

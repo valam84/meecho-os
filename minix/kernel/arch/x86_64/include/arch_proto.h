@@ -96,6 +96,7 @@ extern int cpu_nx;		/* page tables may carry the NX bit */
 #define user_access_begin()	do { if (cpu_smap) stac(); } while (0)
 #define user_access_end()	do { if (cpu_smap) clac(); } while (0)
 void set_fsbase(struct proc *p, reg_t base);
+void set_gsbase(struct proc *p, reg_t base);
 
 /* arch_clock.c */
 void context_stop_idle(void);

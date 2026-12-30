@@ -11,8 +11,8 @@
  * entry from user mode never returns here, it leaves through
  * switch_to_user() to whatever process is next.
  *
- * GS: in user mode the process's (always zero), in the kernel struct
- * cpu_area.  SWAPGS exchanges them, once on the way in and once on the way
+ * GS: in user mode the process's (p_seg.p_gsbase, always in the lower half),
+ * in the kernel struct cpu_area.  SWAPGS exchanges them, once on the way in and once on the way
  * out, and the saved CS says whether it is due.
  */
 

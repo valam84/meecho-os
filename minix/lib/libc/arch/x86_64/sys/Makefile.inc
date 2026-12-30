@@ -16,6 +16,7 @@ SRCS+=   \
 	_ipc.S \
 	brksize.S \
 	ipc_minix_kerninfo.S \
+	sysarch.c \
 	ucontext.S
 
 ucontextoffsets.h: ${CF}

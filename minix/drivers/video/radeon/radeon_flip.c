@@ -58,7 +58,7 @@ radeon_room(struct radeon *rd)
 			end = e;
 	}
 	end = (end + MB - 1) / MB * MB;
-	rd->frame_size = (rd->scr_pitch * rd->scr_height + 0xffff) & ~0xffffu;
+	rd->frame_size = (rd->pitch * rd->height + 0xffff) & ~0xffffu;
 	need = RADEON_RING + 2ull * rd->frame_size;
 	if (end + need > limit)
 		return "no room in video memory for two more frames";

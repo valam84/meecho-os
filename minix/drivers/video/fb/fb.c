@@ -7,6 +7,7 @@
 #include <minix/vm.h>
 #include <sys/ioc_fb.h>
 #include <assert.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@ static int do_put_varscreeninfo(int minor, endpoint_t ep, cp_grant_id_t gid);
 static int do_get_fixscreeninfo(int minor, endpoint_t ep, cp_grant_id_t gid);
 static int do_pan_display(int minor, endpoint_t ep, cp_grant_id_t gid);
 static int keep_displaying_restarted(void);
+static void fb_intr(unsigned int mask);
 static void fb_alarm(clock_t stamp);
 static void fb_other(message *m, int ipc_status);
 
@@ -51,6 +53,7 @@ static struct chardriver fb_tab =
 	.cdr_write	= fb_write,
 	.cdr_ioctl	= fb_ioctl,
 	.cdr_select	= fb_select,
+	.cdr_intr	= fb_intr,
 	.cdr_alarm	= fb_alarm,
 	.cdr_other	= fb_other
 };
@@ -144,6 +147,12 @@ fb_alarm(clock_t UNUSED(stamp))
 		fbcon_tick();
 	arch_fb_tick(0);
 	(void)sys_setalarm(sys_hz() / 10, 0);
+}
+
+static void
+fb_intr(unsigned int mask)
+{
+	arch_fb_intr(0, mask);
 }
 
 static void
@@ -400,6 +409,15 @@ sef_cb_init(int type, sef_init_info_t *UNUSED(info))
 }
 
 static void
+sef_cb_signal(int signo)
+{
+	if (signo == SIGTERM) {
+		arch_fb_exit(0);
+		sef_exit(1);
+	}
+}
+
+static void
 sef_local_startup()
 {
 	/* Register init callbacks. Use the same function for all event types */
@@ -409,6 +427,8 @@ sef_local_startup()
 
 	/* Register live update callbacks  */
 	sef_setcb_lu_state_save(sef_cb_lu_state_save);
+
+	sef_setcb_signal_handler(sef_cb_signal);
 
 	/* Let SEF perform startup. */
 	sef_startup();

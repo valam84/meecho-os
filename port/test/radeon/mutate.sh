@@ -14,7 +14,7 @@ one()
 	sed -i "$expr" "$S/$file"
 	if cmp -s "$SRC/$file" "$S/$file"; then
 		echo "NOT APPLIED  $what"
-	elif SRC=$S OUT=$S timeout 20 sh "$HERE/run.sh" > "$S/out" 2>&1; then
+	elif SRC=$S OUT=$S timeout 12 sh "$HERE/run.sh" > "$S/out" 2>&1; then
 		echo "MISSED       $what"
 	elif grep -q 'error:' "$S/out"; then
 		echo "NO BUILD     $what"
@@ -54,6 +54,28 @@ radeon_irq.c@s/wr32(rd, INT_MASK + o, old_mask);/;/@прерывание кад�
 radeon_irq.c@s/^		radeon_hdp_flush(rd);/		;/@кольцо IH прочитано из кэша
 radeon_irq.c@s/rd->cur + 1/rd->cur/@не тот экран в записи IH
 radeon_irq.c@s/wr32(rd, INTERRUPT_CNTL, old_int);/;/@INTERRUPT_CNTL не возвращён
+radeon_mode.c@s/^	lock(rd, o, 1);/	;/@родной размер без замка
+radeon_mode.c@s/^	lock(rd, o, 0);/	;/@замок не снят
+radeon_mode.c@s/wr32(rd, SCL_SCALER_ENABLE + o, 0);/;/@масштабирование не выключено
+radeon_mode.c@s/wr32(rd, GRPH_PITCH + o, rd->pitch \/ 4)/wr32(rd, GRPH_PITCH + o, rd->pitch)/@шаг строки в байтах
+radeon_mode.c@s/EXT_OVERSCAN_LEFT_RIGHT + o, 0/EXT_OVERSCAN_TOP_BOTTOM + o, 0/@поля прошивки остались
+radeon_mode.c@s/^	VIEWPORT_START, VIEWPORT_SIZE, SCL/	VIEWPORT_START, SCL/@область показа не возвращена
+radeon_mode.c@s/^	DMA_RB_CNTL, DMA_CNTL, IH/	IH/@DMA умершей службы не остановлено
+radeon_mode.c@s/h->r\[FLIPCTL\]);/0);/@FLIP_CONTROL после родного размера
+radeon_mode.c@s/c->hactive < rd->scr_width/0/@негодная ширина панели
+radeon_mode.c@s/h->magic != MAGIC/0/@чужая запись в DS
+radeon_show.c@s/^	radeon_flip(rd, frame_off(rd, back));/	radeon_flip(rd, frame_off(rd, s->front));/@показан старый кадр
+radeon_show.c@s/int back = s->front ^ 1/int back = s->front/@рисует на показанном
+radeon_show.c@s/^	area_join(&s->need\[1\], &s->next);/	;/@второй кадр отстал
+radeon_show.c@s/^	a->n = 0;$/	;/@DMA и процессор копируют одно и то же
+radeon_show.c@s/^	caught_up(rd, s);$/	;/@не ждёт DMA
+radeon_show.c@s/^	radeon_area_all(&s->need\[s->front ^ 1\]);/	;/@после отказа DMA кадр неполон
+radeon_show.c@s/x1 = (x1 + 1) & ~1u;/x1 \&= ~1u;/@нечётный край
+radeon_show.c@s/^	area_join(&s->need\[s->front ^ 1\], a);/	;/@консоль не попала во второй кадр
+radeon_show.c@s/if (s->flipping)$/if (0)/@консоль потеряна при смене кадра
+radeon_show.c@s/s->front ^= 1;/;/@кадры перепутаны
+radeon_dma.c@s/(uint64_t)(to ^ 1) \* rd->frame_size/(uint64_t)to * rd->frame_size/@DMA копирует кадр в себя
+radeon_dma.c@s/^	    (uint64_t)y0 \* rd->pitch;/	    0;/@DMA не с той строки
 END
 wait
 cat "$T"/r*

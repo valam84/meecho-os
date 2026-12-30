@@ -34,6 +34,7 @@ d--755 0 0
 #endif
 #ifdef __x86_64__
 		gputest ---755 0 0 etc/gputest
+		screen ---755 0 0 etc/screen
 #endif
 	$
 	sbin d--755 0 0
@@ -90,6 +91,7 @@ d--755 0 0
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
 		radeon ---755 0 0 radeon
+		radeon_fb ---755 0 0 radeon_fb
 		uds ---755 0 0 uds
 		xhci ---755 0 0 xhci
 		usb_hub ---755 0 0 usb_hub

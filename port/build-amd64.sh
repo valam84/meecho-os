@@ -7,6 +7,8 @@
 #	tools	the NetBSD host tools
 #	libc	headers, the C run-time, libc
 #	dirs	everything in port/build-list-amd64.txt
+#	rust	the display server and the rest of minix/rust; without a Rust
+#		toolchain the system is made without them
 #	tests	minix/tests, for port/test/x86_64/qemu-suite.py
 #	image	the kernel, the ramdisk, kernel.bin and boot.mba
 #
@@ -20,7 +22,7 @@ export SRCDIR=${SRCDIR:-$(cd "$PORT/.." && pwd)}
 export MACHINE=amd64 JOBS=${JOBS:-$(nproc)}
 MAKE=$HOME/tools-amd64/bin/nbmake-amd64
 
-[ $# -eq 0 ] && set -- xtools tools libc dirs tests image
+[ $# -eq 0 ] && set -- xtools tools libc dirs rust tests image
 
 die() { echo "!!! $*" >&2; exit 1; }
 
@@ -36,6 +38,7 @@ for stage; do
 		    bash "$PORT/tree-libs.sh" ;;
 	dirs)	bash "$PORT/build-dirs.sh" \
 		    $(grep -v '^#' "$PORT/build-list-amd64.txt") ;;
+	rust)	bash "$PORT/build-rust.sh" ;;
 	tests)	"$MAKE" -C minix/tests obj &&
 		    "$MAKE" -C minix/tests -j"$JOBS" LDSTATIC=-static dependall ;;
 	image)	"$MAKE" -C minix/kernel obj &&

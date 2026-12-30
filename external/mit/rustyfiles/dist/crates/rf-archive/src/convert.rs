@@ -59,7 +59,8 @@ pub(crate) fn convert(
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Converted> {
-    let Some(src) = Source::open(archive)? else {
+    // MEECHO: reading and packing at once takes two threads
+    let Some(src) = Source::open(archive)?.filter(|_| rarchive::have_threads()) else {
         return through_folder(archive, format, level, progress, cancelled);
     };
     let level = level.min(9);

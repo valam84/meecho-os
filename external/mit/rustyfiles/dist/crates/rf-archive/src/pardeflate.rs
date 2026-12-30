@@ -58,17 +58,20 @@ pub(crate) struct ParDeflate<W: Write> {
     ahead: u64,
     crc: crc32fast::Hasher,
     size: u64,
+    here: Option<Compress>,
     pool: Pool,
 }
 
 impl<W: Write> ParDeflate<W> {
     /// `level` 0 (stored) to 9.
     pub(crate) fn new(out: W, level: u32) -> Self {
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 32);
+        let threads = rarchive::threads().clamp(1, 32);
+        // MEECHO: without threads `send` compresses the block itself
+        let here = (!rarchive::have_threads()).then(|| Compress::new(Compression::new(level.min(9)), false));
         let (jobs, inbox) = mpsc::sync_channel::<Job>(threads);
         let inbox = Arc::new(Mutex::new(inbox));
         let (report, done) = mpsc::channel::<Done>();
-        let workers = (0..threads)
+        let workers = (0..if here.is_some() { 0 } else { threads })
             .map(|_| {
                 let (inbox, report) = (inbox.clone(), report.clone());
                 std::thread::spawn(move || work(&inbox, &report, level))
@@ -85,6 +88,7 @@ impl<W: Write> ParDeflate<W> {
             ahead: threads as u64 * 2,
             crc: crc32fast::Hasher::new(),
             size: 0,
+            here,
             pool: Pool { jobs: Some(jobs), workers },
         }
     }
@@ -93,8 +97,15 @@ impl<W: Write> ParDeflate<W> {
     fn send(&mut self, last: bool) -> io::Result<()> {
         let data = std::mem::replace(&mut self.block, if last { Vec::new() } else { Vec::with_capacity(BLOCK) });
         let dict = std::mem::replace(&mut self.tail, data[data.len().saturating_sub(WINDOW)..].to_vec());
+        let job = Job { seq: self.sent, dict, data, last };
+        if let Some(c) = &mut self.here {
+            self.out.write_all(&deflate_block(c, &job)?)?;
+            self.sent += 1;
+            self.written += 1;
+            return Ok(());
+        }
         let jobs = self.pool.jobs.as_ref().ok_or_else(stopped)?;
-        jobs.send(Job { seq: self.sent, dict, data, last }).map_err(|_| stopped())?;
+        jobs.send(job).map_err(|_| stopped())?;
         self.sent += 1;
         self.write_back(false)
     }

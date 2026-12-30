@@ -35,7 +35,7 @@ mod zip;
 mod zipcrypt;
 
 pub use archive::{Archive, Entry, Link, LinkKind, Sink};
-pub use cpu::{Priority, available_memory, memory_budget, threads};
+pub use cpu::{Priority, available_memory, have_threads, memory_budget, threads};
 #[doc(hidden)]
 pub use rar4::debug_counters;
 pub use error::{Error, Result};

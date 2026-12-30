@@ -114,7 +114,8 @@ impl ParWriter {
         let sh = Arc::new(Shared { mark: crate::MARK.with(|m| m.borrow().clone()), direct, ..Default::default() });
         let (tx, rx) = sync_channel::<Job>(1024);
         let rx = Arc::new(Mutex::new(rx));
-        let threads = (0..threads.max(1))
+        // MEECHO: without threads `submit` writes the file itself
+        let threads = (0..if rarchive::have_threads() { threads.max(1) } else { 0 })
             .map(|i| {
                 let (rx, sh) = (rx.clone(), sh.clone());
                 std::thread::Builder::new().name(format!("rf-unpack-write-{i}")).spawn(move || worker(&rx, &sh)).expect("writer thread")
@@ -127,6 +128,21 @@ impl ParWriter {
     pub(crate) fn submit(&self, wanted: PathBuf, data: Vec<u8>, mtime: Option<SystemTime>, mode: Option<u32>) -> Result<()> {
         self.check()?;
         let n = data.len() as u64;
+        if self.threads.is_empty() {
+            // (a failure is told by the next `check`, as a writer's is)
+            match write_new(&wanted, &data, mtime, mode, self.sh.direct, &self.sh.mark, &self.sh.made) {
+                Ok(renamed) => {
+                    self.sh.files.fetch_add(1, Ordering::Relaxed);
+                    self.sh.bytes.fetch_add(n, Ordering::Relaxed);
+                    self.sh.renamed.fetch_add(renamed as u64, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    self.sh.error.lock().unwrap().get_or_insert(e);
+                    self.sh.failed.store(true, Ordering::Relaxed);
+                }
+            }
+            return Ok(());
+        }
         {
             let mut q = self.sh.queued.lock().unwrap();
             while *q > 0 && *q + n > BUDGET && !self.sh.failed.load(Ordering::Relaxed) {

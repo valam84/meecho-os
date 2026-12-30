@@ -2868,7 +2868,7 @@ fn sz_threads(level: u32, dict: Option<u64>) -> (u32, u64) {
     let dict: u64 = dict.unwrap_or([1 << 18, 1 << 20, 1 << 21, 1 << 22, 1 << 22, 1 << 23, 1 << 23, 1 << 24, 1 << 25, 1 << 26][level.min(9) as usize]);
     let chunk = (dict * 4).max(32 << 20);
     let per_thread = dict * 11 + chunk;
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    let cores = rarchive::threads() as u64;
     let threads = cores.min((1u64 << 30) / per_thread).clamp(1, 32);
     (threads as u32, chunk)
 }

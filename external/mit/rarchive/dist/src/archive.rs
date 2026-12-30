@@ -485,19 +485,16 @@ impl Archive {
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
         let failed = std::sync::Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..threads.clamp(1, todo.len()) {
-                s.spawn(|| {
-                    crate::cpu::apply_priority(self.priority);
-                    while let Some(p) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        if let Err(e) = self.keys_for(p) {
-                            failed.lock().unwrap().get_or_insert(e);
-                            return;
-                        }
-                    }
-                });
+        let worker = || {
+            crate::cpu::apply_priority(self.priority);
+            while let Some(p) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                if let Err(e) = self.keys_for(p) {
+                    failed.lock().unwrap().get_or_insert(e);
+                    return;
+                }
             }
-        });
+        };
+        crate::cpu::run(threads.clamp(1, todo.len()), &worker);
         match failed.into_inner().unwrap() {
             Some(e) => Err(e),
             None => Ok(()),
@@ -590,37 +587,34 @@ impl Archive {
         };
         let budget = Budget { used: std::sync::Mutex::new(0), freed: std::sync::Condvar::new(), max: self.memory_budget };
         let failed = std::sync::Mutex::new(None::<Error>);
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    crate::cpu::apply_priority(self.priority);
-                    let work = || -> Result<()> {
-                        let mut r = Reader::new(&self.volumes);
-                        let mut sink = make_sink();
-                        let mut mine = 0..0;
-                        loop {
-                            if mine.is_empty() {
-                                mine = take();
-                            }
-                            let Some(c) = mine.next().map(|i| &chains[i]) else { return Ok(()) };
-                            if failed.lock().unwrap().is_some() {
-                                return Ok(());
-                            }
-                            let parsers = parsers_for(c);
-                            let need = self.group_memory(c, parsers);
-                            budget.take(need);
-                            let res = self.extract_chain(&mut r, c.clone(), &mut sink, parsers);
-                            r.dec.release_window_over(KEEP_WINDOW);
-                            budget.give(need);
-                            res?;
-                        }
-                    };
-                    if let Err(e) = work() {
-                        failed.lock().unwrap().get_or_insert(e);
+        let worker = || {
+            crate::cpu::apply_priority(self.priority);
+            let work = || -> Result<()> {
+                let mut r = Reader::new(&self.volumes);
+                let mut sink = make_sink();
+                let mut mine = 0..0;
+                loop {
+                    if mine.is_empty() {
+                        mine = take();
                     }
-                });
+                    let Some(c) = mine.next().map(|i| &chains[i]) else { return Ok(()) };
+                    if failed.lock().unwrap().is_some() {
+                        return Ok(());
+                    }
+                    let parsers = parsers_for(c);
+                    let need = self.group_memory(c, parsers);
+                    budget.take(need);
+                    let res = self.extract_chain(&mut r, c.clone(), &mut sink, parsers);
+                    r.dec.release_window_over(KEEP_WINDOW);
+                    budget.give(need);
+                    res?;
+                }
+            };
+            if let Err(e) = work() {
+                failed.lock().unwrap().get_or_insert(e);
             }
-        });
+        };
+        crate::cpu::run(threads, &worker);
         match failed.into_inner().unwrap() {
             Some(e) => Err(e),
             None => Ok(()),

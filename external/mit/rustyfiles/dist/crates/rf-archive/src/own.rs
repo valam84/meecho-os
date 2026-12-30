@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
@@ -177,6 +178,42 @@ impl Shared<'_> {
     }
 }
 
+/// MEECHO: what the extracting thread calls now and then where it is the only one: the progress
+/// report and the question whether to stop, which are not `Send` and so not for a `Sink` to hold.
+struct Ticking<'a>(std::marker::PhantomData<&'a mut dyn FnMut()>);
+
+thread_local! {
+    static TICK: std::cell::Cell<Option<(*mut (dyn FnMut() + 'static), std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+impl<'a> Ticking<'a> {
+    fn start(f: &'a mut (dyn FnMut() + 'a)) -> Self {
+        // SAFETY: only the lifetime changes, and the pointer is gone from TICK before 'a ends (Drop)
+        let f: *mut (dyn FnMut() + 'static) = unsafe { std::mem::transmute(f) };
+        TICK.set(Some((f, Instant::now())));
+        Ticking(std::marker::PhantomData)
+    }
+
+    /// At most every 25 ms, as the thread that reports does.
+    fn tick() {
+        let Some((f, last)) = TICK.get() else { return };
+        if last.elapsed() < Duration::from_millis(25) {
+            return;
+        }
+        // taken out for the call: a callback that extracts something itself does not come back here
+        TICK.set(None);
+        // SAFETY: `start` borrowed it for as long as TICK holds it
+        unsafe { (*f)() };
+        TICK.set(Some((f, Instant::now())));
+    }
+}
+
+impl Drop for Ticking<'_> {
+    fn drop(&mut self) {
+        TICK.set(None);
+    }
+}
+
 /// One extraction thread's output: writes its members straight to their final files.
 struct DiskSink<'a> {
     sh: &'a Shared<'a>,
@@ -217,6 +254,7 @@ impl DiskSink<'_> {
     }
 
     fn check_cancel(&self) -> io::Result<()> {
+        Ticking::tick();
         self.sh.hold();
         if self.sh.cancel.load(Ordering::Relaxed) { Err(self.fail(Cancelled.into())) } else { Ok(()) }
     }
@@ -690,8 +728,20 @@ pub(crate) fn extract(
         sh.reporting.store(0, Ordering::Relaxed);
     };
     // a solid archive decodes on one thread, which would also create every file, one by one
-    let pool = (a.is_solid() && small > 1).then(|| parwrite::ParWriter::new(parwrite::threads().min(small), sh.direct));
-    let result = std::thread::scope(|s| {
+    let threads = rarchive::have_threads();
+    let pool = (threads && a.is_solid() && small > 1).then(|| parwrite::ParWriter::new(parwrite::threads().min(small), sh.direct));
+    let result = if !threads {
+        // MEECHO: no threads: unpacked here, and `check_cancel`, called for every piece of data, reports and asks
+        let mut tick = || {
+            if cancelled() {
+                sh.cancel.store(true, Ordering::Relaxed);
+            }
+            report(progress, &sh);
+        };
+        let _ticking = Ticking::start(&mut tick);
+        a.extract(&mut DiskSink { sh: &sh, open: None, pool: None, small: None, link: None, copy: None })
+            .and_then(|()| write_copies(&sh).map_err(rarchive::Error::Io))
+    } else { std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (a, sh) = (&a, &sh);
         s.spawn(move || {
@@ -728,7 +778,7 @@ pub(crate) fn extract(
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(rarchive::Error::Corrupt("extraction thread ended")),
             }
         }
-    });
+    }) };
     if let Err(e) = result {
         if let Some(own) = sh.error.lock().unwrap().take() {
             return Err(own);

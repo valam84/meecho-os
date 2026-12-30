@@ -96,16 +96,13 @@ impl Shared {
             return Ok(());
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for _ in 0..threads.clamp(1, todo.len()) {
-                s.spawn(|| {
-                    crate::cpu::apply_priority(priority);
-                    while let Some(salt) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        let _ = self.key(salt);
-                    }
-                });
+        let worker = || {
+            crate::cpu::apply_priority(priority);
+            while let Some(salt) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let _ = self.key(salt);
             }
-        });
+        };
+        crate::cpu::run(threads.clamp(1, todo.len()), &worker);
         Ok(())
     }
 }

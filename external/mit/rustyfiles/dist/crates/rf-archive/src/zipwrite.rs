@@ -166,8 +166,16 @@ impl<'a, T> Pool<'a, T> {
 
     /// Waits for item `i`'s result, polling `cancelled` meanwhile.
     fn take(&self, i: usize, cancelled: &dyn Fn() -> bool) -> Option<Result<T>> {
+        if !rarchive::have_threads() {
+            return (!cancelled()).then(|| (self.work)(&self.items[i]));
+        }
         wait_for(&self.done, &self.ready, i, cancelled)
     }
+}
+
+/// MEECHO: how many threads a pool has; none where the system has none, and the writer does the work.
+fn workers() -> usize {
+    if rarchive::have_threads() { rarchive::threads().clamp(1, 32) } else { 0 }
 }
 
 /// Waits for result `i` in `done`, polling `cancelled` meanwhile; `None` when cancelled.
@@ -310,7 +318,7 @@ fn central_entry(w: &Written, force64: bool) -> Vec<u8> {
 
 /// Writes `items` as a ZIP to `part`. `force64` (tests) writes every ZIP64 record.
 pub(crate) fn write(items: &[Item], part: &mut crate::Part, level: u32, ctx: &mut CompressCtx, force64: bool) -> Result<()> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 32);
+    let threads = workers();
     let pack_one = |item: &Item| pack(item, level);
     let pool = Pool::new(items, &pack_one);
     let shown = part.path().display().to_string();
@@ -375,7 +383,7 @@ pub(crate) fn write(items: &[Item], part: &mut crate::Part, level: u32, ctx: &mu
 
 /// A conversion's members as a ZIP: the small ones compressed in memory by a pool, written in order; big ones streamed.
 pub(crate) fn write_stream(s: &mut crate::convert::Stream, part: &mut crate::Part, level: u32, ctx: &mut CompressCtx) -> Result<()> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 32);
+    let threads = workers();
     let (jobs, inbox) = std::sync::mpsc::channel::<(usize, Vec<u8>, u32)>();
     let inbox = Mutex::new(inbox);
     let done = Mutex::new(BTreeMap::new());
@@ -416,7 +424,12 @@ pub(crate) fn write_stream(s: &mut crate::convert::Stream, part: &mut crate::Par
                     while q.held > 0 && q.held + need > BUDGET {
                         q.put(&mut out, &done, &ready, &shown, ctx, true)?;
                     }
-                    jobs.send((next, raw, if m.link { 0 } else { level })).map_err(|e| io::Error::other(e.to_string()))?;
+                    let level = if m.link { 0 } else { level };
+                    if threads == 0 {
+                        done.lock().unwrap().insert(next, pack_bytes(raw, level));
+                    } else {
+                        jobs.send((next, raw, level)).map_err(|e| io::Error::other(e.to_string()))?;
+                    }
                     q.held += need;
                     q.waiting.push_back((w, Some((next, need))));
                     next += 1;
@@ -556,7 +569,7 @@ fn stream_big<W: Write + Seek>(out: &mut Out<W>, w: &mut Written, src: &mut dyn 
 
 /// A ZIP with WinZip AES-256: the pool seals small files alone, this thread merges them in order.
 pub(crate) fn write_aes(items: &[Item], part: &mut crate::Part, level: u32, password: &str, ctx: &mut CompressCtx) -> Result<()> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 32);
+    let threads = workers();
     let seal_one = |item: &Item| seal(item, level, password);
     let pool = Pool::new(items, &seal_one);
     let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(crate::CHUNK, part));

@@ -1013,10 +1013,13 @@ fn sz_reencode<W: Write + Seek>(
     }
     let pw = sz_password(opts);
     let stop = AtomicBool::new(false);
+    // MEECHO: without threads the block is unpacked whole into the channel before the encoder starts: it has to hold it all
+    let threads = rarchive::have_threads();
+    let ahead = if threads { 4 } else { entries.iter().map(|e| (e.size / CHUNK as u64) as usize + 2).sum::<usize>() + 1 };
     std::thread::scope(|s| {
-        let (tx, rx) = mpsc::sync_channel::<Piece>(4);
+        let (tx, rx) = mpsc::sync_channel::<Piece>(ahead);
         let stop = &stop;
-        s.spawn(move || {
+        let decode = move || {
             let mut k = 0;
             let res = open_source(archive).map_err(sevenz_rust2::Error::from).and_then(|f| {
                 let mut src = Stoppable { r: BufReader::with_capacity(CHUNK, f), stop };
@@ -1034,12 +1037,9 @@ fn sz_reencode<W: Write + Seek>(
                     let mut left = e.size;
                     while left > 0 {
                         let mut buf = vec![0u8; left.min(CHUNK as u64) as usize];
-                        let n = r.read(&mut buf)?;
-                        if n == 0 {
-                            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-                        }
-                        buf.truncate(n);
-                        left -= n as u64;
+                        // (whole pieces: `ahead` counts on it)
+                        r.read_exact(&mut buf)?;
+                        left -= buf.len() as u64;
                         if tx.send(Piece::Data(buf)).is_err() {
                             return Ok(false);
                         }
@@ -1050,7 +1050,12 @@ fn sz_reencode<W: Write + Seek>(
             if let Err(e) = res {
                 let _ = tx.send(Piece::Failed(e));
             }
-        });
+        };
+        if threads {
+            s.spawn(decode);
+        } else {
+            decode();
+        }
         let cell = RefCell::new(&mut *ctx);
         let readers = (0..entries.len())
             .map(|_| sevenz_rust2::SourceReader::new(Piped { rx: &rx, ctx: &cell, buf: Vec::new(), at: 0, end: false }))

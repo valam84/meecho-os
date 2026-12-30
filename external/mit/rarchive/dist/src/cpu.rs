@@ -17,9 +17,35 @@ pub(crate) fn bmi2() -> bool {
     })
 }
 
+/// MEECHO: whether this system can start a thread at all; asked once, by starting one. Where it
+/// cannot, everything here is done by the caller. `RARCHIVE_NO_THREADS` says no, for tests.
+pub fn have_threads() -> bool {
+    use std::sync::OnceLock;
+    static HAVE: OnceLock<bool> = OnceLock::new();
+    *HAVE.get_or_init(|| {
+        std::env::var_os("RARCHIVE_NO_THREADS").is_none()
+            && std::thread::Builder::new().spawn(|| {}).is_ok_and(|t| t.join().is_ok())
+    })
+}
+
 /// Worker threads to use when the caller doesn't say: every hardware thread.
 pub fn threads() -> usize {
+    if !have_threads() {
+        return 1;
+    }
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// MEECHO: `work` on `n` threads until all of them return, or once, here, without threads.
+pub(crate) fn run(n: usize, work: &(dyn Fn() + Sync)) {
+    if !have_threads() {
+        return work();
+    }
+    std::thread::scope(|s| {
+        for _ in 0..n {
+            s.spawn(work);
+        }
+    });
 }
 
 /// How the worker threads rarchive starts compete for the processor.

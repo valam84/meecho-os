@@ -4,7 +4,7 @@
  * (port/rust/sysroot.sh), so that std and the libc crate link unchanged.
  *
  * There is one thread, and this is honest about it: pthread_create() answers
- * EAGAIN, which std hands on as an error from thread::Builder::spawn().  A
+ * ENOSYS, which std hands on as an error from thread::Builder::spawn().  A
  * mutex can then only be taken by its owner, and parking is a wait for an
  * unpark() that came first, or for time to pass.  When the kernel has
  * threads, this file is what goes.
@@ -88,13 +88,13 @@ static int me;
 
 void *pthread_self(void) { return &me; }
 int pthread_create(void **t, const void *a, void *(*f)(void *), void *x)
-{ (void)t; (void)a; (void)f; (void)x; return EAGAIN; }
+{ (void)t; (void)a; (void)f; (void)x; return ENOSYS; }
 int pthread_join(void *t, void **r) { (void)t; (void)r; return ESRCH; }
 int pthread_detach(void *t) { (void)t; return ESRCH; }
 int pthread_setname_np(void *t, const char *f, void *a)
 { (void)t; (void)f; (void)a; return 0; }
 int pthread_getaffinity_np(void *t, size_t n, void *s)
-{ (void)t; (void)n; (void)s; return ENOSYS; }
+{ (void)t; (void)n; (void)s; return 0; }
 
 int pthread_attr_init(void *a) { (void)a; return 0; }
 int pthread_attr_destroy(void *a) { (void)a; return 0; }
@@ -330,12 +330,16 @@ pwritev(int fd, const struct iovec *v, int n, off_t off)
 	return n > 0 ? pwrite(fd, v->iov_base, v->iov_len, off) : 0;
 }
 
-/* No set of processors: std then asks sysctl(hw.ncpu). */
-void *_cpuset_create(void) { return NULL; }
+/*
+ * A set of one processor, for std::thread::available_parallelism(): however
+ * many the machine has, one thread runs on one.
+ */
+static char one_cpu;
+void *_cpuset_create(void) { return &one_cpu; }
 void _cpuset_destroy(void *s) { (void)s; }
 int _cpuset_isset(unsigned long i, const void *s)
-{ (void)i; (void)s; return -1; }
-size_t _cpuset_size(const void *s) { (void)s; return 0; }
+{ (void)s; return i == 0 ? 1 : -1; }
+size_t _cpuset_size(const void *s) { (void)s; return sizeof(one_cpu); }
 
 /* No unwinder in a system whose panics abort: a backtrace is empty. */
 int _Unwind_Backtrace(void *f, void *x) { (void)f; (void)x; return 5; }

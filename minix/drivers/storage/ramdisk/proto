@@ -124,6 +124,7 @@ d--755 0 0
 #if RAMDISK_RUST == 1
 			displayd ---755 0 0 displayd
 			windemo ---755 0 0 windemo
+			desktest ---755 0 0 etc/desktest
 #endif
 #endif
 		$

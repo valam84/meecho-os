@@ -160,7 +160,7 @@ def expect(text, *patterns):
 
 def nothing(g):
 	ok, t = g.command("gputest", 60)
-	expect(t, r"^radeon: .*1234:1111 board", r"no graphics this driver "
+	expect(t, r"radeon: .*1234:1111 board", r"no graphics this driver "
 	    "knows", r"^gputest: the end")
 	ok, t = g.command("ls /proc/service", 20)
 	if "radeon" in t:

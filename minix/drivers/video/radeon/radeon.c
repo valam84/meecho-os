@@ -114,7 +114,8 @@ static int
 radeon_init(int UNUSED(type), sef_init_info_t *UNUSED(info))
 {
 	static struct kinfo kinfo;
-	u32_t base, size;
+	u64_t base;
+	u32_t size;
 	int io, r;
 
 	if ((r = find()) != OK) {
@@ -131,13 +132,13 @@ radeon_init(int UNUSED(type), sef_init_info_t *UNUSED(info))
 	pci_attr_w16(devind, PCI_CR, (pci_attr_r16(devind, PCI_CR) |
 	    PCI_CR_MEM_EN) & ~PCI_CR_MAST_EN);
 
-	if (pci_get_bar(devind, PCI_BAR, &base, &size, &io) != OK || io) {
+	if (pci_get_bar64(devind, PCI_BAR, &base, &size, &io) != OK || io) {
 		radeon_say("no window onto video memory\n");
 		return ENXIO;
 	}
 	gpu.vram_bar = base;
 	gpu.vram_bar_size = size;
-	if (pci_get_bar(devind, PCI_BAR + 8, &base, &size, &io) != OK || io ||
+	if (pci_get_bar64(devind, PCI_BAR + 8, &base, &size, &io) != OK || io ||
 	    size < 0x20000) {
 		radeon_say("no registers\n");
 		return ENXIO;
@@ -149,9 +150,10 @@ radeon_init(int UNUSED(type), sef_init_info_t *UNUSED(info))
 	gpu.regs = vm_map_phys(SELF, (void *)(vir_bytes)base, 0x20000);
 	if (gpu.regs == MAP_FAILED)
 		return ENOMEM;
-	radeon_say("video memory at %llx, %llu MB; registers at %x; irq %u\n",
+	radeon_say("video memory at %llx, %llu MB; registers at %llx; irq %u\n",
 	    (unsigned long long)gpu.vram_bar,
-	    (unsigned long long)(gpu.vram_bar_size >> 20), base,
+	    (unsigned long long)(gpu.vram_bar_size >> 20),
+	    (unsigned long long)base,
 	    pci_attr_r8(devind, PCI_ILR));
 
 	if ((r = sys_getkinfo(&kinfo)) == OK) {

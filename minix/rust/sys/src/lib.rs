@@ -8,6 +8,25 @@ pub mod input;
 pub mod mem;
 pub mod socket;
 
+/// `eprintln!`, but a message that cannot be written is only lost:
+/// `eprintln!` panics, and a full disk under a log would end the server.
+#[macro_export]
+macro_rules! warn {
+    ($($a:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($a)*);
+    }};
+}
+
+/// `println!` in the same way.
+#[macro_export]
+macro_rules! say {
+    ($($a:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($a)*);
+    }};
+}
+
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
@@ -29,6 +48,7 @@ extern "C" {
         -> *mut c_void;
     fn munmap(at: *mut c_void, len: usize) -> c_int;
     fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
 }
 
 fn check(r: c_int) -> io::Result<c_int> {
@@ -53,6 +73,16 @@ pub fn now() -> u64 {
     // SAFETY: t is a timespec to be written.
     unsafe { clock_gettime(clock, &mut t) };
     t.sec as u64 * 1_000_000 + t.nsec as u64 / 1000
+}
+
+/// End a process that does not listen.  Only a single one, and never init.
+pub fn kill_process(pid: c_int) -> io::Result<()> {
+    if pid <= 1 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    const SIGKILL: c_int = 9;
+    // SAFETY: takes numbers.
+    check(unsafe { kill(pid, SIGKILL) }).map(|_| ())
 }
 
 /// One descriptor to wait for.

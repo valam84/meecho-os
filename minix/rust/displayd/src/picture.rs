@@ -1,8 +1,8 @@
-//! The two pictures the server draws itself: the background and the pointer.
-//! Both are made once, when the size of the screen is known, and copied from
+//! The pictures the server draws itself: the background and the pointers.
+//! They are made once, when the size of the screen is known, and copied from
 //! then on.
 
-use crate::palette;
+use meecho_palette as palette;
 use meecho_raster::shape::{coverage, polygon, segment};
 use meecho_raster::{mix, over, premultiply, Image, Rect};
 
@@ -15,7 +15,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn make(width: i32, height: i32, alpha: bool, mut f: impl FnMut(i32, i32) -> u32) -> Picture {
+    pub fn make(width: i32, height: i32, alpha: bool, mut f: impl FnMut(i32, i32) -> u32) -> Picture {
         let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
         Picture { pixels: pixels.map(|(x, y)| f(x, y)).collect(), width, height, alpha }
     }
@@ -128,23 +128,104 @@ fn name(p: &mut Picture) {
     }
 }
 
-/// The pointer: its picture and the pixel of it that points.
-pub fn pointer(screen_height: i32) -> (Picture, (i32, i32)) {
-    const SHAPE: [(f32, f32); 7] =
-        [(0., 0.), (0., 17.), (4.1, 13.2), (6.9, 19.6), (9.6, 18.4), (6.8, 12.2), (12.2, 12.2)];
+/// The background seen through frosted glass: far out of focus, and the
+/// surface colour over it.  Every pixel is that of the same place, so a bar
+/// is a copy of a part of it.
+pub fn glass(p: &Picture) -> Picture {
+    /// The blur is worked out on a picture this much smaller.
+    const CELL: i32 = 16;
+    let (w, h) = (p.width / CELL + 2, p.height / CELL + 2);
+    let at = |x: i32, y: i32| (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize;
+    let mut small: Vec<Tone> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (x, y) = ((x * CELL).min(p.width - 1), (y * CELL).min(p.height - 1));
+            // A few pixels stand for all of a cell.
+            let mut sum = [0.0; 3];
+            for (dx, dy) in [(0, 0), (5, 9), (9, 3), (13, 12)] {
+                let (x, y) = ((x + dx).min(p.width - 1), (y + dy).min(p.height - 1));
+                let t = tone(p.pixels[(y * p.width + x) as usize]);
+                (0..3).for_each(|i| sum[i] += t[i] / 4.0);
+            }
+            sum
+        })
+        .collect();
+    for (dx, dy) in [(1, 0), (0, 1)].repeat(3) {
+        small = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let near = [-2, -1, 0, 1, 2].map(|n| small[at(x + n * dx, y + n * dy)]);
+                std::array::from_fn(|i| near.iter().map(|t| t[i]).sum::<f32>() / 5.0)
+            })
+            .collect();
+    }
+    let ground = tone(palette::SURFACE);
+    Picture::make(p.width, p.height, false, |x, y| {
+        let (cx, cy) = (x / CELL, y / CELL);
+        let (u, v) = ((x % CELL) as f32 / CELL as f32, (y % CELL) as f32 / CELL as f32);
+        let up = blend(small[at(cx, cy)], small[at(cx + 1, cy)], u);
+        let down = blend(small[at(cx, cy + 1)], small[at(cx + 1, cy + 1)], u);
+        // Light of its own colour comes through stronger than it went in.
+        let c = blend(up, down, v).map(|v| v * 1.5);
+        let d = dither(x, y);
+        blend(c, ground, 0.5).iter().fold(0, |rgb, v| rgb << 8 | (v + d).clamp(0.0, 255.0) as u32)
+    })
+}
+
+/// What the pointer says it would do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Arrow,
+    /// To the left and right, up and down, and along the two diagonals.
+    Wide,
+    High,
+    Falling,
+    Rising,
+}
+
+/// The arrow, or two of them with their backs to each other.
+pub fn pointer(shape: Shape, screen_height: i32) -> (Picture, (i32, i32)) {
     // As large as it is on a screen of 1080 lines, and never too small to see.
     let scale = (screen_height as f32 / 1080.0).max(0.8) * 1.15;
+    let turn = match shape {
+        Shape::Arrow => return arrow(scale),
+        Shape::Wide => (1.0, 0.0),
+        Shape::High => (0.0, 1.0),
+        Shape::Falling => (0.707, 0.707),
+        Shape::Rising => (0.707, -0.707),
+    };
+    let points: Vec<(f32, f32)> = [(11.0, 0.0), (5.2, 5.2), (5.2, 1.3), (-5.2, 1.3), (-5.2, 5.2),
+        (-11.0, 0.0), (-5.2, -5.2), (-5.2, -1.3), (5.2, -1.3), (5.2, -5.2)]
+        .iter()
+        .map(|(x, y)| ((x * turn.0 - y * turn.1) * scale, (x * turn.1 + y * turn.0) * scale))
+        .collect();
+    let middle = (14.0 * scale).ceil();
+    let side = middle as i32 * 2 + 1;
+    let p = Picture::make(side, side, true, |x, y| {
+        body(x as f32 - middle, y as f32 - middle, &points, scale)
+    });
+    (p, (middle as i32, middle as i32))
+}
+
+/// A soft shadow below, a light edge, a dark body.
+fn body(u: f32, v: f32, points: &[(f32, f32)], scale: f32) -> u32 {
+    let d = polygon(u, v, points);
+    let far = polygon(u - scale, v - 1.6 * scale, points) / (3.0 * scale);
+    let shadow = premultiply(0, ((1.0 - far).clamp(0.0, 1.0).powi(2) * 90.0) as u32);
+    let edge = over(premultiply(palette::BRIGHT, coverage(d - 0.8 * scale)), shadow);
+    over(premultiply(mix(palette::INK, 0, 80), coverage(d + 0.7 * scale)), edge)
+}
+
+/// The pointer: its picture and the pixel of it that points.
+fn arrow(scale: f32) -> (Picture, (i32, i32)) {
+    const SHAPE: [(f32, f32); 7] =
+        [(0., 0.), (0., 17.), (4.1, 13.2), (6.9, 19.6), (9.6, 18.4), (6.8, 12.2), (12.2, 12.2)];
     let points = SHAPE.map(|(x, y)| (x * scale, y * scale));
     let margin = (4.0 * scale).ceil();
     let (w, h) = ((12.2 * scale + 2.0 * margin) as i32 + 1, (19.6 * scale + 2.0 * margin) as i32 + 1);
     let p = Picture::make(w, h, true, |x, y| {
-        let (u, v) = (x as f32 + 0.5 - margin, y as f32 + 0.5 - margin);
-        let d = polygon(u, v, &points);
-        // A soft shadow below, a light edge, a dark body.
-        let far = polygon(u - scale, v - 1.6 * scale, &points) / (3.0 * scale);
-        let shadow = premultiply(0, ((1.0 - far).clamp(0.0, 1.0).powi(2) * 90.0) as u32);
-        let edge = over(premultiply(palette::BRIGHT, coverage(d - 0.8 * scale)), shadow);
-        over(premultiply(mix(palette::INK, 0, 80), coverage(d + 0.7 * scale)), edge)
+        body(x as f32 + 0.5 - margin, y as f32 + 0.5 - margin, &points, scale)
     });
     (p, (margin as i32, margin as i32))
 }
@@ -155,7 +236,7 @@ mod tests {
 
     #[test]
     fn the_pointer_points() {
-        let (p, (x, y)) = pointer(1080);
+        let (p, (x, y)) = pointer(Shape::Arrow, 1080);
         let at = |x: i32, y: i32| p.pixels[(y * p.width + x) as usize];
         assert!(at(x, y + 1) >> 24 > 200, "the tip is there");
         assert_eq!(at(p.width - 1, 0) >> 24, 0, "the corner is empty");

@@ -56,6 +56,15 @@ impl Shared {
         Self::map(OwnedFd::from(file), len, PROT_READ)
     }
 
+    /// Our own object, come back from another of our processes.
+    pub fn reopen(fd: OwnedFd, len: usize) -> io::Result<Shared> {
+        let file = File::from(fd);
+        if file.metadata()?.len() < len as u64 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Self::map(OwnedFd::from(file), len, PROT_READ | PROT_WRITE)
+    }
+
     fn map(fd: OwnedFd, len: usize, prot: c_int) -> io::Result<Shared> {
         // SAFETY: a new mapping at a place the system chooses.
         let at = unsafe { mmap(std::ptr::null_mut(), len, prot, MAP_SHARED, fd.as_raw_fd(), 0) };

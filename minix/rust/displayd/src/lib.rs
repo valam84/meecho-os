@@ -4,11 +4,10 @@
 
 pub mod desk;
 pub mod keys;
+pub mod layout;
+pub mod motion;
+pub mod paint;
 pub mod picture;
 pub mod pointer;
 pub mod queue;
-
-/// The system's colours.
-pub mod palette {
-    include!(concat!(env!("OUT_DIR"), "/palette.rs"));
-}
+pub mod window;

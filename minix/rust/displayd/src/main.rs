@@ -4,6 +4,11 @@
 //! One process, one thread, one loop.  It waits for whatever comes first,
 //! takes everything there is, and then draws once: what came together is
 //! shown together, and a burst of input costs one frame.
+//!
+//! What was started is a keeper, keeper.rs; this is its child, and if it
+//! falls there is another.
+
+mod keeper;
 
 use displayd::desk::{ClientId, Command, Desk, Memory};
 use displayd::pointer::Mouse;
@@ -12,7 +17,8 @@ use meecho_raster::Canvas;
 use meecho_sys::fb::{self, Screen};
 use meecho_sys::input::{self, Device, RawEvent};
 use meecho_sys::mem::Shared;
-use meecho_sys::{now, socket, wait, PollFd};
+use keeper::Leash;
+use meecho_sys::{kill_process, now, socket, wait, warn, PollFd};
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -26,7 +32,9 @@ const USAGE: &str = "usage: displayd [-d screen] [-s socket] [-t seconds] [-v]
 	-d	the screen's device, /dev/fb0
 	-s	where to listen, /var/run/display
 	-t	stop after so many seconds
-	-v	tell of clients coming and going, and what the frames cost";
+	-v	tell of clients coming and going, and what the frames cost
+Alt-Tab, Alt-F4 and Super with the arrows are for windows, and so is dragging
+with Super held.  Ctrl-Alt-Backspace stops the server.";
 
 /// What a frame lasts, in microseconds, where the driver does not know when
 /// the screen changes.  Two clock ticks: a wait ends at a tick, and frames at
@@ -34,6 +42,9 @@ const USAGE: &str = "usage: displayd [-d screen] [-s socket] [-t seconds] [-v]
 const PACE: u64 = 20_000;
 /// The least between two frames that no input asks for.
 const GAP: u64 = 8_000;
+/// Windows that move by themselves are drawn at this pace: the same as the
+/// clients' own.
+const BEAT: u64 = PACE;
 /// How soon a device that is not there is looked for again.
 const RETRY: u64 = 1_000_000;
 
@@ -42,6 +53,8 @@ struct Options {
     socket: PathBuf,
     seconds: Option<u64>,
     verbose: bool,
+    /// Started by the keeper, not by a person.
+    kept: bool,
 }
 
 fn options() -> Option<Options> {
@@ -51,6 +64,7 @@ fn options() -> Option<Options> {
         socket: socket.into(),
         seconds: None,
         verbose: false,
+        kept: false,
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -59,6 +73,7 @@ fn options() -> Option<Options> {
             "-s" => o.socket = args.next()?.into(),
             "-t" => o.seconds = Some(args.next()?.to_str()?.parse().ok()?),
             "-v" => o.verbose = true,
+            keeper::KEPT => o.kept = true,
             _ => return None,
         }
     }
@@ -76,6 +91,7 @@ impl Memory for Mapped {
 
 /// The client's side of a connection that is not the desk's business.
 struct Peer {
+    pid: i32,
     stream: UnixStream,
     buf: [u8; SIZE * 64],
     have: usize,
@@ -100,7 +116,7 @@ impl Source {
             self.retry = now + RETRY;
             match Device::open(Path::new(self.path)) {
                 Ok(d) => self.device = Some(d),
-                Err(e) if now < RETRY * 60 => eprintln!("displayd: {}: {e}", self.path),
+                Err(e) if now < RETRY * 60 => warn!("displayd: {}: {e}", self.path),
                 Err(_) => {}
             }
         }
@@ -111,7 +127,7 @@ impl Source {
         let Some(d) = &mut self.device else { return };
         let r = d.read().map(|events| into.extend(events));
         if let Err(e) = r {
-            eprintln!("displayd: {}: {e}", self.path);
+            warn!("displayd: {}: {e}", self.path);
             self.device = None;
         }
     }
@@ -140,6 +156,7 @@ impl std::fmt::Display for Cost {
 }
 
 struct Server {
+    leash: Leash,
     screen: Screen,
     listener: UnixListener,
     desk: Desk<Mapped>,
@@ -160,6 +177,10 @@ struct Server {
     free: bool,
     /// When the oldest input that is not on the screen yet has come.
     input_since: Option<u64>,
+    /// The last frame of windows that move by themselves, and what the last
+    /// frame has cost.
+    moved: u64,
+    cost: u64,
     /// A frame that was shown, and clients are to be told at the next beat.
     shown: Option<fb::Shown>,
     beat: u64,
@@ -171,7 +192,7 @@ struct Server {
 }
 
 impl Server {
-    fn new(o: &Options) -> io::Result<Server> {
+    fn new(o: &Options, leash: Leash) -> io::Result<Server> {
         let named = |p: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
         // The screen first: whoever has it is the server, and its socket is
         // not to be taken away.
@@ -180,8 +201,10 @@ impl Server {
         let listener = UnixListener::bind(&o.socket).map_err(|e| named(&o.socket, e))?;
         std::fs::set_permissions(&o.socket, PermissionsExt::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
-        let desk = Desk::new(screen.width as i32, screen.height as i32, screen.refresh);
+        let mut desk = Desk::new(screen.width as i32, screen.height as i32, screen.refresh);
+        desk.expect(leash.windows(), now());
         Ok(Server {
+            leash,
             screen,
             listener,
             desk,
@@ -197,6 +220,8 @@ impl Server {
             presented: 0,
             free: true,
             input_since: None,
+            moved: 0,
+            cost: 0,
             shown: None,
             beat: 0,
             pixels: 0,
@@ -219,6 +244,12 @@ impl Server {
             self.desk.show_cursor(self.mouse.device.is_some());
             self.tell_shown(t);
             let frame_at = self.draw(t)?;
+            if let Some(windows) = self.desk.layout() {
+                self.leash.save(&windows);
+            }
+            while let Some(id) = self.desk.take_doomed() {
+                self.kill(id);
+            }
             self.flush();
 
             // What to wait for: the devices and the listener, then clients.
@@ -237,18 +268,24 @@ impl Server {
                 fds.push(PollFd::new(p.stream.as_fd(), true, more));
                 polled.push(id);
             }
+            fds.push(PollFd::new(self.leash.as_fd(), true, false));
 
             let lost = |s: &Source| s.device.is_none().then_some(s.retry);
             let due = [
                 until,
                 frame_at,
                 self.shown.as_ref().map(|_| self.beat),
+                self.desk.deadline(),
                 lost(&self.keyboard),
                 lost(&self.mouse),
             ];
             let due = due.into_iter().flatten().min();
             wait(&mut fds, due.map(|d| Duration::from_micros(d.saturating_sub(now()))))?;
 
+            if fds.last().is_some_and(PollFd::readable) && !self.leash.answer() {
+                // Nobody is left to bring us back or to wait for us.
+                return Ok(());
+            }
             if fds[0].writable() {
                 self.free = true;
             }
@@ -316,21 +353,23 @@ impl Server {
             let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
-                Err(e) => return eprintln!("displayd: accept: {e}"),
+                Err(e) => {
+                    warn!("displayd: accept: {e}");
+                    return;
+                }
             };
-            if !socket::peer_is_trusted(&stream).unwrap_or(false)
-                || stream.set_nonblocking(true).is_err()
-            {
+            let Ok(Some(pid)) = socket::trusted_peer(&stream) else { continue };
+            if stream.set_nonblocking(true).is_err() {
                 continue;
             }
-            let id = self.desk.connect();
+            let id = self.desk.connect(pid);
             if id >= self.peers.len() {
                 self.peers.resize_with(id + 1, || None);
             }
             self.peers[id] =
-                Some(Peer { stream, buf: [0; SIZE * 64], have: 0, fds: VecDeque::new() });
+                Some(Peer { pid, stream, buf: [0; SIZE * 64], have: 0, fds: VecDeque::new() });
             if self.verbose {
-                eprintln!("displayd: client {id} has come");
+                warn!("displayd: client {id} has come, process {pid}");
             }
         }
     }
@@ -339,8 +378,17 @@ impl Server {
         self.desk.disconnect(id, now());
         self.peers[id] = None;
         if self.verbose {
-            eprintln!("displayd: client {id} has gone: {why}");
+            warn!("displayd: client {id} has gone: {why}");
         }
+    }
+
+    /// The user has asked for its end and it does not listen.
+    fn kill(&mut self, id: ClientId) {
+        let Some(Some(p)) = self.peers.get(id) else { return };
+        if let Err(e) = kill_process(p.pid) {
+            warn!("displayd: process {}: {e}", p.pid);
+        }
+        self.hang_up(id, "killed");
     }
 
     /// One read's worth, so that no client keeps the others waiting.
@@ -398,16 +446,27 @@ impl Server {
     /// Draw and show a frame if there is a reason to and it may be done now;
     /// if it may only later, say when.
     fn draw(&mut self, t: u64) -> io::Result<Option<u64>> {
+        // Movement keeps its own time: its frames are as far apart as the
+        // ticks are, whatever else is drawn between them.
+        let moves = self.desk.moves();
+        if !moves || t >= self.moved + BEAT {
+            self.desk.tick(t);
+            self.moved = if t < self.moved + 2 * BEAT { self.moved + BEAT } else { t };
+        }
+        let beat = moves.then_some(self.moved + BEAT);
         if !self.desk.wants_frame() {
             // What has come changed nothing.
             self.input_since = None;
-            return Ok(None);
+            return Ok(beat);
         }
         if !self.free {
             return Ok(None);
         }
-        let next = self.presented + GAP;
-        if self.input_since.is_none() && t < next {
+        // What a hand moves is drawn at once, but not so often that nothing
+        // is left for the programs whose windows they are.
+        let gap = if self.input_since.is_some() { self.cost.min(PACE) } else { GAP };
+        let next = self.presented + gap;
+        if t < next {
             return Ok(Some(next));
         }
         let (w, h, stride) = (self.desk.width(), self.desk.height(), self.screen.stride);
@@ -433,13 +492,14 @@ impl Server {
             self.composing.add(drawn - t);
         }
         self.presented = now();
+        self.cost = self.presented - t;
         if !damage.is_empty() {
             self.presenting.add(self.presented - drawn);
         }
         if let Some(since) = self.input_since.take() {
             self.latency.add(self.presented.saturating_sub(since));
         }
-        Ok(None)
+        Ok(beat)
     }
 
     /// The later of two is the one to tell of: it has the other in it.
@@ -464,7 +524,7 @@ impl Server {
 
     fn report(&self) {
         let n = self.presenting.n.max(1);
-        eprintln!(
+        warn!(
             "displayd: {}x{}, {} frames, {} pixels each\n\
              displayd: drawing {}\ndisplayd: to the screen {}\n\
              displayd: from input to the screen {}, {} times",
@@ -482,18 +542,31 @@ impl Server {
 
 fn main() -> ExitCode {
     let Some(o) = options() else {
-        eprintln!("{USAGE}");
+        warn!("{USAGE}");
         return ExitCode::from(2);
     };
-    let mut server = match Server::new(&o) {
+    if !o.kept {
+        return keeper::keep(o.verbose);
+    }
+    let r = Leash::take().and_then(|leash| Server::new(&o, leash));
+    let mut server = match r {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("displayd: {e}");
+            warn!("displayd: {e}");
             return ExitCode::FAILURE;
         }
     };
+    // A core is written to the directory we are in, and ours is tens of
+    // megabytes: it would fill a small disk, and hold up the next server.
+    // Here it cannot be made; PM prints the stack all the same.
+    let _ = std::env::set_current_dir("/proc");
+    if o.verbose {
+        warn!("displayd: the server is process {}", std::process::id());
+    }
     let until = o.seconds.map(|s| now() + s * 1_000_000);
     let r = server.run(until);
+    server.desk.say_bye();
+    server.flush();
     let _ = std::fs::remove_file(&o.socket);
     if o.verbose {
         server.report();
@@ -501,7 +574,7 @@ fn main() -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("displayd: {e}");
+            warn!("displayd: {e}");
             ExitCode::FAILURE
         }
     }

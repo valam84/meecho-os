@@ -1,10 +1,13 @@
 //! A window or a few that show what reaches them: where the pointer is, what
 //! is pressed and turned, which has the focus.  For trying the display
-//! server; with -a something moves all the time, for looking at frames.
+//! server: they can be moved, resized and closed, and every third is
+//! translucent.  With -a something moves all the time, for looking at frames.
 
-use meecho_display::{button, now, Buffer, Display, Event, NOTCH, SUBPIXEL};
+use meecho_display::{button, now, say, warn, Buffer, Display, Event, NOTCH, SUBPIXEL};
+use meecho_palette as palette;
 use meecho_raster::shape::{coverage, round_rect};
-use meecho_raster::{over, premultiply, Canvas, Image, Rect};
+use meecho_raster::{mix, over, premultiply, Canvas, Rect};
+use meecho_text::{Face, Font};
 use std::io;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -15,18 +18,15 @@ const USAGE: &str = "usage: windemo [-a] [-n windows] [-t seconds] [-v]
 	-t	stop after so many seconds
 	-v	print every event";
 
-const FONT: &[u8; 95 * 16] = include!(concat!(env!("OUT_DIR"), "/font.rs"));
-
 const W: i32 = 460;
-const H: i32 = 280;
-const BAR: i32 = 36;
+const H: i32 = 260;
+const LEFT: i32 = 26;
+const TOP: i32 = 24;
+const LINE: i32 = 27;
 
-const BODY: u32 = 0x283142;
-const EDGE: u32 = 0x3b4559;
-const TEXT: u32 = 0xdfe6f0;
-const QUIET: u32 = 0x8a95a9;
-const FOCUS: u32 = 0x7fc8ff;
-const TINTS: [u32; 4] = [0x7fc8ff, 0xc9aaff, 0x94d69b, 0xffcf75];
+const TINTS: [u32; 4] = [palette::ACCENT, palette::MAGENTA, palette::GREEN, palette::YELLOW];
+/// How much of what is behind a translucent window it hides, of 255.
+const HIDES: u32 = 212;
 
 struct Options {
     animate: bool,
@@ -50,18 +50,6 @@ fn options() -> Option<Options> {
     Some(o)
 }
 
-/// Text in the console's font, with its corner at (x, y).
-fn text(c: &mut Canvas, x: i32, y: i32, color: u32, s: &str) {
-    for (i, ch) in s.bytes().enumerate() {
-        let glyph = &FONT[(ch.clamp(32, 126) - 32) as usize * 16..][..16];
-        let left = x + i as i32 * 8;
-        c.shade(Rect::new(left, y, 8, 16), |px, py, old| {
-            let on = glyph[(py - y) as usize] & 0x80 >> (px - left) != 0;
-            if on { 0xff00_0000 | color } else { old }
-        });
-    }
-}
-
 fn disc(c: &mut Canvas, x: i32, y: i32, r: i32, color: u32) {
     let (cx, cy, fr) = (x as f32, y as f32, r as f32);
     c.shade(Rect::new(x - r - 1, y - r - 1, 2 * r + 2, 2 * r + 2), |px, py, old| {
@@ -70,82 +58,105 @@ fn disc(c: &mut Canvas, x: i32, y: i32, r: i32, color: u32) {
     });
 }
 
-/// The window without what changes in it.
-fn frame(n: u32, focused: bool) -> Vec<u32> {
-    let mut v = vec![0; (W * H) as usize];
-    let mut c = Canvas::new(&mut v, W, H, W as usize).expect("the size it was made with");
-    let (hw, hh) = (W as f32 / 2.0, H as f32 / 2.0);
-    let edge = if focused { FOCUS } else { EDGE };
-    let tint = TINTS[n as usize % TINTS.len()];
-    c.shade(c.bounds(), |x, y, _| {
-        let d = round_rect(x as f32 + 0.5, y as f32 + 0.5, hw, hh, hw, hh, 12.0);
-        let body = if y < BAR { meecho_raster::mix(BODY, tint, 40) } else { BODY };
-        over(premultiply(body, coverage(d + 1.5) * 244 / 255), premultiply(edge, coverage(d)))
+/// A thin line with round ends.
+fn disc_line(c: &mut Canvas, from: i32, to: i32, y: i32, color: u32) {
+    let (cx, hx) = ((from + to) as f32 / 2.0, (to - from) as f32 / 2.0);
+    c.shade(Rect::new(from, y - 3, to - from, 6), |px, py, old| {
+        let d = round_rect(px as f32 + 0.5, py as f32 + 0.5, cx, y as f32, hx, 2.0, 2.0);
+        over(premultiply(color, coverage(d)), old)
     });
-    disc(&mut c, 22, BAR / 2, 6, tint);
-    text(&mut c, 38, 10, if focused { TEXT } else { QUIET }, &format!("Window {n}"));
-    v
 }
 
 struct Window {
     id: u32,
-    buffers: [Buffer; 2],
-    /// Not focused, focused.
-    frames: [Vec<u32>; 2],
-    focused: bool,
+    size: (i32, i32),
+    /// Two of the present size, and those of an earlier one that the server
+    /// still has.
+    buffers: Vec<Buffer>,
+    next_buffer: u32,
+    /// What is behind it can be seen.
+    glassy: bool,
     pointer: Option<(i32, i32)>,
     pressed: bool,
-    lines: [String; 4],
+    lines: [(&'static str, String); 4],
     ball: i32,
     /// Something has changed since the last commit.
     stale: bool,
     /// Committed and not shown yet: the next frame would come too early.
     waiting: bool,
+    closed: bool,
     seq: u64,
-    shown: u64,
 }
 
 impl Window {
     fn new(d: &mut Display, id: u32) -> io::Result<Window> {
         d.create_surface(id, W as u32, H as u32)?;
-        let mut buffer = |n| d.create_buffer(id * 2 + n, W as u32, H as u32, true);
+        d.set_limits(id, (280, 170), (0, 0))?;
+        let glassy = id % 3 == 0;
+        d.set_title(id, &if glassy { format!("Стекло {id}") } else { format!("Окно {id}") })?;
         Ok(Window {
             id,
-            buffers: [buffer(0)?, buffer(1)?],
-            frames: [frame(id, false), frame(id, true)],
-            focused: false,
+            size: (W, H),
+            buffers: Vec::new(),
+            next_buffer: id << 16,
+            glassy,
             pointer: None,
             pressed: false,
-            lines: ["pointer", "button", "wheel", "key"].map(|s| format!("{s:8} -")),
+            lines: ["Pointer", "Button", "Wheel", "Key"].map(|s| (s, "-".into())),
             ball: 0,
             stale: true,
             waiting: false,
+            closed: false,
             seq: 0,
-            shown: 0,
         })
     }
 
-    fn draw(&mut self, d: &mut Display, animate: bool) -> io::Result<()> {
+    /// A buffer to draw into; None while the server has them all.
+    fn buffer(&mut self, d: &mut Display) -> io::Result<Option<usize>> {
+        let (w, h) = (self.size.0 as u32, self.size.1 as u32);
+        let fits = |b: &Buffer| (b.width(), b.height()) == (w, h);
+        while let Some(i) = self.buffers.iter().position(|b| !fits(b) && !b.is_busy()) {
+            d.destroy_buffer(self.buffers.swap_remove(i))?;
+        }
+        if let Some(i) = self.buffers.iter().position(|b| fits(b) && !b.is_busy()) {
+            return Ok(Some(i));
+        }
+        if self.buffers.iter().filter(|b| fits(b)).count() >= 2 {
+            return Ok(None);
+        }
+        self.next_buffer += 1;
+        self.buffers.push(d.create_buffer(self.next_buffer, w, h, self.glassy)?);
+        Ok(Some(self.buffers.len() - 1))
+    }
+
+    fn draw(&mut self, d: &mut Display, face: &mut Face, animate: bool) -> io::Result<()> {
         if !self.stale || self.waiting {
             return Ok(());
         }
-        let Some(b) = self.buffers.iter_mut().find(|b| !b.is_busy()) else { return Ok(()) };
-        let mut c = Canvas::new(b.pixels(), W, H, W as usize).expect("the size it was made with");
-        let base = &self.frames[self.focused as usize];
-        let base = Image::new(base, W, H, false).expect("the size it was made with");
-        c.draw(&base, 0, 0, c.bounds());
-        for (i, l) in self.lines.iter().enumerate() {
-            text(&mut c, 24, BAR + 20 + i as i32 * 24, TEXT, l);
+        let Some(i) = self.buffer(d)? else { return Ok(()) };
+        let (w, h) = self.size;
+        let b = &mut self.buffers[i];
+        let mut c = Canvas::new(b.pixels(), w, h, w as usize).expect("the size it was made with");
+        let (all, tint) = (c.bounds(), TINTS[self.id as usize % TINTS.len()]);
+        let body = if self.glassy { premultiply(palette::SURFACE, HIDES) } else { palette::SURFACE | 0xff00_0000 };
+        c.fill(all, body);
+        for (i, (name, value)) in self.lines.iter().enumerate() {
+            let y = TOP + i as i32 * LINE;
+            face.draw(&mut c, LEFT as f32, y, all, palette::MUTED, name);
+            face.draw(&mut c, LEFT as f32 + 86.0, y, all, palette::TEXT, value);
         }
+        let y = TOP + 4 * LINE + 10;
+        face.draw(&mut c, LEFT as f32, y, all, tint, "Съешь ещё этих мягких французских булок");
+        // A track, and something on it that goes there and back.
+        let (track, way) = (y + 46, (w - 2 * LEFT - 20).max(1));
+        disc_line(&mut c, LEFT, w - LEFT, track, mix(palette::SURFACE, tint, 50));
+        let at = (self.ball % (2 * way) - way).abs();
+        disc(&mut c, LEFT + 10 + way - at, track, 10, tint);
         if animate {
-            // There and back again, a pixel or two at a time.
-            let way = W - 80;
-            let at = (self.ball % (2 * way) - way).abs();
-            disc(&mut c, 40 + at, H - 40, 14, TINTS[self.id as usize % TINTS.len()]);
             self.ball += 4;
         }
         if let Some((x, y)) = self.pointer {
-            disc(&mut c, x, y, if self.pressed { 14 } else { 7 }, FOCUS);
+            disc(&mut c, x, y, if self.pressed { 14 } else { 7 }, palette::ACCENT);
         }
         self.seq += 1;
         d.commit(self.id, b, self.seq)?;
@@ -157,19 +168,17 @@ impl Window {
     fn event(&mut self, e: Event) {
         self.stale |= !matches!(e, Event::Shown { .. });
         match e {
-            Event::Shown { seq, .. } => {
-                self.shown += 1;
-                self.waiting = seq < self.seq;
-            }
-            Event::Focus { gained, .. } => self.focused = gained,
+            Event::Shown { seq, .. } => self.waiting = seq < self.seq,
+            Event::Resize { width, height, .. } => self.size = (width as i32, height as i32),
+            Event::Close { .. } => self.closed = true,
             Event::PointerMove { x, y, .. } => {
                 let (x, y) = (x.div_euclid(SUBPIXEL), y.div_euclid(SUBPIXEL));
                 self.pointer = Some((x, y));
-                self.lines[0] = format!("pointer  {x}, {y}");
+                self.lines[0].1 = format!("{x}, {y}");
             }
             Event::PointerLeave { .. } => {
                 self.pointer = None;
-                self.lines[0] = "pointer  -".into();
+                self.lines[0].1 = "-".into();
             }
             Event::Button { button: b, pressed, .. } => {
                 self.pressed = pressed;
@@ -179,14 +188,14 @@ impl Window {
                     button::MIDDLE => "middle",
                     _ => "another",
                 };
-                self.lines[1] = format!("button   {name} {}", if pressed { "down" } else { "up" });
+                self.lines[1].1 = format!("{name} {}", if pressed { "down" } else { "up" });
             }
             Event::Wheel { dy, .. } => {
-                self.lines[2] = format!("wheel    {:+}", dy / NOTCH);
+                self.lines[2].1 = format!("{:+}", dy / NOTCH);
             }
             Event::Key { key, pressed, mods, .. } => {
                 let how = if pressed { "down" } else { "up" };
-                self.lines[3] = format!("key      {} {how}, modifiers {mods}", key_name(key));
+                self.lines[3].1 = format!("{} {how}, modifiers {mods}", key_name(key));
             }
             _ => {}
         }
@@ -205,6 +214,7 @@ fn key_name(key: u32) -> String {
 fn surface_of(e: &Event) -> Option<u32> {
     match *e {
         Event::Resize { surface, .. }
+        | Event::Close { surface }
         | Event::Shown { surface, .. }
         | Event::Focus { surface, .. }
         | Event::PointerMove { surface, .. }
@@ -219,14 +229,19 @@ fn surface_of(e: &Event) -> Option<u32> {
 fn run(o: &Options) -> io::Result<()> {
     let mut d = Display::connect()?;
     let screen = d.screen();
-    println!("windemo: a screen of {}x{}", screen.width, screen.height);
+    say!("windemo: a screen of {}x{}", screen.width, screen.height);
+    let font = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
+    let mut face = Face::new(Font::parse(font.to_vec()).expect("Inter is a font"), 15.0);
     let mut windows = (1..=o.windows).map(|id| Window::new(&mut d, id)).collect::<Result<Vec<_>, _>>()?;
     let start = now();
     let until = o.seconds.map(|s| start + s * 1_000_000);
     let (mut last, mut gaps) = (0, Vec::new());
     loop {
         for w in &mut windows {
-            w.draw(&mut d, o.animate)?;
+            w.draw(&mut d, &mut face, o.animate)?;
+        }
+        if windows.is_empty() {
+            break;
         }
         let t = now();
         let left = until.map(|u| u.saturating_sub(t));
@@ -248,18 +263,21 @@ fn run(o: &Options) -> io::Result<()> {
                     last = time;
                 }
                 Event::Shown { .. } => {}
-                e if o.verbose => println!("{} {e:?}", now()),
+                e if o.verbose => say!("{} {e:?}", now()),
                 _ => {}
             }
             if let Some(w) = windows.iter_mut().find(|w| Some(w.id) == surface_of(&e)) {
                 w.event(e);
             }
         }
+        while let Some(i) = windows.iter().position(|w| w.closed) {
+            d.destroy_surface(windows.remove(i).id)?;
+        }
     }
     gaps.sort_unstable();
     if let (true, Some(worst)) = (o.animate, gaps.last()) {
         let at = |p: usize| gaps[(gaps.len() - 1) * p / 100];
-        println!(
+        say!(
             "windemo: {} frames in {} s; between two of them {} us, one in ten above {}, worst {}",
             gaps.len() + 1,
             (now() - start) / 1_000_000,
@@ -273,13 +291,13 @@ fn run(o: &Options) -> io::Result<()> {
 
 fn main() -> ExitCode {
     let Some(o) = options() else {
-        eprintln!("{USAGE}");
+        warn!("{USAGE}");
         return ExitCode::from(2);
     };
     match run(&o) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("windemo: {e}");
+            warn!("windemo: {e}");
             ExitCode::FAILURE
         }
     }

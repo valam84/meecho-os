@@ -104,6 +104,10 @@ void context_stop_idle(void);
 /* i8259.c */
 void pic_dispatch(int irq);
 
+/* acpi.c */
+void acpi_init(phys_bytes rsdp);
+void acpi_poweroff(void);
+
 /* lapic.c */
 phys_bytes lapic_window(phys_bytes *pa, vir_bytes *va);
 void lapic_init(void);

@@ -452,6 +452,7 @@ get_parameters(kinfo_t *cbi, u32_t magic, phys_bytes info)
 		    "(eax was 0x%x)", magic);
 
 	fbcon_init(cbi);
+	acpi_init(cbi->mbi.mi_acpi_rsdp);
 
 	if (cbi->mmap_size == 0)
 		panic("the boot loader describes no memory");

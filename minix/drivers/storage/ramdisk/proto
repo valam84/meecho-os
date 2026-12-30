@@ -110,6 +110,9 @@ d--755 0 0
 #if defined(__aarch64__) || defined(__x86_64__)
 			login ---755 0 0 login
 #endif
+#if defined(__x86_64__)
+			winrun ---755 0 0 winrun
+#endif
 		$
 #if defined(__aarch64__) || defined(__x86_64__)
 		libexec d--755 0 0

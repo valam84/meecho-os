@@ -1,0 +1,42 @@
+.Dd December 30, 2026
+.Dt WINRUN 1
+.Os
+.Sh NAME
+.Nm winrun
+.Nd run a Windows console program
+.Sh SYNOPSIS
+.Nm
+.Op Fl t
+.Ar program.exe
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+loads a 64-bit x86 Windows program into its own memory, gives it this system's
+versions of the Windows system libraries and runs it.
+Nothing is emulated.
+It is seldom typed: the system starts it for every executable file that begins
+with
+.Dq MZ ,
+so that
+.Dl ./hello.exe
+is enough.
+.Pp
+The program sees the root directory as
+.Pa C:\e
+and finds files whatever the case of the letters in their names.
+Libraries of its own are looked for beside it.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl t
+Say on standard error what is loaded and what is asked of the system.
+.El
+.Sh EXIT STATUS
+The low eight bits of the program's own status, or 255 if they are zero and
+the status is not.
+.Nm
+exits 126 if the file cannot be loaded, and 127 if the program calls a function
+that is not there; the message names it.
+.Sh BUGS
+There are no threads, no exceptions, no sockets and no windows.
+Set-user-ID bits of a Windows program have no effect.

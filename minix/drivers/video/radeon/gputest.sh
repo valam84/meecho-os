@@ -9,10 +9,11 @@ report)	args="flip=0" ;;
 *)	args="$*" ;;
 esac
 
-clear 2>/dev/null
+printf '\033[H\033[J'
 [ -e /proc/service/pci ] || minix-service up /service/pci -dev /dev/pci
 minix-service -f up /service/radeon -args "$args" 2>/dev/null
 while [ -e /proc/service/radeon ]
 do	sleep 1
 done
+sleep 1
 echo "gputest: the end"

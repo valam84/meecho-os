@@ -171,8 +171,6 @@ PROGRAMS+=		ahci
 dir.ahci:=	minix/drivers/storage/ahci
 PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
-# The graphics of AMD's Trinity and Richland, and gputest, which runs it.
-# Nothing starts it by itself.
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does
 # not make them look so: the controller, hubs and the two kinds of device.
 .for usbdrv in xhci usb_hub usb_kbd usb_mouse
@@ -182,6 +180,8 @@ ETC+=			system.conf.d/${usbdrv}
 ETCSRC.system.conf.d/${usbdrv}= \
 	${NETBSDSRCDIR}/minix/drivers/usb/${usbdrv}/${usbdrv}.conf
 .endfor
+# The graphics of AMD's Trinity and Richland, and gputest, which runs it.
+# Nothing starts it by itself.
 PROGRAMS+=		radeon
 dir.radeon:=	minix/drivers/video/radeon
 ETC+=			system.conf.d/radeon
@@ -308,6 +308,8 @@ PROGRAMS+=		displayd
 dir.displayd:=	minix/rust/displayd
 PROGRAMS+=		windemo
 dir.windemo:=	minix/rust/windemo
+ETC+=			desktest
+ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
 .endif
 .endif
 # A filesystem that is only ever read can be sized to its contents exactly,

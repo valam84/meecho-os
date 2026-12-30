@@ -9,8 +9,10 @@
 static struct rtl d;
 static struct rtl_dma dma;
 static uint8_t regfile[8192], fw[RTL_FW_SIZE], fuse[512], llt[256];
+#define BT_OPT 10 /* physical eFuse fixture offset for logical byte 0xc3 */
 static unsigned written, delivered, reports, kicks, elapsed;
-static enum { GOOD, POWER, FUSE, LLT, CHECKSUM, READY, MAILBOX } fault;
+static enum { GOOD, POWER, FUSE, LLT, CHECKSUM, READY, MAILBOX,
+    RF_GONE, TX_FAIL, BAD_REF, RX_FAIL, UNSTABLE, RETRY, OUTLIER } fault;
 
 static uint32_t
 rd(unsigned r, unsigned w)
@@ -19,6 +21,102 @@ rd(unsigned r, unsigned w)
 	assert(r + w <= sizeof(regfile) && !(r % w));
 	memcpy(&v, regfile + r, w);
 	return v;
+}
+
+/* The model owns the RF serial readback, IQK result registers and H2C
+ * consumer. Save an independent image at the firmware calibration boundary. */
+static uint32_t radio[256], saved_radio[256], commands[16], extensions[16];
+static uint8_t saved_bb[0x1000];
+static unsigned ncmd, shots, tx_runs, busy, stall, extension, last_value;
+static int calibrating;
+
+static void
+put32(unsigned r, uint32_t value)
+{
+	memcpy(regfile + r, &value, sizeof(value));
+}
+
+static void
+shot(void)
+{
+	unsigned setup = rd(0xe4c, 4);
+	unsigned x = 0x101, y = 0x3fd;
+	uint32_t status = 0;
+
+	assert(calibrating && rd(0xe48, 4) == 0xf9000000);
+	assert(rd(0x764, 4) == 0x800 && rd(0x522, 1) == 255);
+	assert(rd(0x948, 4) == ((fuse[BT_OPT] & 1) ? 0x280 : 0));
+	assert((rd(0xe28, 4) >> 8) == 0x808000);
+	assert(!(rd(0x100, 1) & 0xc0));
+	assert(!(rd(0x40, 1) & 0x20) && rd(0x85c, 4) == 0x01c00014);
+	if (shots)
+		assert(elapsed - last_value >= 20000);
+	last_value = elapsed;
+	shots++;
+	if (setup == 0x00462911) {
+		tx_runs++;
+		assert((radio[0xef] & 0x80000) && (radio[0xed] & 0x20));
+		assert(radio[0x32] == 0xc7f87 && rd(0xe38, 4) == 0x821403ea);
+		if (fault == TX_FAIL || (fault == RETRY && shots == 1))
+			status = 1u << 28;
+		if (fault == OUTLIER && tx_runs == 1)
+			x = 0xf1;
+		if (fault == UNSTABLE)
+			x = 0xf1 + 10 * (tx_runs - 1);
+	} else if (setup == 0x0046a911) {
+		assert(radio[0x32] == 0xf7fb7);
+		if (fault == BAD_REF)
+			y = 15;
+	} else {
+		assert(setup == 0x0046a8d1 && radio[0x32] == 0xf7d77);
+		assert(rd(0xe40, 4) == 0x81017ffd);
+		assert(radio[0xdf] == 0xf80 && rd(0xe30, 4) == 0x38008c1c);
+		if (fault == RX_FAIL)
+			status = 1u << 27;
+		/* Signed samples on opposite sides of zero must agree. */
+		put32(0xea4, 0xfe0000);
+		status |= (tx_runs == 2 ? 2u : 0x3feu) << 16;
+	}
+	put32(0xe94, x << 16);
+	put32(0xe9c, y << 16);
+	put32(0xeac, status);
+}
+
+static void
+command(unsigned slot, uint32_t v)
+{
+	static const unsigned restore32[] = {
+		0x40, 0x824, 0x85c, 0xe70, 0xeec, 0xc04, 0xc08, 0x874,
+		0x948, 0xa04, 0xe28, 0xe30, 0xe40, 0xe44, 0x764
+	};
+	unsigned i, r;
+
+	assert(slot == ncmd % 4 && ncmd < 16 && extension == slot + 1);
+	assert(!(regfile[0x1cc] & (1u << slot)));
+	extension = 0;
+	commands[ncmd] = v;
+	extensions[ncmd++] = rd(0x1f0 + slot * 4, 4);
+	regfile[0x1cc] |= 1u << slot;
+	busy = slot + 1;
+	if (v == 0x16d) {
+		assert(!calibrating);
+		calibrating = 1;
+		memcpy(saved_bb, regfile, sizeof(saved_bb));
+		memcpy(saved_radio, radio, sizeof(radio));
+	} else if (v == 0x6d) {
+		assert(calibrating);
+		calibrating = 0;
+		for (i = 0; i < sizeof(restore32) / sizeof(restore32[0]); i++) {
+			r = restore32[i];
+			assert(!memcmp(saved_bb + r, regfile + r, 4));
+		}
+		assert(!memcmp(saved_bb + 0x550, regfile + 0x550, 2));
+		assert(regfile[0x522] == saved_bb[0x522]);
+		assert(!memcmp(saved_radio, radio, sizeof(radio)));
+	} else if (v == 0x150d0067)
+		last_value = elapsed;
+	else if (v == 0x000c0167)
+		assert(elapsed - last_value >= 200000);
 }
 
 static void
@@ -33,6 +131,17 @@ wr(unsigned r, unsigned w, uint32_t v)
 			regfile[0x80] |= 4;
 		return;
 	}
+	if (r == 0x840 && w == 4)
+		radio[(v >> 20) & 255] = v & 0xfffff;
+	if (r == 0x824 && (v >> 31))
+		put32((rd(0x820, 4) & 0x100) ? 0x8b8 : 0x8a0,
+		    fault == RF_GONE ? 0xffffffff : radio[(v >> 23) & 255]);
+	if (r == 0xe48 && v == 0xf8000000)
+		shot();
+	if (r >= 0x1f0 && r < 0x200)
+		extension = 1 + (r - 0x1f0) / 4;
+	if (r >= 0x1d0 && r < 0x1e0)
+		command((r - 0x1d0) / 4, v);
 	if (r == 0xb4 || r == 0xbc)
 		v = rd(r, w) & ~v;
 	if (r == 5)
@@ -69,6 +178,10 @@ wr(unsigned r, unsigned w, uint32_t v)
 static void
 delay(unsigned us)
 {
+	if (busy && ncmd != stall) {
+		regfile[0x1cc] &= ~(1u << (busy - 1));
+		busy = 0;
+	}
 	elapsed += us;
 	assert(elapsed < 3000000);
 }
@@ -93,6 +206,7 @@ reset(int f)
 	const uint8_t rom[] = {
 		0x0e, 0x29, 0x81,	/* EEPROM ID */
 		0xef, 0x2e, 0x20, 0x24,	/* block 23, plan and crystal */
+		0x0f, 0x3d, 0, 0,	/* block 24, word 1, BT options */
 		0x4f, 0x38		/* block 26, PCI MAC */
 	};
 
@@ -109,6 +223,10 @@ reset(int f)
 	memcpy(fuse, rom, sizeof(rom));
 	memcpy(fuse + sizeof(rom), STA, 6);
 	memset(regfile, 0, sizeof(regfile));
+	memset(radio, 0, sizeof(radio));
+	radio[0x31] = 0x13;
+	radio[0x43] = 0x300bd;
+	ncmd = shots = tx_runs = extension = busy = stall = calibrating = 0;
 	fault = f;
 	if (fault == MAILBOX)
 		regfile[0x1cc] = 0xf;
@@ -120,7 +238,30 @@ reset(int f)
 static void
 boot(void)
 {
+	static const uint32_t expected[] = {
+		0x16d, 0x6d, 0x150d0067, 0x000c0167, 0x6e,
+		0x65, 0x0860, 0x0161, 0x63
+	};
+	unsigned i, scale, aux = !!(fuse[BT_OPT] & 0x40);
+
 	assert(!rtl_start(&d, fw, sizeof(fw)));
+	assert(d.coex_active && ncmd == 9 && !calibrating && !busy);
+	for (i = 0; i < ncmd; i++) {
+		assert(commands[i] == (expected[i] | (i == 5 ? aux << 8 : 0)));
+		assert(extensions[i] == (i == 3 ? 0x3c : 0));
+	}
+	assert(shots == (fault == RETRY ? 7u : fault == OUTLIER ? 9u : 6u));
+	scale = rd(0xc80, 4) >> 22;
+	assert(scale && (rd(0xc80, 4) & 1023) == (257 * scale) / 256);
+	assert((rd(0xc94, 4) >> 28) == 15);
+	assert(((rd(0xc80, 4) >> 16) & 63) == ((-3u * scale >> 8) & 63));
+	assert((rd(0xc4c, 4) >> 31) == ((257 * scale >> 7) & 1));
+	assert(((rd(0xc4c, 4) >> 29) & 1) == ((-3u * scale >> 7) & 1));
+	assert((rd(0xc14, 4) & 0xffff) == (0xfe | (fault == GOOD ? 62u : 2u) << 10));
+	assert(rd(0xca0, 4) >> 28 == (fault == GOOD ? 15u : 0u));
+	assert(rd(0x948, 4) == (aux ? 0x80 : 0x200));
+	assert(rd(0x6c0, 4) == 0x55555555 && rd(0x6c4, 4) == 0x55555555);
+	assert(rd(0x6c8, 4) == 0xffffff && rd(0x6cc, 4) == 3);
 	assert(written == sizeof(fw) - 32 && d.running);
 	assert(!memcmp(d.sta.self, STA, 6));
 	assert(llt[0] == 1 && llt[244] == 255 && llt[255] == 245);
@@ -199,6 +340,11 @@ associate(struct auth *a)
 		memcpy(f + n, a->ie, a->ie_len);
 		n += a->ie_len;
 	}
+	/* Firmware reports (including BT_INFO) share the RX ring. Even a
+	 * report with a valid beacon payload must never enter the MLME. */
+	dma.rx[d.rx][2] = 1u << 28;
+	inject(f, n, 0);
+	assert(!reports && !kicks);
 	inject(f, n, 0);
 	assert(reports == 1 && !kicks);
 	for (i = 1; i <= 11; i++) {
@@ -394,6 +540,33 @@ main(int argc, char **argv)
 		assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
 		assert(!rd(0xb0, 4) && regfile[0x301] == 255);
 	}
+	for (i = RF_GONE; i <= UNSTABLE; i++) {
+		reset(i);
+		assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
+		assert(!calibrating && !d.coex_active && !kicks);
+		assert(ncmd == 3 && commands[1] == 0x6d && commands[2] == 0x16e);
+		assert(rd(0x764, 4) == 0x1800 && !rd(0x100, 2));
+		assert(!memcmp(saved_bb + 0xc80, regfile + 0xc80, 4));
+	}
+	for (i = 1; i <= 9; i++) {
+		reset(GOOD);
+		stall = i;
+		assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
+		assert(!calibrating && !d.coex_active && !kicks && rd(0x764, 4) == 0x1800);
+	}
+	for (i = RETRY; i <= OUTLIER; i++) {
+		reset(i);
+		fuse[BT_OPT] = i == RETRY ? 0x41 : 0x40;
+		boot();
+		if (i == RETRY)
+			stall = 10; /* the firmware never consumes BT_GRANT */
+		rtl_stop(&d);
+		assert(rd(0x764, 4) == 0x1800 && !rd(0x100, 2));
+		assert(commands[9] == 0x16e && !d.coex_active);
+	}
+	reset(GOOD);
+	fuse[BT_OPT] = 0xff;
+	assert(rtl_start(&d, fw, sizeof(fw)) && !written && !shots && !ncmd);
 	reset(GOOD);
 	fuse[4] = 0xff;
 	assert(rtl_start(&d, fw, sizeof(fw)) && !written);
@@ -419,6 +592,6 @@ main(int argc, char **argv)
 	exchange();
 	rtl_stop(&d);
 	vectors_ccmp();
-	puts("RTL8723BE model: boot, faults, DMA, passive scan, STA, WPA2 and CCMP passed");
+	puts("RTL8723BE model: boot, IQK, Bluetooth PTA, faults, DMA, passive scan, STA, WPA2 and CCMP passed");
 	return 0;
 }

@@ -5,9 +5,9 @@
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
 #include "rtl.h"
+#include "io.h"
 #include "tables.h"
 
-#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define OWN 0x80000000u
 #define END 0x40000000u
 #define HIMR 0xb0
@@ -22,16 +22,7 @@
 #define CR 0x100
 #define APS 0x004
 #define LLT 0x1e0
-#define RF_DATA 0x840
 #define EFUSE 0x30
-#define R8(r) d->read((r), 1)
-#define R32(r) d->read((r), 4)
-#define W8(r,v) d->write((r), 1, (v))
-#define W16(r,v) d->write((r), 2, (v))
-#define W32(r,v) d->write((r), 4, (v))
-#define UPDATE8(r,clr,set) W8(r, (R8(r) & ~(clr)) | (set))
-#define UPDATE32(r,clr,set) W32(r, (R32(r) & ~(clr)) | (set))
-
 _Static_assert(COUNT(rtl8723b_bb_regs) == COUNT(rtl8723b_bb_vals), "BB");
 _Static_assert(COUNT(rtl8723b_rf_regs) == COUNT(rtl8723b_rf_vals), "RF");
 
@@ -137,7 +128,8 @@ read_rom(struct rtl *d, uint8_t rom[512])
 	}
 out:
 	W8(0xcf, 0);
-	if (result || rom[0] != 0x29 || rom[1] != 0x81 ||
+	/* An erased BT option byte cannot identify the antenna wiring. */
+	if (result || rom[0] != 0x29 || rom[1] != 0x81 || rom[0xc3] == 0xff ||
 	    (rom[0xd0] & 1) || !memcmp(rom + 0xd0, (uint8_t[6]){0}, 6))
 		return -1;
 	/* No default country, no expansion of the factory plan. Only the
@@ -236,30 +228,6 @@ pages(struct rtl *d)
 	return 0;
 }
 
-static void
-rf(struct rtl *d, unsigned r, uint32_t v)
-{
-	W32(RF_DATA, r << 20 | (v & 0xfffff));
-	d->delay(1);
-}
-
-/* H2C mailboxes rotate. Publish the command only after its extension. */
-static int
-mailbox(struct rtl *d, unsigned slot, uint32_t command)
-{
-	unsigned i;
-
-	for (i = 0; i < 100; i++) {
-		if (!(R8(0x1cc) & (1u << slot))) {
-			W32(0x1f0 + slot * 4, 0);
-			W32(0x1d0 + slot * 4, command);
-			return 0;
-		}
-		d->delay(2000);
-	}
-	return -1;
-}
-
 static int
 radio(struct rtl *d, const uint8_t *rom)
 {
@@ -272,7 +240,7 @@ radio(struct rtl *d, const uint8_t *rom)
 	W32(0x948, aux ? 0 : 0x280);
 	W8(0x1f, 7);
 	d->delay(10);
-	rf(d, 1, 0x780);
+	rtl_rf_write(d, 1, 0x780);
 	W8(0x25, 0x80);
 	for (i = 0; i < COUNT(rtl8723b_bb_regs); i++) {
 		r = rtl8723b_bb_regs[i];
@@ -305,37 +273,19 @@ radio(struct rtl *d, const uint8_t *rom)
 		if (r > 0xf8)
 			d->delay(v ? v : 50000);
 		else
-			rf(d, r, v);
+			rtl_rf_write(d, r, v);
 	}
 	UPDATE32(0x800, 1, 0x03000000);
 	UPDATE32(0x900, 1, 0);
 	UPDATE32(0xce4, 0xc0000000, 0);
 	W16(0x668, d->read(0x668, 2) & ~0x180);
 	W8(0x483, 0);
-	rf(d, 0xb0, 0xdfbe0);
-	rf(d, 0x18, 0x8c01);	/* LC calibration, 20 MHz, channel 1 */
+	rtl_rf_write(d, 0xb0, 0xdfbe0);
+	rtl_rf_write(d, 0x18, 0x8c01);	/* LC calibration, 20 MHz, channel 1 */
 	d->delay(200000);
-	rf(d, 0xb0, 0xdffe0);
-	UPDATE32(0x64, 0x1100001, 0x20000000);
-	UPDATE8(0x40, 0x10, 0x28);
-	UPDATE8(0x4e, 0x40, 0x80);
-	UPDATE8(0x39, 0, 8);
-	W8(0x790, 5);
-	W8(0x778, 1);
-	/* Request the Wi-Fi grant, match the eFuse antenna inversion and
-	 * disable power-save TDMA. No writes to Bluetooth RF registers. */
-	if (mailbox(d, 0, 0x6e) || mailbox(d, 1, 0x65 | (aux << 8)) ||
-	    mailbox(d, 2, 0x0860))
+	rtl_rf_write(d, 0xb0, 0xdffe0);
+	if (rtl_radio_setup(d, rom[0xc3]))
 		return -1;
-	W8(0x76e, 4);
-	W8(0x974, 0xff);
-	UPDATE8(0x944, 0, 3);
-	W8(0x930, 0x77);
-	W32(0x948, aux ? 0x80 : 0x200);
-	W32(0x6c0, 0x55555555);
-	W32(0x6c4, 0x55555555);
-	W32(0x6c8, 0xffffff);
-	W32(0x6cc, 3);
 	UPDATE8(0x421, 0, 0x10);
 	return 0;
 }
@@ -411,7 +361,7 @@ rtl_tune(struct rtl *d, unsigned chan, const uint8_t *ap)
 	W8(PAUSE, 0xff);
 	W8(CR, 0x3f);
 	UPDATE8(0x102, 3, 0);
-	rf(d, 0x18, 0xc00 | chan);
+	rtl_rf_write(d, 0x18, 0xc00 | chan);
 	d->delay(10000);
 	d->channel = chan;
 	W16(0x6a4, ap ? 0xffff : 0);
@@ -574,6 +524,7 @@ rtl_stop(struct rtl *d)
 	W8(PAUSE, 0xff);
 	W8(PCIE + 1, 0xff);
 	UPDATE8(0x286, 0, 4);
+	rtl_radio_release(d);
 	W16(CR, 0);
 	UPDATE8(2, 3, 0);
 	UPDATE8(3, 4, 0);

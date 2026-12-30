@@ -5,7 +5,7 @@
 .endif
 
 PROG=	rtl8723be
-SRCS=	service.c device.c station.c ccmp.c wcn_mlme.c wcn_wpa.c
+SRCS=	service.c device.c radio.c station.c ccmp.c wcn_mlme.c wcn_wpa.c
 WCN=	${.CURDIR}/../wcn
 .PATH:	${WCN}
 CPPFLAGS+=	-I${WCN}

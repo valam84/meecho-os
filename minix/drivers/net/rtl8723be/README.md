@@ -16,8 +16,14 @@ run from the repository root. The usual amd64 build list omits libcrypto.
 
 ```sh
 MACHINE=amd64 bash port/build-dirs.sh crypto/external/apache2/openssl/lib/libcrypto
-MACHINE=amd64 bash port/build-dirs.sh minix/drivers/net/rtl8723be
+sh port/test/rtl8723be/target.sh
 ```
+
+The target test runs `MACHINE=amd64 bash port/build-dirs.sh minix/drivers/net/rtl8723be`.
+It checks the installed static ELF64 executable with the cross-toolchain,
+checks the link for undefined symbols and compares the installed privilege
+file with the source. This step requires the target libraries, including
+libcrypt, libcrypto, libnetdriver and libsys.
 
 The service and its privileges go to /service/rtl8723be and
 /etc/system.conf.d/rtl8723be in DESTDIR. For recursive network driver builds
@@ -59,6 +65,23 @@ is limited to the software alone or combined with an OS under an OSI-approved
 license and does not cover hardware. No image is redistributed here.
 See [NOTICE](NOTICE) for code provenance and license notices.
 
+## Calibration and Bluetooth
+
+Startup runs LC and IQ calibration before enabling the MAC. The driver
+brackets IQK with firmware notifications, pauses traffic, saves the RF,
+baseband and antenna state and runs path A TX, reference TX and RX shots.
+Two complete results out of three must agree within five counts on each
+component. The calibration restores temporary settings before applying the
+correction matrix. A failed calibration or mailbox timeout stops startup.
+
+The eFuse BT option byte supplies the calibration path and antenna polarity.
+An erased byte prevents startup. The driver configures both TRx masks,
+informs the firmware of antenna inversion, disables power-save TDMA and
+configures hardware packet traffic arbitration (PTA). Shutdown returns the
+grant to Bluetooth even if the firmware mailbox stalls. The policy is
+static. Firmware reports are kept out of the station path. There is no
+Bluetooth host stack or profile-specific scheduling in this service.
+
 ## Verification and limits
 
 ```sh
@@ -73,15 +96,19 @@ The first two use a host C compiler with ASan/UBSan and OpenSSL 3 development
 headers. The default fixture has a synthetic payload. The optional file also
 exercises the SHA-256 check. The model emulates eFuse, register side effects,
 firmware page writes and completion flags, LLT, descriptor ownership and W1C
-interrupts. It drives an AP through the DMA buffers and checks clear and
-protected traffic, replay, authentication failures, rekey and timeouts.
+interrupts. It checks IQK triggers, signed corrections, retries, outliers,
+restoration on failure, both antenna routes, the H2C command sequence and
+timeouts, and return of the Bluetooth grant. It drives an AP through the
+DMA buffers and checks clear and protected traffic, replay, authentication
+failures, rekey and timeouts.
 The object check uses GCC, Perl and make on x86_64 with tree headers.
 
 The model does not execute the 8051, deliver real MSI, exercise the MINIX
 runtime or measure RF emissions. Hardware validation is still needed for
 power sequencing, antenna routing, calibration, DMA timing and interoperability.
-LC calibration is included. IQ calibration and full Bluetooth coexistence
-are outstanding. Test on an isolated bench with local regulatory approval.
+Test on an isolated bench with local regulatory approval. Check simultaneous
+Wi-Fi and Bluetooth traffic on each board variant, including scan, association,
+sustained data, shutdown and restart.
 
 Only factory channel plans 00, 20, 21, 22 and 26 (hex, ignoring the hardware
 selection bit) are accepted. The driver restricts all of them to channels

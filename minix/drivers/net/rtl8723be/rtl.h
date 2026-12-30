@@ -43,6 +43,8 @@ struct rtl {
 	uint32_t pa;
 	unsigned rx, tx[2], channel, rate;
 	int running, transmitting;
+	unsigned h2c_slot;
+	int coex_active;
 	struct wcn_sta sta;
 	struct wcn_bss_table seen;
 	struct wcn_bss ap;

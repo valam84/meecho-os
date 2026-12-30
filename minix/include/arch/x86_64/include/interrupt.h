@@ -24,6 +24,13 @@
 
 #define NR_IRQ_VECTORS    128
 
+/* Up to here IRQs are wires; from here on they are messages (MSI), which the
+ * PCI server gives to devices.  See struct machine, msi_address. */
+#define MSI_IRQ_FIRST      32
+
+/* The local APIC's "it was here and has gone": not to be acknowledged. */
+#define SPURIOUS_VECTOR    0xff
+
 /* ISA interrupt lines. */
 #define CLOCK_IRQ          0
 #define KEYBOARD_IRQ       1

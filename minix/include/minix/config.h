@@ -109,8 +109,8 @@
 #define SPROFILE          0    /* statistical profiling */
 
 /* PCI configuration parameters */
-#define NR_PCIBUS 40
-#define NR_PCIDEV 50
+#define NR_PCIBUS 64
+#define NR_PCIDEV 256
 
 /* Network device driver protocol parameters. */
 #define NDEV_NAME_MAX	16	/* max network driver name length (incl nul) */

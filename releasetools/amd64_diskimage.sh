@@ -2,7 +2,7 @@
 set -e
 
 #
-# A disk image a PC boots by itself, from a USB stick or in QEMU: one FAT
+# A disk image a PC boots by itself, from a USB stick or in QEMU: a FAT
 # partition with GRUB, the kernel and the boot archive.  It starts on UEFI
 # machines (EFI/BOOT/BOOTX64.EFI, the name firmware looks for on removable
 # media) and, through GRUB's boot sector, on BIOS ones.
@@ -13,7 +13,11 @@ set -e
 #
 #	amd64_diskimage.sh [output]	default: ${WORK_DIR}/meecho.img
 #
-# Environment: OBJ, WORK_DIR, BOOTARGS, KERNEL_ELF, STRIP; GRUB_BIN and
+# With ROOT_IMG, a file system image from "amd64_ramimage.sh -d", that becomes
+# the second partition and the root: /dev/c0d0p1.  This is for a SATA disk (or
+# a virtual one); a USB stick is not a disk the system can see yet.
+#
+# Environment: OBJ, WORK_DIR, BOOTARGS, ROOT_IMG, KERNEL_ELF, STRIP; GRUB_BIN and
 # GRUB_LIB when GRUB is not installed in the usual places.  Needs GRUB 2
 # (modules for x86_64-efi and i386-pc), mtools and python3; no root.
 #
@@ -21,7 +25,11 @@ set -e
 : ${OBJ=$HOME/obj-amd64}
 : ${WORK_DIR=${OBJ}/work}
 : ${STRIP=${EXTERNAL_TOOLCHAIN:-$HOME/xtools-x86_64}/bin/x86_64-elf64-minix-strip}
-: ${BOOTARGS=bootramdisk=1 console=tty00}
+: ${ROOT_IMG=}
+if [ -n "${ROOT_IMG}" ]
+then	: ${BOOTARGS=rootdevname=c0d0p1 console=tty00}
+else	: ${BOOTARGS=bootramdisk=1 console=tty00}
+fi
 : ${GRUB_BIN=/usr/bin}
 : ${GRUB_LIB=/usr/lib/grub}
 
@@ -38,6 +46,14 @@ terminal_output console
 set timeout=${GRUB_TIMEOUT:-3}
 menuentry "MEECHO" {
 	multiboot2 /boot/meecho/kernel ${BOOTARGS}
+	module2 /boot/meecho/boot.mba
+}
+END_CFG
+# A way in when the disk is what is wrong, or somebody else's.
+PLAIN="bootramdisk=1 console=tty00"
+[ "${BOOTARGS}" = "${PLAIN}" ] || cat >> "$T/grub.cfg" <<END_CFG
+menuentry "MEECHO in memory only, disks left alone" {
+	multiboot2 /boot/meecho/kernel ${PLAIN}
 	module2 /boot/meecho/boot.mba
 }
 END_CFG
@@ -70,6 +86,15 @@ FATSECT=$(((size + 1048575) / 1048576 * 2048))
 rm -f "${OUT}"
 dd if=/dev/zero of="${OUT}" bs=512 count=0 seek=$((START + FATSECT)) 2>/dev/null
 
+ROOTSECT=0
+if [ -n "${ROOT_IMG}" ]
+then
+	ROOTSECT=$(($(stat -c %s "${ROOT_IMG}") / 512))
+	dd if="${ROOT_IMG}" of="${OUT}" bs=1M conv=sparse,notrunc oflag=seek_bytes \
+	    seek=$(((START + FATSECT) * 512)) 2>/dev/null
+	truncate -s $(((START + FATSECT + ROOTSECT) * 512)) "${OUT}"
+fi
+
 FS="${OUT}@@$((START * 512))"
 mformat -i "${FS}" -F -c 1 -T ${FATSECT} -h 64 -s 32 -v MEECHO ::
 mmd -i "${FS}" ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/meecho
@@ -81,10 +106,11 @@ mcopy -i "${FS}" "${WORK_DIR}/boot.mba" ::/boot/meecho/boot.mba
 # The partition table, and the BIOS side - by hand, because grub-install wants
 # a block device and root: the boot sector learns where the core starts, and
 # the core's first sector learns where the rest of it is.
-python3 - "${OUT}" ${START} ${FATSECT} "${GRUB_LIB}/i386-pc/boot.img" "$T/core.img" <<'END_PY'
+python3 - "${OUT}" ${START} ${FATSECT} "${GRUB_LIB}/i386-pc/boot.img" "$T/core.img" \
+	${ROOTSECT} <<'END_PY'
 import struct, sys
-out, start, count, boot, core = sys.argv[1:]
-start, count = int(start), int(count)
+out, start, count, boot, core, root = sys.argv[1:]
+start, count, root = int(start), int(count), int(root)
 boot = bytearray(open(boot, "rb").read())
 core = bytearray(open(core, "rb").read())
 core += bytes(-len(core) % 512)
@@ -96,8 +122,11 @@ boot[0x66:0x68] = b"\x90\x90"			# trust the BIOS's drive
 struct.pack_into("<QHH", core, 512 - 12, 2, len(core) // 512 - 1, 0x820)
 part = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", 0x0c, b"\xfe\xff\xff",
     start, count)			# active, FAT32 by sector number
+if root:				# 0x81: MINIX
+	part += struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x81,
+	    b"\xfe\xff\xff", start + count, root)
 with open(out, "r+b") as f:
-	f.write(bytes(boot[:440]) + b"MEEC\0\0" + part + bytes(48) +
+	f.write(bytes(boot[:440]) + b"MEEC\0\0" + part.ljust(64, b"\0") +
 	    b"\x55\xaa" + core)
 END_PY
 

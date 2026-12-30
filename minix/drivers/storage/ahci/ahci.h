@@ -16,6 +16,7 @@
 /* Time values that are defined by the standards. */
 #define COMRESET_DELAY		1	/* time to assert port reset (ms) */
 #define RESET_DELAY		1000	/* maximum HBA reset time (ms) */
+#define HANDOFF_DELAY		2000	/* maximum BIOS handoff time (ms) */
 #define PORTREG_DELAY		500	/* maximum port register update (ms) */
 
 /* Other hardcoded time values. */
@@ -161,6 +162,10 @@
 #define AHCI_HBA_PI	3		/* Ports Implemented */
 #define AHCI_HBA_VS	4		/* Version */
 #define AHCI_HBA_CAP2	9		/* Host Capabilities Extended */
+#define AHCI_HBA_CAP2_BOH	(1 <<  0)	/* BIOS/OS handoff supported */
+#define AHCI_HBA_BOHC	10		/* BIOS/OS Handoff Control */
+#define AHCI_HBA_BOHC_BOS	(1 <<  0)	/* BIOS owns the controller */
+#define AHCI_HBA_BOHC_OOS	(1 <<  1)	/* OS wants or owns it */
 
 /* Port constants. */
 #define AHCI_PORT_CLB	0		/* Command List Base */

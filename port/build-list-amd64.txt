@@ -28,6 +28,8 @@ minix/lib/libsockevent
 minix/lib/libsockdriver
 minix/lib/libnetdriver
 minix/lib/liblwip
+minix/lib/libacpi
+minix/lib/libvirtio
 minix/servers/ds
 minix/servers/rs
 minix/servers/pm
@@ -45,6 +47,10 @@ minix/drivers/tty/pty
 minix/drivers/video/fb
 minix/drivers/hid/pckbd
 minix/drivers/clock/readclock
+minix/drivers/bus/pci
+minix/drivers/storage/virtio_blk
+minix/drivers/storage/ahci
+minix/drivers/system/random
 minix/net/uds
 minix/net/lwip
 sbin/init

@@ -8,6 +8,11 @@ SUBDIR+=	filter
 SUBDIR+=	virtio_blk
 .  endif # ${MACHINE_ARCH} == "i386"
 
+.  if ${MACHINE_ARCH} == "x86_64"
+SUBDIR+=	ahci
+SUBDIR+=	virtio_blk
+.  endif # ${MACHINE_ARCH} == "x86_64"
+
 .  if ${MACHINE_ARCH} == "earm"
 SUBDIR+=	mmc
 .  endif # ${MACHINE_ARCH} == "earm"

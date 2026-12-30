@@ -163,6 +163,14 @@ dir.readclock.drv:= minix/drivers/clock/readclock
 # The keyboard and mouse of a PC: PS/2, or USB ones the firmware makes look so.
 PROGRAMS+=		pckbd
 dir.pckbd:=	minix/drivers/hid/pckbd
+# The disks: SATA behind an AHCI controller, or virtio in a virtual machine,
+# both found through the PCI server.
+PROGRAMS+=		pci
+dir.pci:=	minix/drivers/bus/pci
+PROGRAMS+=		ahci
+dir.ahci:=	minix/drivers/storage/ahci
+PROGRAMS+=		virtio_blk
+dir.virtio_blk:= minix/drivers/storage/virtio_blk
 .endif # ${MACHINE_ARCH} == "x86_64"
 # The screen, when there is one the fb driver can draw on.  On a ramdisk root
 # this is the only console a machine without a serial line has - the Mi Pad

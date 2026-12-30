@@ -122,7 +122,8 @@ struct kclockinfo {
 struct machine {
   unsigned processors_count;	/* how many cpus are available */
   unsigned bsp_id;		/* id of the bootstrap cpu */
-  int padding;			/* used to be protected */
+  u32_t msi_address;		/* where a PCI device writes its interrupt
+				 * messages; 0: nowhere (x86_64) */
   int apic_enabled; /* does the kernel use APIC or not? */
   phys_bytes	acpi_rsdp; /* where is the acpi RSDP */
   unsigned int board_id;   /* Identifier for the board see   */

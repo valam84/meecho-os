@@ -32,6 +32,7 @@ extern char __rodata_start[], __rodata_end[];
 #define PG_KERNEL_RO	(PG_KERNEL_RX | nx)
 #define PG_KERNEL_RW	(PG_KERNEL_RX | AMD64_VM_WRITE | nx)
 #define PG_KERNEL_WC	(PG_KERNEL_RW | AMD64_VM_PWT)	/* see MSR_PAT */
+#define PG_KERNEL_UC	(PG_KERNEL_RW | AMD64_VM_PCD | AMD64_VM_PWT)
 #define PG_USER_RW	(AMD64_VM_PRESENT | AMD64_VM_WRITE | AMD64_VM_USER)
 
 /* Narrowing permissions is the last entry's business; see vm_lookup_desc(). */
@@ -331,8 +332,8 @@ pg_mapkernel(kinfo_t *cbi)
 	vir_bytes start = (vir_bytes)__kernel_start;
 	vir_bytes end = (vir_bytes)__kernel_end;
 	vir_bytes stacks = (vir_bytes)k_stacks_start;
-	phys_bytes fb_pa, fb_size;
-	vir_bytes fb_va;
+	phys_bytes fb_pa, fb_size, dev_pa, dev_size;
+	vir_bytes fb_va, dev_va;
 	unsigned i;
 
 	kernel_root = alloc_table(cbi);
@@ -360,6 +361,9 @@ pg_mapkernel(kinfo_t *cbi)
 	if ((fb_size = fbcon_window(&fb_pa, &fb_va)) != 0)
 		map_range(cbi, kernel_root, fb_va, fb_pa, fb_size,
 		    PG_KERNEL_WC);
+	if ((dev_size = lapic_window(&dev_pa, &dev_va)) != 0)
+		map_range(cbi, kernel_root, dev_va, dev_pa, dev_size,
+		    PG_KERNEL_UC);
 
 	write_cr4(read_cr4() | AMD64_CR4_PGE);
 	write_cr3(kernel_root);

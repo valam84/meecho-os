@@ -9,7 +9,7 @@
 #include "pci.h"
 
 int debug = 0;
-struct pci_acl pci_acl[NR_DRIVERS];
+extern struct pci_acl pci_acl[NR_DRIVERS];
 
 /*======================================================================*
  *				Helpers					*
@@ -606,7 +606,7 @@ pci_ioctl(devminor_t minor, unsigned long request, endpoint_t endpt,
 #endif
 
 		map.vaddr_ret = vm_map_phys(user_endpt,
-			(void *)map.phys_offset, map.size);
+			(void *)(vir_bytes)map.phys_offset, map.size);
 		r = sys_safecopyto(endpt, grant, 0, (vir_bytes)&map,
 			sizeof(map));
 		break;

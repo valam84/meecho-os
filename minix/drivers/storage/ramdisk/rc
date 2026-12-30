@@ -216,11 +216,29 @@ then
 	minix-service up /service/input -dev /dev/kbdmux || :
 	minix-service up /service/pckbd || :
 
-	# There is no disk driver on this port yet: the root is this image,
-	# whatever the boot arguments say.
-	if [ -z "$ramroot" ]
+	# The disk, when the root is on it or blkdrv= names a driver; without
+	# either, not even the PCI bus is looked at, so a system started from
+	# a USB stick leaves the machine's own disks alone.  With no blkdrv=
+	# a SATA controller is tried first and virtio after it.  A driver that
+	# finds no device of its own says so and leaves.  -c: see above.
+	if [ -z "$ramroot" ] || sysenv blkdrv >/dev/null
 	then
-		no_disk_root "this system has no disk driver for a PC yet"
+		blkdrv="`sysenv blkdrv`" || blkdrv="ahci virtio_blk"
+		disk=
+		minix-service -c up /service/pci -dev /dev/pci || :
+		for drv in $blkdrv
+		do
+			[ -z "$disk" ] && [ -x /service/$drv ] || continue
+			minix-service -c up /service/$drv -dev /dev/c0d0 \
+			    -label ${drv}_0 -args instance=0 2>/dev/null &&
+			    disk=$drv || :
+		done
+		if [ -n "$disk" ]
+		then	echo "The disk is /dev/c0d0, by $disk"
+		elif [ -z "$ramroot" ]
+		then	no_disk_root "no disk: none of $blkdrv found one"
+		else	echo "WARNING: no disk from $blkdrv"
+		fi
 	fi
 fi
 

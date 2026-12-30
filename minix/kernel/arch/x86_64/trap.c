@@ -227,6 +227,8 @@ trap_handler(struct stackframe_s *frame)
 		pic_dispatch(trapno - IRQ0_VECTOR);
 		return;
 	}
+	if (trapno == SPURIOUS_VECTOR)
+		return;
 
 	/*
 	 * A process stopped by another CPU while it was on its way in here
@@ -281,6 +283,11 @@ trap_handler_kernel(struct stackframe_s *frame)
 		context_stop_idle();
 		KTRACE_ENTER(KTE_IRQ_IDLE);
 		pic_dispatch(frame->trapno - IRQ0_VECTOR);
+		return 1;
+	}
+	if (frame->trapno == SPURIOUS_VECTOR) {
+		context_stop_idle();
+		KTRACE_ENTER(KTE_IRQ_IDLE);
 		return 1;
 	}
 

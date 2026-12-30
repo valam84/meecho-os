@@ -42,7 +42,7 @@ usr.bin/head usr.bin/tail usr.bin/find usr.bin/xargs usr.bin/touch usr.bin/tr
 usr.bin/env usr.bin/time usr.bin/su usr.bin/make usr.bin/stat usr.bin/basename
 usr.bin/dirname usr.bin/sort usr.bin/mktemp usr.bin/cut usr.bin/uniq
 usr.bin/printf usr.bin/tee bin/echo bin/chmod bin/test bin/ps bin/kill bin/pwd
-bin/expr bin/ed bin/stty external/historical/nawk/bin minix/usr.bin/winrun""".split()
+bin/expr bin/ed bin/stty external/historical/nawk/bin""".split()
 SERVICES = ["minix/net/uds/uds", "minix/drivers/tty/pty/pty",
             "minix/fs/ptyfs/ptyfs"]
 

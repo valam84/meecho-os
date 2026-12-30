@@ -25,6 +25,9 @@ files(void)
 	h = CreateFileA("Dir\\File.txt", GENERIC_READ | GENERIC_WRITE, 0, NULL,
 	    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
 	CHECK(h != INVALID_HANDLE_VALUE);
+	CHECK(GetFinalPathNameByHandleA(h, b, sizeof(b), 0) > 12 &&
+	    !memcmp(b, "\\\\?\\", 4) &&
+	    !strcmp(b + strlen(b) - 13, "\\Dir\\File.txt"));
 	CHECK(WriteFile(h, "0123456789", 10, &n, NULL) && n == 10);
 	CHECK(SetFilePointer(h, 3, NULL, FILE_BEGIN) == 3);
 	CHECK(ReadFile(h, b, 4, &n, NULL) && n == 4 && !memcmp(b, "3456", 4));

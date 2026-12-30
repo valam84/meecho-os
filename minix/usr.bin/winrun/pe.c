@@ -285,6 +285,8 @@ load_image(const char *path)
 			len = mem;
 		if (len == 0)
 			continue;
+		if (rva < headers)
+			die("%s: damaged: a section over the headers", path);
 		at(m, rva, len);
 		read_at(path, fd, m->base + rva, len, off);
 	}

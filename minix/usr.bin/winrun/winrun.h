@@ -4,7 +4,7 @@
  * VFS hands a file that starts with "MZ" to this program the way it hands a
  * script to its interpreter.  winrun puts the PE image and the DLLs that lie
  * beside it into its own memory and gives the program MEECHO's own versions
- * of the system DLLs: the tables of the k32_*.c, crt_*.c and other.c files.
+ * of the system DLLs: the tables of the k32_*.c, crt.c, stdio.c, math.c and other.c files.
  * The code runs on the processor directly; nothing is emulated, and the
  * kernel knows nothing of Windows but the GS register.
  *
@@ -137,6 +137,7 @@ struct object {
 	int fd;			/* H_FILE, H_MAPPING; -1 for none */
 	int append, inherit;
 	char *path;		/* H_FILE: to be deleted at close */
+	char *name;		/* H_FILE: what CreateFile opened */
 	pid_t pid;		/* H_PROCESS */
 	int done;
 	u32 status;
@@ -191,6 +192,7 @@ BOOL	reap(struct object *, int);
 
 /* k32_con.c */
 void	restore_console(void);
+int	key_waits(void);
 
 /* k32_mem.c */
 void	*w_alloc(u64, int);

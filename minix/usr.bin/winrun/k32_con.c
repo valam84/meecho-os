@@ -202,6 +202,28 @@ ReadConsoleA(HANDLE h, char *buf, u32 room, u32 *got, void *control)
 	return 1;
 }
 
+/* What was typed while the terminal was asked something, see ask_cursor(). */
+static u8 early[4096];
+static size_t first, last;
+
+static int
+more_bytes(int fd, int ms)
+{
+	struct pollfd p = { fd, POLLIN, 0 };
+
+	return first < last || poll(&p, 1, ms) > 0;
+}
+
+static int
+next_byte(int fd, u8 *b)
+{
+	if (first < last) {
+		*b = early[first++];
+		return 1;
+	}
+	return read(fd, b, 1) == 1;
+}
+
 /* INPUT_RECORD, 20 bytes: a type and, for a key, KEY_EVENT_RECORD. */
 static BOOL
 read_key(int fd, u8 *rec)
@@ -210,7 +232,6 @@ read_key(int fd, u8 *rec)
 		{ 'A', 0x26 }, { 'B', 0x28 }, { 'C', 0x27 }, { 'D', 0x25 },
 		{ 'H', 0x24 }, { 'F', 0x23 },
 	};
-	struct pollfd p = { fd, POLLIN, 0 };
 	u8 b[8] = { 0 };
 	wc ch[2] = { 0, 0 };
 	u16 key = 0;
@@ -218,10 +239,10 @@ read_key(int fd, u8 *rec)
 	size_t i;
 	int k = 1, more;
 
-	if (read(fd, b, 1) != 1)
+	if (!next_byte(fd, b))
 		return 0;
-	if (b[0] == 27 && poll(&p, 1, 30) > 0) {
-		while (k < 7 && poll(&p, 1, 30) > 0 && read(fd, b + k, 1) == 1)
+	if (b[0] == 27 && more_bytes(fd, 30)) {
+		while (k < 7 && more_bytes(fd, 30) && next_byte(fd, b + k))
 			if (k++ > 1 && b[k - 1] >= 0x40)
 				break;
 		for (i = 0; i < NELEM(keys); i++)
@@ -233,7 +254,7 @@ read_key(int fd, u8 *rec)
 		state = 0x100;			/* ENHANCED_KEY */
 	} else {
 		more = b[0] >= 0xf0 ? 3 : b[0] >= 0xe0 ? 2 : b[0] >= 0xc0;
-		while (more-- > 0 && read(fd, b + k, 1) == 1)
+		while (more-- > 0 && next_byte(fd, b + k))
 			k++;
 		to16((char *)b, k, ch, 2);
 		if (ch[0] == '\n')
@@ -259,39 +280,125 @@ read_key(int fd, u8 *rec)
 	return 1;
 }
 
-static W BOOL
-ReadConsoleInputW(HANDLE h, u8 *rec, u32 room, u32 *got)
+/* A key that was looked at and not taken yet. */
+static u8 next_key[20];
+static int have_key;
+
+int
+key_waits(void)
+{
+	return have_key || first < last;
+}
+
+/* Have a key in next_key; without wait, only if one was pressed. */
+static BOOL
+get_key(HANDLE h, int wait)
 {
 	struct object *o = console(h);
 
-	*got = 0;
-	if (o == NULL || room == 0)
+	if (o == NULL)
 		return 0;
+	if (have_key)
+		return 1;
 	if (mode_of(o) & (IN_LINE | IN_ECHO))
 		set_terminal(o->fd, mode_of(o) & ~(IN_LINE | IN_ECHO));
-	if (!read_key(o->fd, rec))
+	last_error = 0;
+	if (!wait && !more_bytes(o->fd, 0))
+		return 0;
+	if (!read_key(o->fd, next_key))
 		return fail_errno();
+	return have_key = 1;
+}
+
+static BOOL
+input(HANDLE h, u8 *rec, u32 room, u32 *got, int wait)
+{
+	*got = 0;
+	if (room == 0)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!get_key(h, wait))
+		return !wait && last_error == 0;
+	memcpy(rec, next_key, sizeof(next_key));
 	*got = 1;
 	return 1;
 }
 
 static W BOOL
+ReadConsoleInputW(HANDLE h, u8 *rec, u32 room, u32 *got)
+{
+	BOOL r = input(h, rec, room, got, 1);
+
+	have_key = 0;
+	return r;
+}
+static W BOOL PeekConsoleInputW(HANDLE h, u8 *rec, u32 room, u32 *got)
+{ return input(h, rec, room, got, 0); }
+
+static W BOOL
 GetNumberOfConsoleInputEvents(HANDLE h, u32 *n)
 {
-	struct object *o = console(h);
-	struct pollfd p = { 0, POLLIN, 0 };
-
-	if (o == NULL)
-		return 0;
-	p.fd = o->fd;
-	*n = poll(&p, 1, 0) > 0;
-	return 1;
+	*n = get_key(h, 0);
+	return *n || last_error == 0;
 }
 
-static W BOOL FlushConsoleInputBuffer(HANDLE h)
-{ return console(h) != NULL && tcflush(0, TCIFLUSH) == 0; }
+static W BOOL
+FlushConsoleInputBuffer(HANDLE h)
+{
+	have_key = 0;
+	first = last = 0;
+	return console(h) != NULL && tcflush(0, TCIFLUSH) == 0;
+}
 
-/* CONSOLE_SCREEN_BUFFER_INFO.  Where the cursor is, the terminal knows. */
+/*
+ * Where the cursor is, only the terminal knows: ESC[6n makes it type
+ * ESC[row;columnR.  One that does not answer is asked no more, and the
+ * position is then a made-up one that SetConsoleCursorPosition() ignores.
+ */
+static u32 cursor;
+static int silent;
+
+static void
+ask_cursor(int fd)
+{
+	struct termios t, raw;
+	unsigned row, column;
+	u8 *e;
+	size_t i;
+
+	if (silent || !isatty(0) || tcgetattr(0, &t) != 0)
+		return;
+	raw = t;
+	raw.c_lflag &= ~(ICANON | ECHO);
+	raw.c_cc[VMIN] = 1;
+	raw.c_cc[VTIME] = 0;
+	tcsetattr(0, TCSADRAIN, &raw);
+	(void)write(fd, "\033[6n", 4);
+	memmove(early, early + first, last -= first);
+	first = 0;
+	/* The answer comes after what was typed before it: keep that. */
+	for (silent = 1; silent && last < sizeof(early) - 1; ) {
+		struct pollfd p = { 0, POLLIN, 0 };
+
+		if (poll(&p, 1, 500) <= 0 || read(0, early + last, 1) != 1)
+			break;
+		early[++last] = '\0';
+		if (early[last - 1] != 'R')
+			continue;
+		for (i = last; i > 0 && early[i - 1] != '\033'; i--)
+			;
+		if (i == 0)
+			continue;
+		e = early + i - 1;
+		if (sscanf((char *)e, "\033[%u;%uR", &row, &column) == 2) {
+			cursor = (row - 1) << 16 | ((column - 1) & 0xffff);
+			last = e - early;
+			silent = 0;
+		}
+	}
+	tcsetattr(0, TCSADRAIN, &t);
+}
+
+/* CONSOLE_SCREEN_BUFFER_INFO */
 static W BOOL
 GetConsoleScreenBufferInfo(HANDLE h, u16 *i)
 {
@@ -308,6 +415,9 @@ GetConsoleScreenBufferInfo(HANDLE h, u16 *i)
 	memset(i, 0, 22);
 	i[0] = i[9] = w.ws_col;
 	i[1] = i[10] = w.ws_row;
+	ask_cursor(o->fd);
+	i[2] = cursor;
+	i[3] = cursor >> 16;
 	i[4] = colours;
 	i[7] = w.ws_col - 1;
 	i[8] = w.ws_row - 1;
@@ -342,12 +452,47 @@ SetConsoleTextAttribute(HANDLE h, u16 a)
 	return 1;
 }
 
-static W BOOL SetConsoleCursorPosition(HANDLE h, u32 xy)
-{ return escape(h, "\033[%d;%dH", (xy >> 16) + 1, (xy & 0xffff) + 1); }
+static W BOOL
+SetConsoleCursorPosition(HANDLE h, u32 xy)
+{
+	if (silent && xy == cursor)
+		return console(h) != NULL;
+	return escape(h, "\033[%d;%dH", (xy >> 16) + 1, (xy & 0xffff) + 1);
+}
 static W BOOL GetConsoleCursorInfo(HANDLE h, u32 *i)
 { i[0] = 25; i[1] = 1; return console(h) != NULL; }
 static W BOOL SetConsoleCursorInfo(HANDLE h, const u32 *i)
 { return escape(h, i[1] ? "\033[?25h" : "\033[?25l", 0, 0); }
+/*
+ * Fill n cells from xy on with one character.  What it is used for is
+ * clearing: the rest of the line, the rest of the screen, all of it.
+ */
+static W BOOL
+FillConsoleOutputCharacterW(HANDLE h, wc c, u32 n, u32 xy, u32 *done)
+{
+	u16 i[11];
+	u32 x = xy & 0xffff, y = xy >> 16, k;
+
+	if (!GetConsoleScreenBufferInfo(h, i))
+		return 0;
+	escape(h, "\0337", 0, 0);
+	if (!silent || xy != cursor)	/* silent: wherever it really is */
+		escape(h, "\033[%d;%dH", y + 1, x + 1);
+	if (c == ' ' && y < i[1] && n >= (u32)i[0] * (i[1] - y) - x)
+		escape(h, "\033[J", 0, 0);
+	else if (c == ' ' && n == (u32)i[0] - x)
+		escape(h, "\033[K", 0, 0);
+	else
+		for (k = 0; k < n && k < (u32)i[0] * i[1]; k++)
+			WriteConsoleW(h, &c, 1, NULL, NULL);
+	escape(h, "\0338", 0, 0);
+	*done = n;
+	return 1;
+}
+static W BOOL FillConsoleOutputCharacterA(HANDLE h, char c, u32 n, u32 xy, u32 *done)
+{ return FillConsoleOutputCharacterW(h, (u8)c, n, xy, done); }
+static W BOOL FillConsoleOutputAttribute(HANDLE h, u16 a, u32 n, u32 xy, u32 *done)
+{ *done = n; return console(h) != NULL; }
 static W u32 GetConsoleCP(void) { return codepage; }
 static W u32 GetConsoleOutputCP(void) { return out_codepage; }
 
@@ -450,7 +595,9 @@ const struct export con_exports[] = {
 	F(GetStdHandle), F(SetStdHandle), F(GetConsoleMode), F(SetConsoleMode),
 	F(WriteConsoleW), F(WriteConsoleA), F(ReadConsoleW), F(ReadConsoleA),
 	F(ReadConsoleInputW), { "ReadConsoleInputA", ReadConsoleInputW },
-	F(GetNumberOfConsoleInputEvents), F(FlushConsoleInputBuffer),
+	F(PeekConsoleInputW), { "PeekConsoleInputA", PeekConsoleInputW },
+	F(FillConsoleOutputCharacterA), F(FillConsoleOutputCharacterW),
+	F(FillConsoleOutputAttribute), F(GetNumberOfConsoleInputEvents), F(FlushConsoleInputBuffer),
 	F(GetConsoleScreenBufferInfo), F(SetConsoleTextAttribute),
 	F(SetConsoleCursorPosition), F(GetConsoleCursorInfo),
 	F(SetConsoleCursorInfo), F(GetConsoleCP), F(GetConsoleOutputCP),

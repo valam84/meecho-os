@@ -19,6 +19,12 @@ child(int argc, char **argv)
 			printf("<%s>", argv[i]);
 		return argc;
 	}
+	if (!strcmp(argv[2], "read")) {
+		FILE *f = fopen(argv[3], "r");
+
+		puts(f != NULL ? "opened" : "refused");
+		return 0;
+	}
 	if (!strcmp(argv[2], "env")) {
 		printf("%s %s", getenv("GIVEN") ? getenv("GIVEN") : "-",
 		    getenv("PATH") ? "path" : "-");

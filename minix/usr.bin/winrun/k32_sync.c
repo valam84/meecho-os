@@ -239,7 +239,8 @@ ready(struct object *o)
 
 	switch (o->kind) {
 	case H_PROCESS:	return reap(o, 0);
-	case H_FILE:	return poll(&p, 1, 0) != 0;
+	case H_FILE:	return (o->fd == 0 && key_waits()) ||
+			    poll(&p, 1, 0) != 0;
 	case H_EVENT: case H_MUTEX: case H_SEMAPHORE:
 		return o->signalled > 0 ? 1 : -1;
 	default:	return 1;

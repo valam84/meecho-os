@@ -103,6 +103,7 @@ create_file(const char *name, u32 access, u32 how, u32 flags)
 	}
 	o = new_object(H_FILE);
 	o->fd = fd;
+	o->name = full_path(name);
 	o->append = (access & 4) && !(access & 0x40000002);
 	if (flags & 0x04000000)
 		o->path = path;
@@ -756,11 +757,51 @@ GetLongPathNameW(const wc *name, wc *buf, u32 room)
 }
 
 /* The volume with the file's name: \\?\C:\... */
+static char *
+final_path(HANDLE h, u32 flags)
+{
+	struct object *o = object_of(h, H_FILE);
+	char *path, *real, *win, *out;
+
+	if (o == NULL)
+		return NULL;
+	if (o->name == NULL || (flags & 7) != 0) {
+		fail(ERROR_NOT_SUPPORTED);
+		return NULL;
+	}
+	path = unix_path(o->name);
+	real = realpath(path, NULL);
+	free(path);
+	if (real == NULL) {
+		fail_errno();
+		return NULL;
+	}
+	win = win_path(real);
+	free(real);
+	if (asprintf(&out, "\\\\?\\%s", win) < 0)
+		die("out of memory");
+	free(win);
+	return out;
+}
+
+static W u32
+GetFinalPathNameByHandleA(HANDLE h, char *buf, u32 room, u32 flags)
+{
+	char *p = final_path(h, flags);
+	u32 r = p != NULL ? give(p, buf, room) : 0;
+
+	free(p);
+	return r;
+}
+
 static W u32
 GetFinalPathNameByHandleW(HANDLE h, wc *buf, u32 room, u32 flags)
 {
-	fail(ERROR_NOT_SUPPORTED);
-	return 0;
+	char *p = final_path(h, flags);
+	u32 r = p != NULL ? give16(p, buf, room) : 0;
+
+	free(p);
+	return r;
 }
 
 static const char *
@@ -1135,6 +1176,17 @@ MapViewOfFile(HANDLE h, u32 access, u32 high, u32 low, u64 size)
 	return v->addr;
 }
 
+/* With an address of the caller's choice: only where it has none. */
+static W void *
+MapViewOfFileEx(HANDLE h, u32 access, u32 high, u32 low, u64 size, void *where)
+{
+	if (where != NULL) {
+		fail(ERROR_INVALID_ADDRESS);
+		return NULL;
+	}
+	return MapViewOfFile(h, access, high, low, size);
+}
+
 static W BOOL
 FlushViewOfFile(const void *addr, u64 size)
 {
@@ -1312,14 +1364,14 @@ const struct export file_exports[] = {
 	F(SetCurrentDirectoryA), F(SetCurrentDirectoryW), F(GetFullPathNameA),
 	F(GetFullPathNameW), F(GetLongPathNameW),
 	{ "GetShortPathNameW", GetLongPathNameW },
-	F(GetFinalPathNameByHandleW), F(GetTempPathA), F(GetTempPathW),
+	F(GetFinalPathNameByHandleA), F(GetFinalPathNameByHandleW), F(GetTempPathA), F(GetTempPathW),
 	F(GetTempFileNameA), F(GetTempFileNameW), F(GetDiskFreeSpaceExA),
 	F(GetDiskFreeSpaceExW), F(GetDiskFreeSpaceW), F(GetLogicalDrives),
 	F(GetLogicalDriveStringsW), F(GetDriveTypeA), F(GetDriveTypeW),
 	F(GetVolumeInformationA), F(GetVolumeInformationW), F(CreatePipe),
 	F(PeekNamedPipe), F(DuplicateHandle), F(SetHandleInformation),
 	F(GetHandleInformation), F(CreateFileMappingA), F(CreateFileMappingW),
-	F(MapViewOfFile), F(FlushViewOfFile), F(UnmapViewOfFile),
+	F(MapViewOfFile), F(MapViewOfFileEx), F(FlushViewOfFile), F(UnmapViewOfFile),
 	F(FindFirstFileA), F(FindFirstFileW), F(FindFirstFileExA),
 	F(FindFirstFileExW), F(FindNextFileA), F(FindNextFileW), F(FindClose),
 	F(FindFirstStreamW), F(AreFileApisANSI), F(SetFileApisToOEM),

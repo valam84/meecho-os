@@ -164,6 +164,7 @@ main(int argc, char **argv, char **envp)
 	put_string(params + 0x60, the_program->path);
 	put_string(params + 0x70, command_line);
 
+	TRACE("starts");
 	notify_modules(1);
 	if (the_program->entry == 0)
 		die("no entry point");

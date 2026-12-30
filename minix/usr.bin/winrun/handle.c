@@ -108,6 +108,7 @@ let_go(struct object *o)
 		find_close(o->find);
 	if (o->kind == H_PROCESS && !o->done)
 		(void)waitpid(o->pid, NULL, WNOHANG);
+	free(o->name);
 	free(o);
 }
 

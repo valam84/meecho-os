@@ -1,6 +1,6 @@
 /*
  * The C library of winrun, seen from a Windows program.  Everything printed
- * is the same on Windows; run.sh compares it with expected/crt.txt.
+ * is the same on Windows; run.py compares it with expected/crt.txt.
  */
 #include <ctype.h>
 #include <direct.h>

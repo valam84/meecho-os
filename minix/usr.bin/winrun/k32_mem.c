@@ -289,6 +289,17 @@ GlobalMemoryStatusEx(u8 *m)
 	return 1;
 }
 
+/* The same, less the last field, with the sizes in 64 bits all along. */
+static W void
+GlobalMemoryStatus(u8 *m)
+{
+	u8 ex[64];
+
+	GlobalMemoryStatusEx(ex);
+	memcpy(m, ex, 56);
+	FIELD(u32, m, 0) = 56;
+}
+
 const struct export mem_exports[] = {
 	F(GetProcessHeap), F(HeapCreate), F(HeapDestroy), F(HeapAlloc),
 	F(HeapFree), F(HeapReAlloc), F(HeapSize), F(HeapValidate),
@@ -300,5 +311,6 @@ const struct export mem_exports[] = {
 	F(GlobalLock), F(GlobalUnlock), F(VirtualAlloc), F(VirtualFree),
 	F(VirtualProtect), F(VirtualQuery), F(FlushInstructionCache),
 	F(GetLargePageMinimum), F(GlobalMemoryStatusEx),
+	F(GlobalMemoryStatus),
 	END
 };

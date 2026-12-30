@@ -131,7 +131,7 @@ def steps(m):
 	m.type("server() { for S in $(grep 'is process' d); do :; done; "
 	    "echo $S; }\n")
 	m.type("clear; displayd -v 2>d& sleep 3; windemo -n 3 -v>w & P=$!; "
-	    "sleep 1; on %d; kill -SEGV $(server); on %d; kill -STOP $P; "
+	    "sleep 1; on %d; sleep 3; kill -SEGV $(server); on %d; kill -STOP $P; "
 	    "wait; echo over\n" % (KEY["x"], KEY["z"]))
 	at = {n: content(n) for n in (1, 2, 3)}
 	body = at[1][0] + 200, at[1][1] + 8	# of the first, bare of text
@@ -198,7 +198,7 @@ def steps(m):
 	# The server falls; the windows come back to where they were.
 	go(at[1][0] + 20, at[1][1] + 200)
 	m.key("x")
-	time.sleep(.3)
+	time.sleep(1.5)
 	before = m.picture()
 	m.until("it has not fallen", lambda: m.picture() != before, 30)
 	time.sleep(5)

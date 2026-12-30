@@ -148,6 +148,22 @@ do_syscall(struct proc *pr)
 		pr->p_reg.retreg = OK;
 		break;
 
+	case SETGSBASE_INTR:
+		/* Not in the upper half, whatever the processor would allow:
+		 * trap_paranoid tells the kernel's GS from a process's by the
+		 * half it is in. */
+		if (pr->p_reg.di >= USER_VA_END) {
+			pr->p_reg.retreg = (reg_t)EINVAL;
+			break;
+		}
+		set_gsbase(pr, pr->p_reg.di);
+		pr->p_reg.retreg = OK;
+		break;
+
+	case GETGSBASE_INTR:
+		pr->p_reg.retreg = rdmsr(MSR_KERNEL_GS_BASE);
+		break;
+
 	default:
 		/* An IPC call, or a number do_ipc() will turn down. */
 		arch_do_syscall(pr);
@@ -163,7 +179,9 @@ ktrace_entry_class(const struct stackframe_s *frame)
 	case TRAP_SYSCALL:
 		if (frame->retreg == KERVEC_INTR)
 			return KTE_KCALL;
-		if (frame->retreg == SETFSBASE_INTR)
+		if (frame->retreg == SETFSBASE_INTR ||
+		    frame->retreg == SETGSBASE_INTR ||
+		    frame->retreg == GETGSBASE_INTR)
 			return KTE_OTHER;
 		return KTE_IPC;
 	case VEC_PAGE_FAULT:

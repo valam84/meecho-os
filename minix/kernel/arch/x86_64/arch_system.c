@@ -36,11 +36,23 @@ int cpu_nx;
 static struct proc *fsbase_owner;
 static reg_t fsbase_loaded;
 
+/*
+ * The same for the GS base, which waits in MSR_KERNEL_GS_BASE for the SWAPGS
+ * on the way out.  Here zero proves something: every base that loading a
+ * selector can bring in is zero too (protect.c), so a register that was left
+ * at zero is still zero.  Almost all processes are of that kind, and
+ * switching between them costs no WRMSR.
+ */
+static struct proc *gsbase_owner;
+static reg_t gsbase_loaded;
+
 static void
-forget_fsbase(struct proc *p)
+forget_segbases(struct proc *p)
 {
 	if (fsbase_owner == p)
 		fsbase_owner = NULL;
+	if (gsbase_owner == p)
+		gsbase_owner = NULL;
 }
 
 /* SETFSBASE_INTR: a process, or libc on its behalf, sets its TLS pointer. */
@@ -50,12 +62,23 @@ set_fsbase(struct proc *p, reg_t base)
 	p->p_seg.p_fsbase = base;
 }
 
-/* fork: the thread pointer came with p_seg; the slot is a new process's. */
+/* SETGSBASE_INTR.  Forgotten even if the value is the old one: a process that
+ * has loaded a selector asks for the base it had. */
+void
+set_gsbase(struct proc *p, reg_t base)
+{
+	p->p_seg.p_gsbase = base;
+	if (gsbase_owner == p)
+		gsbase_owner = NULL;
+}
+
+/* fork: both bases came with p_seg; the slot is a new process's. */
 void
 arch_copy_tls(struct proc *dst, const struct proc *src)
 {
 	assert(dst->p_seg.p_fsbase == src->p_seg.p_fsbase);
-	forget_fsbase(dst);
+	assert(dst->p_seg.p_gsbase == src->p_seg.p_gsbase);
+	forget_segbases(dst);
 }
 
 /*===========================================================================*
@@ -74,7 +97,8 @@ arch_proc_reset(struct proc *pr)
 		pr->p_seg.fpu_state = NULL;
 
 	pr->p_seg.p_fsbase = 0;
-	forget_fsbase(pr);
+	pr->p_seg.p_gsbase = 0;
+	forget_segbases(pr);
 
 	/* A zero trapno also makes the first way out an IRET, which loads
 	 * rcx and r11 where SYSRET would not. */
@@ -276,6 +300,13 @@ arch_finish_switch_to_user(void)
 		wrmsr(MSR_FS_BASE, p->p_seg.p_fsbase);
 		fsbase_owner = p;
 		fsbase_loaded = p->p_seg.p_fsbase;
+	}
+
+	if (gsbase_loaded != p->p_seg.p_gsbase ||
+	    (gsbase_loaded != 0 && gsbase_owner != p)) {
+		wrmsr(MSR_KERNEL_GS_BASE, p->p_seg.p_gsbase);
+		gsbase_owner = p;
+		gsbase_loaded = p->p_seg.p_gsbase;
 	}
 
 	return p;

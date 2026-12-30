@@ -24,6 +24,9 @@
 #if defined(__aarch64__)
 			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
 #endif
+#if defined(__x86_64__)
+			radeon ---644 0 0 etc/system.conf.d/radeon
+#endif
 		$
 		ssh d--755 0 0
 			sshd_config ---644 0 0 etc/sshd_config

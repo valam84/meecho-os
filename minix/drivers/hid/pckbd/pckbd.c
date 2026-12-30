@@ -25,9 +25,10 @@ static int aux_irq_hook_id = -1;
 
 static int kbd_state = 0;
 
-static unsigned char aux_bytes[3];
+static unsigned char aux_bytes[4];
 static unsigned char aux_state = 0;
 static int aux_counter = 0;
+static int aux_packet = 3;	/* bytes in a packet; 4 with a wheel */
 static int aux_available = 0;
 
 static void pckbd_leds(unsigned int);
@@ -254,6 +255,36 @@ aux_cmd(int cmd)
 }
 
 /*
+ * A PS/2 mouse tells of its wheel only when asked by the sequence Microsoft
+ * made up for it: three sample rates, after which its type is 3, not 0, and
+ * a packet has a fourth byte.  One without a wheel takes the rates as rates.
+ */
+static int
+aux_has_wheel(void)
+{
+	static const int knock[] = { DEV_RATE, 200, DEV_RATE, 100,
+	    DEV_RATE, 80, DEV_IDENTIFY };
+	u32_t status, byte;
+	spin_t spin;
+	int wheel = FALSE;
+	unsigned i;
+
+	for (i = 0; i < __arraycount(knock); i++)
+		if (aux_cmd(knock[i]) != OK)
+			return FALSE;
+	SPIN_FOR(&spin, KBC_AUX_TIME) {
+		if (sys_inb(KB_STATUS, &status) != OK)
+			break;
+		if (!(status & KB_OUT_FULL))
+			continue;
+		if (sys_inb(KEYBD, &byte) == OK)
+			wheel = (status & KB_AUX_BYTE) && byte == 3;
+		break;
+	}
+	return wheel;
+}
+
+/*
  * Wait at most one second for a byte from the keyboard or the controller.
  * Return -1 if none comes.
  */
@@ -362,8 +393,13 @@ kb_init(void)
 	if (aux_available != 0) {
 		/* Enable the AUX device. */
 		kbc_cmd0(KBC_EN_AUX);
-		if (aux_cmd(DEV_DEFAULTS) != OK || aux_cmd(DEV_ENABLE) != OK)
+		if (aux_cmd(DEV_DEFAULTS) != OK)
 			aux_available = 0;
+		else {
+			aux_packet = aux_has_wheel() ? 4 : 3;
+			if (aux_cmd(DEV_ENABLE) != OK)
+				aux_available = 0;
+		}
 	}
 
 	/*
@@ -438,7 +474,7 @@ kbdaux_process(unsigned char scode)
 
 	aux_bytes[aux_counter++] = scode;
 
-	if (aux_counter < 3)
+	if (aux_counter < aux_packet)
 		return; /* need more first */
 
 	aux_counter = 0;
@@ -462,6 +498,12 @@ kbdaux_process(unsigned char scode)
 			    INPUT_FLAG_REL);
 		}
 	}
+
+	/* The wheel: PS/2 counts towards the user, HID away from them. */
+	if (aux_packet == 4 && aux_bytes[3] != 0)
+		inputdriver_send_event(TRUE /*mouse*/, INPUT_PAGE_GD,
+		    INPUT_GD_WHEEL, -(int)(signed char)aux_bytes[3],
+		    INPUT_FLAG_REL);
 
 	/* Send an event for each button state change. */
 	for (press = 0; press <= 1; press++) {

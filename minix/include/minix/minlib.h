@@ -23,6 +23,13 @@ const char *servxfile(const char *file);
 void read_tsc(u32_t *hi, u32_t *lo);
 void read_tsc_64(u64_t *t);
 
+/*
+ * Nanoseconds since the system started, by the free-running counter and
+ * without asking anybody: CLOCK_MONOTONIC, for programs and services alike.
+ * -1 if the kernel does not say how fast the counter runs.
+ */
+int minix_monotonic_ns(u64_t *ns);
+
 /* return values for fsversion */
 #define FSVERSION_MFS1		0x00001
 #define FSVERSION_MFS2		0x00002

@@ -1,0 +1,10 @@
+[package]
+name = "displayd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meecho-display-proto = { path = "../proto" }
+meecho-raster = { path = "../raster" }
+meecho-sys = { path = "../sys" }

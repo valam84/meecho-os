@@ -118,11 +118,20 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   `pci_get_bar64()`. Стенд — `qemu-screen.py usb-bios usb-uefi`.
 - **`poweroff` — ACPI** (`kernel/arch/x86_64/acpi.c`): таблицы читаются на
   загрузке, байткод не исполняется.
+- **Графика ПК — `minix/rust`: `displayd`, экранный сервер, и `windemo`,
+  пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
+  собирается без них). Протокол — `proto/src/lib.rs`, экран —
+  `FBIOC_ATTACH/PRESENT/SHOWN` (`fb_ioc.h`). Rust собирает `port/rust/cargo`:
+  `std` полная, потоков нет, LTO нет. Запуск из консоли —
+  `displayd & sleep 1; windemo`, выход — Ctrl-Alt-Backspace. Стенд —
+  `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по
+  счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
 - Нет: контроллеров до USB 3, дисков USB, NVMe, сети, IOAPIC/SMP, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
-UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск» и «x86_64:
-клавиатура USB и выключение питания».
+UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск»,
+«x86_64: клавиатура USB и выключение питания» и «x86_64: программы на Rust и
+экранный сервер».
 
 **Этапы 0–7 пройдены целиком** (5.4, `readclock`, закрыта как 7.1): система
 доходит до приглашения `login:`, отвечает на команды в шелле, время идёт от

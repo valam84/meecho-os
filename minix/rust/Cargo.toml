@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["proto", "raster", "sys", "client", "displayd", "windemo"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

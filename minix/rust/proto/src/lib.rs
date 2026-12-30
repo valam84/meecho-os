@@ -1,0 +1,374 @@
+//! The display protocol: what a program and the display server say to each
+//! other over a Unix stream socket.
+//!
+//! Every message is 32 bytes, little-endian, in both directions:
+//!
+//! ```text
+//!  0  u16  kind       which message; events have bit 7 set
+//!  2  u16  0          must be sent as zero, is ignored by the reader
+//!  4  u32  id         the surface or the buffer it is about
+//!  8  u64  time       microseconds of CLOCK_MONOTONIC, or a sequence number
+//! 16  i32  a[4]       the rest, by kind
+//! ```
+//!
+//! One size means that neither side has to allocate, to look for the end of a
+//! message or to keep half of a parsed one: a read is cut into 32-byte pieces
+//! and a piece is an enum, by value.
+//!
+//! **Versions.**  The first message of a client is `Hello` with the version it
+//! speaks, and the server's answer is `Welcome` with its own.  A different
+//! `MAJOR` is refused.  Within one, kinds and trailing fields are only added:
+//! a client ignores an event it does not know (`Event::decode` gives `None`),
+//! and does not send what a server with a smaller `MINOR` does not know, for
+//! an unknown request is an error.
+//!
+//! **Surfaces and buffers.**  A client names its surfaces and buffers itself.
+//! A buffer is a `memfd_create(2)` object sent along with `CreateBuffer`
+//! (SCM_RIGHTS) and sealed against shrinking, so that the server never touches
+//! memory that has gone.  The client draws into a buffer, tells what has
+//! changed with `Damage`, in the buffer's pixels, and shows it with `Commit`.
+//! From then until `Released` the server may read it at any moment.
+//! `Shown` tells that a commit has reached the screen and when: a client that
+//! animates draws its next frame then, and never faster than the screen.
+//!
+//! **Input.**  Events are for the surface they name and carry the time at
+//! which the device gave them.  The keyboard belongs to the surface under the
+//! pointer; over the background, to the last one there was.  When `Focus` is
+//! lost all keys count as released, and no `Key` tells so.  While a button is
+//! held the pointer stays with the surface it was pressed on.
+#![no_std]
+
+pub const MAGIC: u32 = u32::from_le_bytes(*b"MEEC");
+pub const MAJOR: u32 = 1;
+pub const MINOR: u32 = 0;
+
+/// Bytes of a message.
+pub const SIZE: usize = 32;
+pub type Wire = [u8; SIZE];
+
+/// Where the server listens unless `MEECHO_DISPLAY` says otherwise.
+pub const SOCKET: &str = "/var/run/display";
+pub const SOCKET_ENV: &str = "MEECHO_DISPLAY";
+
+/// Pixels are 32-bit words, 0xAARRGGBB; the numbers are DRM's.
+pub const FORMAT_XRGB8888: u32 = 0x3432_5258;
+/// With alpha, the colours already multiplied by it.
+pub const FORMAT_ARGB8888: u32 = 0x3432_5241;
+
+/// Modifiers, a set of bits.
+pub mod mods {
+    pub const SHIFT: u32 = 1;
+    pub const CTRL: u32 = 2;
+    pub const ALT: u32 = 4;
+    pub const SUPER: u32 = 8;
+    pub const CAPS_LOCK: u32 = 16;
+    pub const NUM_LOCK: u32 = 32;
+}
+
+pub mod button {
+    pub const LEFT: u32 = 1;
+    pub const RIGHT: u32 = 2;
+    pub const MIDDLE: u32 = 3;
+}
+
+/// Pointer positions are in 1/256 of a pixel.
+pub const SUBPIXEL: i32 = 256;
+/// A notch of a wheel; a finer device sends parts of it.
+pub const NOTCH: i32 = 120;
+
+/// Why the server hangs up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Fault {
+    /// No `Hello`, a second one, or another major version.
+    Version = 1,
+    /// A request the server does not know.
+    Request = 2,
+    /// A surface or buffer that is not there, or is there already.
+    Object = 3,
+    /// A size, a format or a descriptor that cannot be a buffer.
+    Buffer = 4,
+    /// More surfaces or buffers than a client may have.
+    Limit = 5,
+}
+
+impl Fault {
+    pub fn from_code(code: u32) -> Option<Fault> {
+        [Fault::Version, Fault::Request, Fault::Object, Fault::Buffer, Fault::Limit]
+            .into_iter()
+            .find(|f| *f as u32 == code)
+    }
+}
+
+/// From a client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    Hello { magic: u32, major: u32, minor: u32 },
+    /// The server chooses the place; the size is the one the client wants.
+    CreateSurface { surface: u32, width: u32, height: u32 },
+    DestroySurface { surface: u32 },
+    /// One descriptor comes with it.  `stride` is in bytes.
+    CreateBuffer { buffer: u32, width: u32, height: u32, stride: u32, format: u32 },
+    DestroyBuffer { buffer: u32 },
+    /// Changed since the last `Commit`; a commit without any is all new.
+    Damage { surface: u32, x: i32, y: i32, width: i32, height: i32 },
+    /// `seq` comes back in `Shown`.
+    Commit { surface: u32, buffer: u32, seq: u64 },
+}
+
+/// From the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// `refresh` is in thousandths of a hertz, 0 if nobody knows.
+    Welcome { major: u32, minor: u32, width: u32, height: u32, refresh: u32 },
+    /// The last thing a client hears.
+    Error { fault: u32, object: u32 },
+    /// The size the surface should have; it has it when the client commits it.
+    Resize { surface: u32, width: u32, height: u32 },
+    Released { buffer: u32 },
+    /// `period` is what a frame lasts, in microseconds.
+    Shown { surface: u32, seq: u64, time: u64, period: u32 },
+    Focus { surface: u32, time: u64, gained: bool, mods: u32 },
+    /// Where the pointer is on the surface, and how far it has moved.  The
+    /// first one tells that it has come.
+    PointerMove { surface: u32, time: u64, x: i32, y: i32, dx: i32, dy: i32 },
+    PointerLeave { surface: u32, time: u64 },
+    Button { surface: u32, time: u64, button: u32, pressed: bool, x: i32, y: i32 },
+    /// In 1/120 of a notch: `dy` > 0 away from the user, `dx` > 0 to the right.
+    Wheel { surface: u32, time: u64, dx: i32, dy: i32 },
+    /// `key` is the USB HID usage: page << 16 | code.  Layouts are the
+    /// client's.
+    Key { surface: u32, time: u64, key: u32, pressed: bool, mods: u32 },
+}
+
+struct Raw {
+    kind: u16,
+    id: u32,
+    time: u64,
+    a: [i32; 4],
+}
+
+impl Raw {
+    fn put(self) -> Wire {
+        let mut w = [0; SIZE];
+        w[0..2].copy_from_slice(&self.kind.to_le_bytes());
+        w[4..8].copy_from_slice(&self.id.to_le_bytes());
+        w[8..16].copy_from_slice(&self.time.to_le_bytes());
+        for (i, v) in self.a.iter().enumerate() {
+            w[16 + i * 4..20 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        w
+    }
+
+    fn get(w: &Wire) -> Raw {
+        let u32_at = |i: usize| u32::from_le_bytes([w[i], w[i + 1], w[i + 2], w[i + 3]]);
+        Raw {
+            kind: u16::from_le_bytes([w[0], w[1]]),
+            id: u32_at(4),
+            time: u32_at(8) as u64 | (u32_at(12) as u64) << 32,
+            a: [16, 20, 24, 28].map(|i| u32_at(i) as i32),
+        }
+    }
+}
+
+const HELLO: u16 = 0x01;
+const CREATE_SURFACE: u16 = 0x02;
+const DESTROY_SURFACE: u16 = 0x03;
+const CREATE_BUFFER: u16 = 0x04;
+const DESTROY_BUFFER: u16 = 0x05;
+const DAMAGE: u16 = 0x06;
+const COMMIT: u16 = 0x07;
+
+const WELCOME: u16 = 0x81;
+const ERROR: u16 = 0x82;
+const RESIZE: u16 = 0x83;
+const RELEASED: u16 = 0x84;
+const SHOWN: u16 = 0x85;
+const FOCUS: u16 = 0x86;
+const POINTER_MOVE: u16 = 0x87;
+const POINTER_LEAVE: u16 = 0x88;
+const BUTTON: u16 = 0x89;
+const WHEEL: u16 = 0x8a;
+const KEY: u16 = 0x8b;
+// 0x90 to 0x9f are kept for touch and gestures.
+
+impl Request {
+    pub fn encode(&self) -> Wire {
+        let raw = |kind, id, time, a| Raw { kind, id, time, a }.put();
+        match *self {
+            Request::Hello { magic, major, minor } => {
+                raw(HELLO, magic, 0, [major as i32, minor as i32, 0, 0])
+            }
+            Request::CreateSurface { surface, width, height } => {
+                raw(CREATE_SURFACE, surface, 0, [width as i32, height as i32, 0, 0])
+            }
+            Request::DestroySurface { surface } => raw(DESTROY_SURFACE, surface, 0, [0; 4]),
+            Request::CreateBuffer { buffer, width, height, stride, format } => raw(
+                CREATE_BUFFER,
+                buffer,
+                0,
+                [width as i32, height as i32, stride as i32, format as i32],
+            ),
+            Request::DestroyBuffer { buffer } => raw(DESTROY_BUFFER, buffer, 0, [0; 4]),
+            Request::Damage { surface, x, y, width, height } => {
+                raw(DAMAGE, surface, 0, [x, y, width, height])
+            }
+            Request::Commit { surface, buffer, seq } => {
+                raw(COMMIT, surface, seq, [buffer as i32, 0, 0, 0])
+            }
+        }
+    }
+
+    /// `None`: not a request of this version.
+    pub fn decode(w: &Wire) -> Option<Request> {
+        let Raw { kind, id, time, a } = Raw::get(w);
+        let [a0, a1, a2, a3] = a.map(|v| v as u32);
+        Some(match kind {
+            HELLO => Request::Hello { magic: id, major: a0, minor: a1 },
+            CREATE_SURFACE => Request::CreateSurface { surface: id, width: a0, height: a1 },
+            DESTROY_SURFACE => Request::DestroySurface { surface: id },
+            CREATE_BUFFER => {
+                Request::CreateBuffer { buffer: id, width: a0, height: a1, stride: a2, format: a3 }
+            }
+            DESTROY_BUFFER => Request::DestroyBuffer { buffer: id },
+            DAMAGE => Request::Damage { surface: id, x: a[0], y: a[1], width: a[2], height: a[3] },
+            COMMIT => Request::Commit { surface: id, buffer: a0, seq: time },
+            _ => return None,
+        })
+    }
+}
+
+impl Event {
+    pub fn encode(&self) -> Wire {
+        let raw = |kind, id, time, a| Raw { kind, id, time, a }.put();
+        match *self {
+            Event::Welcome { major, minor, width, height, refresh } => raw(
+                WELCOME,
+                0,
+                refresh as u64,
+                [major as i32, minor as i32, width as i32, height as i32],
+            ),
+            Event::Error { fault, object } => raw(ERROR, object, 0, [fault as i32, 0, 0, 0]),
+            Event::Resize { surface, width, height } => {
+                raw(RESIZE, surface, 0, [width as i32, height as i32, 0, 0])
+            }
+            Event::Released { buffer } => raw(RELEASED, buffer, 0, [0; 4]),
+            Event::Shown { surface, seq, time, period } => {
+                raw(SHOWN, surface, time, [seq as i32, (seq >> 32) as i32, period as i32, 0])
+            }
+            Event::Focus { surface, time, gained, mods } => {
+                raw(FOCUS, surface, time, [gained as i32, mods as i32, 0, 0])
+            }
+            Event::PointerMove { surface, time, x, y, dx, dy } => {
+                raw(POINTER_MOVE, surface, time, [x, y, dx, dy])
+            }
+            Event::PointerLeave { surface, time } => raw(POINTER_LEAVE, surface, time, [0; 4]),
+            Event::Button { surface, time, button, pressed, x, y } => {
+                raw(BUTTON, surface, time, [button as i32, pressed as i32, x, y])
+            }
+            Event::Wheel { surface, time, dx, dy } => raw(WHEEL, surface, time, [dx, dy, 0, 0]),
+            Event::Key { surface, time, key, pressed, mods } => {
+                raw(KEY, surface, time, [key as i32, pressed as i32, mods as i32, 0])
+            }
+        }
+    }
+
+    /// `None`: an event of a later version, to be passed over.
+    pub fn decode(w: &Wire) -> Option<Event> {
+        let Raw { kind, id, time, a } = Raw::get(w);
+        let [a0, a1, a2, a3] = a.map(|v| v as u32);
+        Some(match kind {
+            WELCOME => {
+                Event::Welcome { major: a0, minor: a1, width: a2, height: a3, refresh: time as u32 }
+            }
+            ERROR => Event::Error { fault: a0, object: id },
+            RESIZE => Event::Resize { surface: id, width: a0, height: a1 },
+            RELEASED => Event::Released { buffer: id },
+            SHOWN => {
+                Event::Shown { surface: id, seq: a0 as u64 | (a1 as u64) << 32, time, period: a2 }
+            }
+            FOCUS => Event::Focus { surface: id, time, gained: a0 != 0, mods: a1 },
+            POINTER_MOVE => {
+                Event::PointerMove { surface: id, time, x: a[0], y: a[1], dx: a[2], dy: a[3] }
+            }
+            POINTER_LEAVE => Event::PointerLeave { surface: id, time },
+            BUTTON => Event::Button {
+                surface: id,
+                time,
+                button: a0,
+                pressed: a1 != 0,
+                x: a[2],
+                y: a[3],
+            },
+            WHEEL => Event::Wheel { surface: id, time, dx: a[0], dy: a[1] },
+            KEY => Event::Key { surface: id, time, key: a0, pressed: a1 != 0, mods: a2 },
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_request_survives_the_wire() {
+        let all = [
+            Request::Hello { magic: MAGIC, major: 1, minor: 7 },
+            Request::CreateSurface { surface: 9, width: 640, height: 480 },
+            Request::DestroySurface { surface: u32::MAX },
+            Request::CreateBuffer {
+                buffer: 3,
+                width: 1920,
+                height: 1080,
+                stride: 7680,
+                format: FORMAT_ARGB8888,
+            },
+            Request::DestroyBuffer { buffer: 3 },
+            Request::Damage { surface: 1, x: -5, y: 6, width: 7, height: i32::MAX },
+            Request::Commit { surface: 1, buffer: 3, seq: u64::MAX - 1 },
+        ];
+        for r in all {
+            assert_eq!(Request::decode(&r.encode()), Some(r));
+            assert_eq!(Event::decode(&r.encode()), None);
+        }
+    }
+
+    #[test]
+    fn every_event_survives_the_wire() {
+        let (surface, time) = (7, 0x0123_4567_89ab_cdef);
+        let all = [
+            Event::Welcome { major: 1, minor: 0, width: 1920, height: 1080, refresh: 59_940 },
+            Event::Error { fault: 3, object: 12 },
+            Event::Resize { surface, width: 5, height: 6 },
+            Event::Released { buffer: 2 },
+            Event::Shown { surface, seq: 1 << 40 | 3, time, period: 16_667 },
+            Event::Focus { surface, time, gained: true, mods: mods::ALT },
+            Event::PointerMove { surface, time, x: -256, y: 512, dx: -3, dy: 4 },
+            Event::PointerLeave { surface, time },
+            Event::Button { surface, time, button: 1, pressed: true, x: 1, y: -2 },
+            Event::Wheel { surface, time, dx: -NOTCH, dy: NOTCH },
+            Event::Key { surface, time, key: 7 << 16 | 4, pressed: false, mods: 3 },
+        ];
+        for e in all {
+            assert_eq!(Event::decode(&e.encode()), Some(e));
+            assert_eq!(Request::decode(&e.encode()), None);
+        }
+    }
+
+    /// The layout is a promise to programs already built: it is spelled out.
+    #[test]
+    fn layout() {
+        let w = Event::Key { surface: 0x11, time: 0x2233, key: 0x7_0004, pressed: true, mods: 2 };
+        let mut want = [0u8; SIZE];
+        want[0] = 0x8b;
+        want[4] = 0x11;
+        want[8] = 0x33;
+        want[9] = 0x22;
+        want[16] = 4;
+        want[18] = 7;
+        want[20] = 1;
+        want[24] = 2;
+        assert_eq!(w.encode(), want);
+    }
+}

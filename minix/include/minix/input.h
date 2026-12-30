@@ -28,7 +28,8 @@ struct input_event {
 	int32_t value;			/* event value */
 	uint16_t flags;			/* event flags (INPUT_FLAG_) */
 	uint16_t devid;			/* identifier of source device */
-	uint32_t rsvd[2];		/* reserved for a future timestamp */
+	uint32_t time[2];		/* when it came: microseconds of
+					 * CLOCK_MONOTONIC, low word first */
 };
 
 /* Event pages. */

@@ -10,7 +10,8 @@
  * screen's memory, which is mapped write-combining: fast to write in long
  * runs, very slow to read.  So the driver keeps a copy of what the screen
  * shows, compares each row with it, and writes only the run of pixels that
- * changed.  The buffers are XRGB8888 whatever the screen's own format is.
+ * changed.  A display server gives rectangles of one frame instead
+ * (FBIOC_ATTACH).  The buffers are XRGB8888 whatever the screen's own format is.
  *
  * RS lets this driver map the screen's memory by the "simple-framebuffer"
  * line of its entry in system.conf, the name AArch64 device trees have for
@@ -20,6 +21,7 @@
 #include <minix/chardriver.h>
 #include <minix/drivers.h>
 #include <minix/fb.h>
+#include <minix/minlib.h>
 #include <minix/param.h>
 #include <minix/sysutil.h>
 #include <minix/vm.h>
@@ -58,6 +60,13 @@ static uint32_t *shadow;
 static int nbuf;
 static int shown;		/* the buffer on the screen */
 static endpoint_t owner = NONE;	/* the process that mapped the buffers */
+
+/* FBIOC_ATTACH: the owner draws into one buffer, the last. */
+#define ATTACH_BUF	(FB_MAX_BUFFERS - 1)
+static int attached;
+static struct fb_shown last;	/* the last frame shown */
+static uint64_t told;		/* the one the owner has been told of */
+static endpoint_t selector = NONE;	/* waits for the next */
 
 /*
  * For each buffer, the rows in which the screen has changed since that
@@ -127,30 +136,34 @@ put_run(const uint32_t *src, unsigned y, unsigned x0, unsigned x1)
 	}
 }
 
-/* Rows y0..y1-1 of a buffer to the screen: what differs from it. */
+/*
+ * Pixels x0..x1-1 of rows y0..y1-1 of a buffer to the screen: what differs
+ * from it.
+ */
 static void
-copy_rows(int b, unsigned y0, unsigned y1)
+copy_rect(int b, unsigned x0, unsigned x1, unsigned y0, unsigned y1)
 {
 	const uint32_t *src;
 	uint32_t *was;
-	unsigned y, x0, x1, lo = height, hi = 0;
+	unsigned y, l, r, lo = height, hi = 0;
 	int c;
 
 	for (y = y0; y < y1; y++) {
 		src = buf[b] + (size_t)y * width;
 		was = shadow + (size_t)y * width;
-		if (memcmp(src, was, stride) == 0)
+		if (memcmp(src + x0, was + x0, (x1 - x0) * sizeof(*src)) == 0)
 			continue;
-		for (x0 = 0; src[x0] == was[x0]; x0++)
-			;
-		for (x1 = width; src[x1 - 1] == was[x1 - 1]; x1--)
-			;
-		memcpy(was + x0, src + x0, (x1 - x0) * sizeof(*src));
 		/*
-		 * From the copy: a compositor may be drawing in the buffer
-		 * already, and the copy has to say what the screen got.
+		 * The ends are looked for by the same buffer that may be
+		 * drawn in already: the bounds hold whatever is found there.
 		 */
-		put_run(was, y, x0, x1);
+		for (l = x0; l < x1 && src[l] == was[l]; l++)
+			;
+		for (r = x1; r > l && src[r - 1] == was[r - 1]; r--)
+			;
+		memcpy(was + l, src + l, (r - l) * sizeof(*src));
+		/* From the copy, which has to say what the screen got. */
+		put_run(was, y, l, r);
 		lo = MIN(lo, y);
 		hi = y + 1;
 	}
@@ -160,6 +173,12 @@ copy_rows(int b, unsigned y0, unsigned y1)
 	for (c = 0; c < FB_MAX_BUFFERS; c++)
 		if (c != b)
 			span_add(c, lo, hi);
+}
+
+static void
+copy_rows(int b, unsigned y0, unsigned y1)
+{
+	copy_rect(b, 0, width, y0, y1);
 }
 
 static void
@@ -346,6 +365,8 @@ arch_fb_release(int minor)
 	if (minor != 0 || status <= 0)
 		return;
 	owner = NONE;
+	attached = FALSE;
+	selector = NONE;
 	if (shown != 0)
 		show(0, 0, 0);
 }
@@ -363,6 +384,16 @@ arch_fb_read_overlay(int UNUSED(minor), u64_t UNUSED(pos),
 	/* Nothing lies over the frame. */
 }
 
+/* The first n buffers, all or as many as there is memory for. */
+static int
+need_buffers(int n)
+{
+	for (; nbuf < n; nbuf++)
+		if ((buf[nbuf] = alloc_buffer()) == NULL)
+			break;
+	return nbuf;
+}
+
 /* FBIOC_MAP: the buffers into the asker, who owns the screen from now on. */
 static int
 do_map(endpoint_t ep, cp_grant_id_t gid, endpoint_t user_ep)
@@ -374,11 +405,7 @@ do_map(endpoint_t ep, cp_grant_id_t gid, endpoint_t user_ep)
 	if (owner != NONE && owner != user_ep)
 		return EBUSY;
 
-	while (nbuf < FB_MAX_BUFFERS) {
-		if ((buf[nbuf] = alloc_buffer()) == NULL)
-			break;
-		nbuf++;
-	}
+	(void)need_buffers(FB_MAX_BUFFERS);
 
 	memset(&m, 0, sizeof(m));
 	m.width = width;
@@ -418,6 +445,124 @@ do_flip(endpoint_t ep, cp_grant_id_t gid, endpoint_t user_ep)
 		return EINVAL;
 	show((int)f.buf, f.y0, f.y1);
 	return OK;
+}
+
+static uint64_t
+now_us(void)
+{
+	u64_t ns;
+
+	return minix_monotonic_ns(&ns) == 0 ? ns / 1000 : 0;
+}
+
+/*
+ * FBIOC_ATTACH.  The screen has no frame start this driver knows of, so a
+ * frame has reached it when it has been copied: before PRESENT returns.
+ */
+static int
+do_attach(endpoint_t ep, cp_grant_id_t gid, endpoint_t user_ep)
+{
+	struct fb_attach a;
+	void *v;
+
+	if (owner != NONE && owner != user_ep)
+		return EBUSY;
+	if (need_buffers(FB_MAX_BUFFERS) <= ATTACH_BUF)
+		return ENOMEM;
+
+	/* What the last owner left there is not the new one's to see. */
+	memset(buf[ATTACH_BUF], 0, buf_size);
+	span_add(ATTACH_BUF, 0, height);
+
+	v = vm_remap(user_ep, sef_self(), NULL, buf[ATTACH_BUF], buf_size);
+	if (v == MAP_FAILED) {
+		printf("fb: cannot map the frame into %d\n", user_ep);
+		return ENOMEM;
+	}
+
+	memset(&a, 0, sizeof(a));
+	a.addr = (uint64_t)(uintptr_t)v;
+	a.width = width;
+	a.height = height;
+	a.stride = stride;
+	a.format = FB_FORMAT_XRGB8888;
+	owner = user_ep;
+	attached = TRUE;
+	memset(&last, 0, sizeof(last));
+	told = 0;
+	return sys_safecopyto(ep, gid, 0, (vir_bytes)&a, sizeof(a));
+}
+
+/* A part of a rectangle's side that is on the screen: [*lo, *hi). */
+static int
+clip(int32_t pos, uint32_t len, unsigned max, unsigned *lo, unsigned *hi)
+{
+	int64_t end = (int64_t)pos + len;
+
+	*lo = pos < 0 ? 0 : (unsigned)pos;
+	*hi = end < 0 ? 0 : end > max ? max : (unsigned)end;
+	return *lo < *hi;
+}
+
+static int
+do_present(endpoint_t ep, cp_grant_id_t gid, endpoint_t user_ep)
+{
+	static struct fb_present p;
+	unsigned i, x0, x1, y0, y1;
+	int r;
+
+	if (user_ep != owner || !attached)
+		return EPERM;
+	if ((r = sys_safecopyfrom(ep, gid, 0, (vir_bytes)&p, sizeof(p))) != OK)
+		return r;
+	if (p.flags != 0)
+		return EINVAL;
+
+	/* The first one takes the screen over from the console, whole. */
+	if (p.n == 0 || p.n > FB_MAX_RECTS || shown != ATTACH_BUF ||
+	    stale[ATTACH_BUF].lo < stale[ATTACH_BUF].hi)
+		show(ATTACH_BUF, 0, 0);
+	else for (i = 0; i < p.n; i++)
+		if (clip(p.rect[i].x, p.rect[i].w, width, &x0, &x1) &&
+		    clip(p.rect[i].y, p.rect[i].h, height, &y0, &y1))
+			copy_rect(ATTACH_BUF, x0, x1, y0, y1);
+
+	last.seq = p.seq;
+	last.time = now_us();
+	if (selector != NONE) {
+		chardriver_reply_select(selector, 0, CDEV_OP_RD);
+		selector = NONE;
+	}
+	return OK;
+}
+
+static int
+do_shown(endpoint_t ep, cp_grant_id_t gid, endpoint_t user_ep)
+{
+	if (user_ep != owner || !attached)
+		return EPERM;
+	last.now = now_us();
+	told = last.seq;
+	return sys_safecopyto(ep, gid, 0, (vir_bytes)&last, sizeof(last));
+}
+
+/* The frame is the owner's again as soon as PRESENT returns. */
+int
+arch_fb_select(int UNUSED(minor), unsigned int ops, endpoint_t endpt)
+{
+	int ready = 0;
+
+	if (!attached)
+		return EBADF;
+	if (ops & CDEV_OP_WR)
+		ready |= CDEV_OP_WR;
+	if (ops & CDEV_OP_RD) {
+		if (last.seq != told)
+			ready |= CDEV_OP_RD;
+		else if (ops & CDEV_NOTIFY)
+			selector = endpt;
+	}
+	return ready;
 }
 
 static int
@@ -481,6 +626,9 @@ arch_fb_ioctl(int minor, unsigned long request, endpoint_t ep,
 	case FBIOC_MODES:	return do_modes(ep, gid);
 	case FBIOC_SETMODE:	return do_setmode(ep, gid, user_ep);
 	case FBIOC_LOG:		return do_log(ep, gid);
+	case FBIOC_ATTACH:	return do_attach(ep, gid, user_ep);
+	case FBIOC_PRESENT:	return do_present(ep, gid, user_ep);
+	case FBIOC_SHOWN:	return do_shown(ep, gid, user_ep);
 	case FBIOC_CURSOR_MAP:
 	case FBIOC_CURSOR:	return ENODEV;	/* it goes into the frame */
 	default:		return ENOTTY;

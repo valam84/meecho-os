@@ -209,4 +209,68 @@ struct fb_cursor {
 #define FBIOC_CURSOR_MAP	_IOR('V', 0x46, struct fb_cursor_map)
 #define FBIOC_CURSOR		_IOW('V', 0x47, struct fb_cursor)
 
+/*
+ * One frame, shown by its changes: the interface of the display server
+ * (minix/rust/displayd), the same for every driver of a screen - this one,
+ * and one that knows the graphics hardware.  FBIOC_MAP and FBIOC_FLIP above
+ * give out the buffers the screen itself is fed from; here the server draws
+ * into one frame in ordinary memory and says which rectangles of it are new,
+ * and how they reach the screen is the driver's affair.
+ *
+ * FBIOC_ATTACH maps the frame - XRGB8888, its memory the driver's - into the
+ * process that asks, which owns the screen until its last close of the
+ * device.  EBUSY while another process does.  ENOTTY: this driver has no
+ * such interface.
+ *
+ * FBIOC_PRESENT shows the frame as it is now.  The rectangles are what was
+ * drawn since the last one; n of 0, or above FB_MAX_RECTS, is all of it.
+ * They are copied and clipped to the frame, so a wrong one harms nobody.
+ * The call never waits for the screen.  From it until the device is ready
+ * for writing (select, poll) the frame is the driver's, and must not be
+ * drawn into; another PRESENT before that is EAGAIN.
+ *
+ * FBIOC_SHOWN tells of the last frame that has reached the screen: its seq,
+ * when that was, and how long a frame lasts.  "now" is the driver's clock at
+ * the answer; both times are CLOCK_MONOTONIC in microseconds.  The device is
+ * ready for reading when a frame newer than the last answer has been shown.
+ */
+#define FB_CAP_VSYNC	0x1	/* frames change between two refreshes: no tear,
+				 * and SHOWN tells when it was */
+#define FB_CAP_CURSOR	0x2	/* FBIOC_CURSOR_MAP and FBIOC_CURSOR work */
+
+struct fb_attach {
+	uint64_t	addr;		/* the frame, in the caller */
+	uint32_t	width, height;	/* pixels */
+	uint32_t	stride;		/* bytes from one row to the next */
+	uint32_t	format;		/* FB_FORMAT_XRGB8888 */
+	uint32_t	refresh;	/* thousandths of a hertz; 0: not known */
+	uint32_t	caps;		/* FB_CAP_* */
+};
+
+struct fb_rect {
+	int32_t		x, y;
+	uint32_t	w, h;
+};
+
+#define FB_MAX_RECTS	32
+
+struct fb_present {
+	uint64_t	seq;		/* the caller's, growing */
+	uint32_t	n;		/* rectangles below */
+	uint32_t	flags;		/* 0 */
+	struct fb_rect	rect[FB_MAX_RECTS];
+};
+
+struct fb_shown {
+	uint64_t	seq;		/* 0: none yet */
+	uint64_t	time;		/* when it was shown */
+	uint64_t	now;
+	uint32_t	period;		/* microseconds of a frame; 0: unknown */
+	uint32_t	_pad;
+};
+
+#define FBIOC_ATTACH	_IOR('V', 0x48, struct fb_attach)
+#define FBIOC_PRESENT	_IOW('V', 0x49, struct fb_present)
+#define FBIOC_SHOWN	_IOR('V', 0x4a, struct fb_shown)
+
 #endif /* _FB_IOC_H */

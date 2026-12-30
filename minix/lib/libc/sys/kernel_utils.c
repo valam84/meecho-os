@@ -4,13 +4,14 @@
  * this kernel-mapped user information structure.  These routines may be used
  * from both userland and system services, and their accesses are considered to
  * establish part of the userland ABI.  Do not add routines here that are not
- * for retrieval of userland ABI fields (e.g., clock information)!  Also, since
+ * for retrieval of userland ABI fields!  Also, since
  * these functions are MINIX3 specific, their names should contain - preferably
  * be prefixed with - "minix_".
  */
 
 #define _MINIX_SYSTEM
 
+#include <minix/minlib.h>
 #include <sys/cdefs.h>
 #include "namespace.h"
 #include <lib.h>
@@ -59,4 +60,27 @@ minix_get_user_sp(void)
 	 * kinfo structure.  This field will eventually be removed.
 	 */
 	return ki->kinfo->user_sp;
+}
+
+/*
+ * Nanoseconds since the system started, by the free-running counter.  The
+ * kernel says how fast it runs and where it stood; -1 if it does not.
+ */
+int
+minix_monotonic_ns(u64_t *ns)
+{
+	struct minix_kerninfo *ki = _minix_kerninfo;
+	struct kuserinfo *kui;
+	u64_t now, hz;
+
+	if (ki == NULL || !(ki->ki_flags & MINIX_KIF_USERINFO))
+		return -1;
+	kui = ki->kuserinfo;
+	if (!KUSERINFO_HAS_FIELD(kui, kui_frc_base) ||
+	    (hz = kui->kui_frc_hz) == 0)
+		return -1;
+	read_tsc_64(&now);
+	now -= kui->kui_frc_base;
+	*ns = now / hz * 1000000000 + now % hz * 1000000000 / hz;
+	return 0;
 }

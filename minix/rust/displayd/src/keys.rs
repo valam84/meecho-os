@@ -1,0 +1,93 @@
+//! The keyboard: which keys are down, and what they make of the modifiers.
+
+use meecho_display_proto::mods;
+
+/// USB HID usages of the keyboard page.
+pub mod usage {
+    pub const BACKSPACE: u16 = 0x2a;
+    pub const CAPS_LOCK: u16 = 0x39;
+    pub const NUM_LOCK: u16 = 0x53;
+    pub const LEFT_CTRL: u16 = 0xe0;
+    pub const RIGHT_GUI: u16 = 0xe7;
+}
+
+/// A bit for each of the 256 usages there are.
+#[derive(Clone, Copy, Default)]
+pub struct KeySet([u64; 4]);
+
+impl KeySet {
+    /// False if it was there already, or cannot be.
+    pub fn insert(&mut self, key: u16) -> bool {
+        let Some(w) = self.0.get_mut(key as usize / 64) else { return false };
+        let new = *w & 1 << (key % 64) == 0;
+        *w |= 1 << (key % 64);
+        new
+    }
+
+    pub fn remove(&mut self, key: u16) -> bool {
+        let Some(w) = self.0.get_mut(key as usize / 64) else { return false };
+        let was = *w & 1 << (key % 64) != 0;
+        *w &= !(1 << (key % 64));
+        was
+    }
+
+    pub fn has(&self, key: u16) -> bool {
+        self.0.get(key as usize / 64).is_some_and(|w| w & 1 << (key % 64) != 0)
+    }
+}
+
+#[derive(Default)]
+pub struct Keyboard {
+    down: KeySet,
+    locks: u32,
+}
+
+impl Keyboard {
+    /// False if this tells nothing new: a keyboard that repeats by itself.
+    pub fn change(&mut self, key: u16, pressed: bool) -> bool {
+        if !pressed {
+            return self.down.remove(key);
+        }
+        if !self.down.insert(key) {
+            return false;
+        }
+        match key {
+            usage::CAPS_LOCK => self.locks ^= mods::CAPS_LOCK,
+            usage::NUM_LOCK => self.locks ^= mods::NUM_LOCK,
+            _ => {}
+        }
+        true
+    }
+
+    pub fn mods(&self) -> u32 {
+        // Ctrl, Shift, Alt, GUI, left and then right.
+        let bits = [mods::CTRL, mods::SHIFT, mods::ALT, mods::SUPER];
+        (usage::LEFT_CTRL..=usage::RIGHT_GUI)
+            .filter(|k| self.down.has(*k))
+            .fold(self.locks, |m, k| m | bits[(k - usage::LEFT_CTRL) as usize % 4])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifiers() {
+        let mut k = Keyboard::default();
+        assert!(k.change(0xe1, true) && k.change(0xe5, true));
+        assert_eq!(k.mods(), mods::SHIFT);
+        k.change(0xe1, false);
+        assert_eq!(k.mods(), mods::SHIFT);
+        k.change(0xe5, false);
+        k.change(usage::CAPS_LOCK, true);
+        assert!(!k.change(usage::CAPS_LOCK, true));
+        k.change(usage::CAPS_LOCK, false);
+        assert_eq!(k.mods(), mods::CAPS_LOCK);
+        k.change(usage::CAPS_LOCK, true);
+        k.change(0xe2, true);
+        k.change(0xe4, true);
+        assert_eq!(k.mods(), mods::ALT | mods::CTRL);
+        assert!(!k.change(300, true) && !k.change(4, false));
+    }
+}

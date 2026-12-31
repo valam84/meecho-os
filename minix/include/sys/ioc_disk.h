@@ -24,5 +24,9 @@ struct disk_discard {
 #define DIOCSETWC	_IOW('d', 9, int)
 #define DIOCGETWC	_IOR('d', 10, int)
 #define DIOCDISCARD	_IOW('d', 11, struct disk_discard)
+/* The bytes in a block of the device, by which partition tables count.  A
+ * driver that does not answer has blocks of 512 bytes.
+ */
+#define DIOCBLKSIZE	_IOR('d', 12, int)
 
 #endif /* _S_I_DISK_H */

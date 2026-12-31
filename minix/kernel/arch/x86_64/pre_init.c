@@ -12,6 +12,7 @@
 #include "kernel/kernel.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,6 +36,11 @@ static kinfo_t boot_kinfo;
 
 /* The module that holds the boot images. */
 static phys_bytes archive_start, archive_end;
+
+/* Another module, if the loader brought one: what an installation is made of
+ * (releasetools/amd64_diskimage.sh).  The kernel only keeps it out of free
+ * memory and says where it is; the memory driver makes it /dev/boot. */
+static phys_bytes extra_start, extra_end;
 
 /* The firmware's ACPI root pointer; the loader's copy will not survive. */
 static u8_t rsdp_copy[36] __aligned(16);
@@ -306,8 +312,13 @@ add_module(phys_bytes start, phys_bytes end)
 {
 	const u32_t *magic = boot_ptr(start);
 
-	if (end - start < sizeof(*magic) || *magic != BOOT_ARCHIVE_MAGIC)
+	if (end - start < sizeof(*magic))
 		return;
+	if (*magic != BOOT_ARCHIVE_MAGIC) {
+		extra_start = start;
+		extra_end = end;
+		return;
+	}
 
 	archive_start = start;
 	archive_end = end;
@@ -490,6 +501,14 @@ get_parameters(kinfo_t *cbi, u32_t magic, phys_bytes info)
 	cut_memmap(cbi, kern_start, kern_end);
 	if (archive_end > archive_start)
 		cut_memmap(cbi, archive_start, archive_end);
+	if (extra_end > extra_start) {
+		char where[32];
+
+		cut_memmap(cbi, extra_start, extra_end);
+		snprintf(where, sizeof(where), "0x%lx:0x%lx", extra_start,
+		    extra_end - extra_start);
+		set_param(cbi, "bootmod", where);
+	}
 
 	printf(OS_NAME "/x86_64: memory ");
 	print_memmap(cbi);

@@ -249,6 +249,8 @@ void memory_init(void);
 void mem_clear_mapcache(void);
 void arch_proc_init(struct proc *pr, vir_bytes ip, vir_bytes sp,
 	vir_bytes ps_str, char *name);
+void arch_thread_init(struct proc *pr, const struct proc *owner, vir_bytes pc,
+	vir_bytes sp, vir_bytes arg, vir_bytes tls);
 int arch_do_vmctl(message *m_ptr, struct proc *p);
 int vm_contiguous(const struct proc *targetproc, vir_bytes vir_buf,
 	size_t count);

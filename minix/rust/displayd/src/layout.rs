@@ -20,6 +20,7 @@ pub struct Saved {
     pub rank: u32,
     pub fill: Fill,
     pub focused: bool,
+    pub minimised: bool,
     pub place: Rect,
     pub restore: Rect,
 }
@@ -44,7 +45,7 @@ pub fn write(n: u32, all: &[Saved]) -> (usize, Vec<u32>) {
     for s in all.iter().take(MAX_SAVED) {
         let rect = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| v as u32);
         let fill = FILLS.iter().position(|f| *f == s.fill).unwrap_or(0) as u32;
-        out.extend([s.pid as u32, s.surface, s.rank, fill | (s.focused as u32) << 8]);
+        out.extend([s.pid as u32, s.surface, s.rank, fill | (s.focused as u32) << 8 | (s.minimised as u32) << 9]);
         out.extend(rect(s.place));
         out.extend(rect(s.restore));
     }
@@ -67,6 +68,7 @@ pub fn read(memory: &[u32]) -> (u32, Vec<Saved>) {
             rank: w[2],
             fill: FILLS[w[3] as usize % 4],
             focused: w[3] & 0x100 != 0,
+            minimised: w[3] & 0x200 != 0,
             place: rect(&w[4..8]),
             restore: rect(&w[8..12]),
         });
@@ -87,6 +89,7 @@ mod tests {
             rank: 0,
             fill: Fill::Left,
             focused: true,
+            minimised: false,
             place: Rect::new(x, -2, 3, 4),
             restore: Rect::new(5, 6, 7, 8),
         };

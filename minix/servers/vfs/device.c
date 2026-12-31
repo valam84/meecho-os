@@ -53,6 +53,7 @@ do_ioctl(void)
 		r = ENOTTY;
 	}
 
+	if (r == SUSPEND) hold_filp(f);
 	unlock_filp(f);
 
 	return r;

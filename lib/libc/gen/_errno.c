@@ -41,6 +41,14 @@ __RCSID("$NetBSD: _errno.c,v 1.13 2008/04/28 20:22:59 martin Exp $");
 #undef errno
 extern int errno;
 
+#if defined(__minix) && !defined(_LIBMINC) && \
+    (defined(__x86_64__) || defined(__aarch64__))
+#define LWP_ERRNO	/* there are threads, but not in the services */
+#include <sys/tls.h>
+#include <lwp.h>
+#include "lwp_private.h"
+#endif
+
 int *
 __errno(void)
 {
@@ -50,6 +58,19 @@ __errno(void)
 
 	return thr_errno();
 #else
+#ifdef LWP_ERRNO
+	struct tls_tcb *tcb;
+
+	/*
+	 * The first thread keeps the variable, as part of the program was
+	 * running before there was another.
+	 */
+	if (__predict_false(__lwp_multi)) {
+		tcb = _lwp_getprivate();
+		if ((void *)tcb != __lwp_main_tcb)
+			return (int *)&tcb->tcb_pthread;
+	}
+#endif
 	return &errno;
 #endif
 }

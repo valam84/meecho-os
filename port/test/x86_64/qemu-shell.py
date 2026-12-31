@@ -125,8 +125,14 @@ def steps(m):
 	m.shot("fallen")
 	yield "the shell falls, the server falls: all comes back"
 
-	m.key("meta_l-e")		# there may be no files yet
-	time.sleep(1)
+	# A late Files window takes focus and dismisses the start menu.
+	# The ramdisk can be built without the file manager.
+	m.key("meta_l-e")
+	with open(display.WORK + "proto") as f:
+		if any(line.split()[:2] == ["files", "---755"] for line in f):
+			m.until("no Files window after Super+E", is_(*button(1)))
+		else:
+			time.sleep(1)
 	m.key("meta_l")
 	m.until("no menu", is_(*field))
 	click(340, h - 80)		# to the console
@@ -146,6 +152,7 @@ def main():
 	a = a.parse_args()
 
 	if a.s:
+		a.s = os.path.abspath(a.s)  # make_image changes the current directory
 		os.makedirs(a.s, exist_ok=True)
 	if not a.k:
 		display.make_disk()

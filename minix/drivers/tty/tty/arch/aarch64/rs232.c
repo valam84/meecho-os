@@ -249,16 +249,21 @@ rs_write(register tty_t *tp, int try)
 		rs_config(rs);
 	}
 
+	/*
+	 * select(2) asks with no write pending: is there room?  Going on to
+	 * the loop, which looks at the bytes to write, said "no" for ever,
+	 * and ssh(1) on a console waited for that before every line.
+	 */
+	if (try)
+		return !tp->tty_inhibited && rs->ocount < buflen(rs->obuf);
+
 	for (;;) {
 		ocount = buflen(rs->obuf) - rs->ocount;
 		count = bufend(rs->obuf) - rs->ohead;
 		if (count > ocount) count = ocount;
 		if (count > tp->tty_outleft) count = tp->tty_outleft;
-		if (count == 0 || tp->tty_inhibited) {
-			if (try) return 0;
+		if (count == 0 || tp->tty_inhibited)
 			break;
-		}
-		if (try) return 1;
 
 		if (tp->tty_outcaller == KERNEL) {
 			/* Printing on the kernel's behalf. */

@@ -1,6 +1,6 @@
 # Makefile for random driver (RANDOM)
 PROG=	random
-SRCS=	main.c random.c trng.c virtio_rng.c qcom_prng.c rijndael_api.c \
+SRCS=	main.c random.c trng.c virtio_rng.c qcom_prng.c cpu_rng.c rijndael_api.c \
 	rijndael_alg.c
 
 FILES=${PROG}.conf

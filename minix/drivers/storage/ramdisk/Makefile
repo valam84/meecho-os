@@ -180,6 +180,38 @@ ETC+=			system.conf.d/${usbdrv}
 ETCSRC.system.conf.d/${usbdrv}= \
 	${NETBSDSRCDIR}/minix/drivers/usb/${usbdrv}/${usbdrv}.conf
 .endfor
+# Randomness: DHCP's transaction numbers, TCP's first ones, keys.
+PROGRAMS+=		random
+PROGRAMS+=		hexdump
+dir.hexdump:=	usr.bin/hexdump
+dir.random:=	minix/drivers/system/random
+ETC+=			system.conf.d/random
+ETCSRC.system.conf.d/random= \
+	${NETBSDSRCDIR}/minix/drivers/system/random/random.conf
+# The wired network: the cards QEMU has and Realtek's PCI Express ones, and
+# netstart, which picks the drivers this machine needs and asks DHCP for an
+# address.  dhcpcd hands what it learns to a shell script and its hooks,
+# which write /etc/resolv.conf with sed.
+.for netdrv in e1000 rtl8139 rtl8169 virtio_net
+PROGRAMS+=		${netdrv}
+dir.${netdrv}:=	minix/drivers/net/${netdrv}
+ETC+=			system.conf.d/${netdrv}
+ETCSRC.system.conf.d/${netdrv}= \
+	${NETBSDSRCDIR}/minix/drivers/net/${netdrv}/${netdrv}.conf
+.endfor
+ETC+=			netstart
+ETCSRC.netstart=	${NETBSDSRCDIR}/minix/drivers/net/netstart.sh
+PROGRAMS+=		dhcpcd
+dir.dhcpcd:=	external/bsd/dhcpcd/sbin/dhcpcd
+ETC+=			dhcpcd-run-hooks
+ETCSRC.dhcpcd-run-hooks= ${PROGROOT}/external/bsd/dhcpcd/sbin/dhcpcd/dhcpcd-run-hooks
+ETC+=			dhcpcd-hooks/20-resolv.conf
+ETCSRC.dhcpcd-hooks/20-resolv.conf= \
+	${NETBSDSRCDIR}/external/bsd/dhcpcd/dist/dhcpcd-hooks/20-resolv.conf
+PROGRAMS+=		route
+dir.route:=	sbin/route
+PROGRAMS+=		sed
+dir.sed:=	usr.bin/sed
 # The graphics of AMD's Trinity and Richland, and gputest, which runs it.
 # Nothing starts it by itself.
 PROGRAMS+=		radeon
@@ -308,6 +340,25 @@ PROGRAMS+=		uds
 dir.uds:=	minix/net/uds
 ETC+=			system.conf.d/uds
 ETCSRC.system.conf.d/uds=	${NETBSDSRCDIR}/minix/net/uds/uds.conf
+# The two clients that need OpenSSL, a clock to believe certificates by, and
+# the certificates: one file, made here, because sorting them out on every
+# boot of a ramdisk (certctl) would cost seconds each time.
+.if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/crypto/external/bsd/openssh/bin/ssh/ssh)
+RAMDISK_DEFINES+=	-DRAMDISK_SSL=1
+PROGRAMS+=		ssh
+dir.ssh:=	crypto/external/bsd/openssh/bin/ssh
+PROGRAMS+=		ftp
+dir.ftp:=	usr.bin/ftp
+PROGRAMS+=		sntp
+dir.sntp:=	minix/usr.sbin/sntp
+CERTDATA=		${NETBSDSRCDIR}/external/mpl/mozilla-certdata/share
+EXTRA_SSL=		cert.pem
+CLEANFILES+=		cert.pem
+cert.pem: ${CERTDATA}/server.trust
+	while read c; do cat "${CERTDATA}/certs/$$c.pem" || exit 1; done \
+	    < ${CERTDATA}/server.trust > ${.TARGET}.tmp
+	mv ${.TARGET}.tmp ${.TARGET}
+.endif
 # The display server and a window to try it with (minix/rust), where the
 # "rust" stage of port/build-amd64.sh has made them.
 .if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/displayd/displayd)
@@ -428,7 +479,7 @@ ${prog}: ${PROGROOT}/${dir.${prog}}/${prog}
 #	${MAKE} -C ${NETBSDSRCDIR}/${dir.${prog}} all
 .endfor # prog
 
-realall image:	proto.gen ${ETC:C/^/etc\//} ${EXTRA} \
+realall image:	proto.gen ${ETC:C/^/etc\//} ${EXTRA} ${EXTRA_SSL} \
 		etc/master.passwd etc/pwd.db etc/spwd.db etc/passwd etc/group
 	${_MKMSG_CREATE} "Generating ramdisk image"
 	${TOOL_MKFSMFS} ${MKFSMFS_FLAGS} image proto.gen || { rm -f image; false; }

@@ -4,9 +4,6 @@
 # programs started from there complain of is in the log.
 log=/var/log/desktop.log
 printf '\033[H\033[J'
-displayd "$@" 2>$log &
-server=$!
-shell 2>>$log
-wait $server
+/usr/bin/displayd --desktop "$@" 2>$log
 printf '\033[H\033[J'
 cat $log

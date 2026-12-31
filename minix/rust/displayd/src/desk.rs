@@ -16,9 +16,14 @@ use meecho_display_proto::{
     FORMAT_XRGB8888, NOTCH, SUBPIXEL,
 };
 use meecho_raster::{Canvas, Damage, Rect};
-use std::rc::Rc;
+use meecho_sys::socket::Peer;
+use std::rc::{Rc, Weak};
 
-/// The largest side of a buffer, and how many things a client may have.
+/// Limits span all connections from one process. Leave room in OPEN_MAX
+/// for the server, devices, another accept and one recvmsg batch.
+const MAX_CONNECTIONS: usize = 8;
+const MAX_CLIENTS: usize = 96;
+const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_BUFFERS: usize = 64;
 const MAX_SURFACES: usize = 64;
@@ -55,17 +60,16 @@ const BOTTOM: u8 = 8;
 /// Damage this large is worth cutting into what a window hides and the rest.
 const WORTH_CUTTING: i64 = 64 * 64;
 
-/// Text that comes in pieces.  They come in order: one that does not fit what
-/// is there already is dropped with it.  True when it is whole.
-fn gather(into: &mut Vec<u8>, at: usize, len: usize, piece: &[u8]) -> bool {
+/// Text comes in order. True when the last piece has arrived.
+fn gather(into: &mut Vec<u8>, at: usize, len: usize, piece: &[u8]) -> Result<bool, Fault> {
     if at == 0 {
         into.clear();
     }
     if at != into.len() || at >= len.max(1) || len > proto::TITLE_MAX {
-        return false;
+        return Err(Fault::Request);
     }
     into.extend_from_slice(&piece[..piece.len().min(len - at)]);
-    into.len() == len
+    Ok(into.len() == len)
 }
 
 /// Text cut into such pieces; an empty one is one piece.
@@ -82,7 +86,8 @@ fn pieces(text: &[u8]) -> impl Iterator<Item = (u32, [u8; proto::TITLE_PIECE])> 
 pub type ClientId = usize;
 
 struct Client<M> {
-    pid: i32,
+    peer: Peer,
+    shell_candidate: bool,
     greeted: bool,
     minor: u32,
     out: Queue,
@@ -130,6 +135,11 @@ pub struct Desk<M> {
     decor: Decor,
     cursors: [(Picture, (i32, i32)); 5],
     clients: Vec<Option<Client<M>>>,
+    /// The keeper's child, never a name supplied over the display protocol.
+    shell_process: Option<Peer>,
+    /// A buffer may outlive its name and even its connection during a fade.
+    /// Count each mapping once, until its last reference goes.
+    mappings: Vec<(i32, usize, Weak<Buffer<M>>)>,
     /// Bottom to top.
     windows: Vec<Window<M>>,
     damage: Damage,
@@ -199,6 +209,8 @@ impl<M: Memory> Desk<M> {
             decor: Decor::new(width, height),
             cursors: shapes.map(|s| picture::pointer(s, height)),
             clients: Vec::new(),
+            shell_process: None,
+            mappings: Vec::new(),
             windows: Vec::new(),
             damage,
             cascade: 0,
@@ -241,9 +253,29 @@ impl<M: Memory> Desk<M> {
 
     // The clients.
 
-    pub fn connect(&mut self, pid: i32) -> ClientId {
+    pub fn has_shell(&self) -> bool {
+        self.shell.is_some()
+    }
+
+    /// Called only when there is no registered shell. An old socket never
+    /// acquires authority just because its pid was reused by a new child.
+    pub fn expect_shell(&mut self, process: Option<Peer>) {
+        self.shell_process = process;
+        for c in self.clients.iter_mut().flatten() {
+            c.shell_candidate &= Some(c.peer) == process;
+        }
+    }
+
+    pub fn connect(&mut self, peer: Peer) -> Option<ClientId> {
+        let clients = self.clients.iter().flatten();
+        if clients.clone().count() >= MAX_CLIENTS
+            || clients.filter(|c| c.peer.pid == peer.pid).count() >= MAX_CONNECTIONS
+        {
+            return None;
+        }
         let client = Client {
-            pid,
+            peer,
+            shell_candidate: self.shell_process == Some(peer),
             greeted: false,
             minor: 0,
             out: Queue::default(),
@@ -254,7 +286,7 @@ impl<M: Memory> Desk<M> {
             hung: false,
             telling: Vec::new(),
         };
-        match self.clients.iter().position(Option::is_none) {
+        Some(match self.clients.iter().position(Option::is_none) {
             Some(free) => {
                 self.clients[free] = Some(client);
                 free
@@ -263,7 +295,7 @@ impl<M: Memory> Desk<M> {
                 self.clients.push(Some(client));
                 self.clients.len() - 1
             }
-        }
+        })
     }
 
     /// Everything the client had goes from the screen.
@@ -272,6 +304,7 @@ impl<M: Memory> Desk<M> {
             self.shell = None;
             self.shell_changes();
         }
+        self.doomed.retain(|id| *id != client);
         while let Some(i) = self.windows.iter().position(|w| w.client == Some(client)) {
             self.remove_window(i, now);
         }
@@ -356,7 +389,7 @@ impl<M: Memory> Desk<M> {
                 | bit(w.fill == Fill::Screen, state::MAXIMISED)
                 | bit(c.hung, state::HUNG);
             let before = news.len();
-            let pid = c.pid;
+            let pid = c.peer.pid;
             let w = &mut self.windows[i];
             if w.told.as_ref().is_none_or(|t| t.0 != now) {
                 news.push(Event::Window { window: w.number, pid, state: now });
@@ -455,11 +488,14 @@ impl<M: Memory> Desk<M> {
         match r {
             Request::Hello { .. } => {}
             Request::CreateSurface { surface: id, width, height } => {
-                if window(id).is_ok() {
+                if id == 0 || window(id).is_ok() {
                     return Err((Fault::Object, id));
                 }
-                let has = self.windows.iter().filter(|w| w.client == Some(client)).count();
-                if has >= MAX_SURFACES {
+                if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+                    return Err((Fault::Request, id));
+                }
+                let has = self.windows.iter().filter(|w| w.owner == c.peer.pid).count();
+                if has >= MAX_SURFACES || self.number == u32::MAX {
                     return Err((Fault::Limit, id));
                 }
                 self.create_window(client, id, width, height);
@@ -469,11 +505,8 @@ impl<M: Memory> Desk<M> {
                 self.remove_window(i, now);
             }
             Request::CreateBuffer { buffer: id, width, height, stride, format } => {
-                if c.buffers.iter().any(|b| b.id == id) {
+                if id == 0 || c.buffers.iter().any(|b| b.id == id) {
                     return Err((Fault::Object, id));
-                }
-                if c.buffers.len() >= MAX_BUFFERS {
-                    return Err((Fault::Limit, id));
                 }
                 let side = 1..=MAX_SIDE;
                 if !side.contains(&width)
@@ -485,15 +518,26 @@ impl<M: Memory> Desk<M> {
                 {
                     return Err((Fault::Buffer, id));
                 }
-                let memory = import(stride as usize * height as usize).ok_or((Fault::Buffer, id))?;
-                c.buffers.push(Rc::new(Buffer {
+                let len = (stride as usize).checked_mul(height as usize).ok_or((Fault::Buffer, id))?;
+                let bytes = len.next_multiple_of(4096);
+                self.mappings.retain(|(_, _, b)| b.strong_count() != 0);
+                let mine = self.mappings.iter().filter(|(pid, ..)| *pid == c.peer.pid);
+                if mine.clone().count() >= MAX_BUFFERS
+                    || mine.map(|(_, size, _)| size).sum::<usize>() + bytes > MAX_BYTES
+                {
+                    return Err((Fault::Limit, id));
+                }
+                let memory = import(len).ok_or((Fault::Buffer, id))?;
+                let buffer = Rc::new(Buffer {
                     id,
                     width: width as i32,
                     height: height as i32,
                     stride: stride as usize / 4,
                     alpha: format == FORMAT_ARGB8888,
                     memory,
-                }));
+                });
+                self.mappings.push((c.peer.pid, bytes, Rc::downgrade(&buffer)));
+                c.buffers.push(buffer);
             }
             Request::DestroyBuffer { buffer: id } => {
                 // One that is on the screen cannot be missed there.
@@ -508,6 +552,9 @@ impl<M: Memory> Desk<M> {
             }
             Request::Damage { surface: id, x, y, width, height } => {
                 let i = window(id)?;
+                if width <= 0 || height <= 0 {
+                    return Err((Fault::Request, id));
+                }
                 self.windows[i].pending.add(
                     Rect::new(x, y, width, height)
                         .intersect(&Rect::new(0, 0, MAX_SIDE as i32, MAX_SIDE as i32)),
@@ -521,7 +568,7 @@ impl<M: Memory> Desk<M> {
             }
             Request::Title { surface: id, at, len, text } => {
                 let i = window(id)?;
-                self.title(i, at as usize, len as usize, &text);
+                self.title(i, at as usize, len as usize, &text).map_err(|fault| (fault, id))?;
             }
             Request::Limits { surface: id, min_width, min_height, max_width, max_height } => {
                 let i = window(id)?;
@@ -540,15 +587,15 @@ impl<M: Memory> Desk<M> {
                 }
             }
             Request::Shell => {
-                if self.shell.is_some() {
+                if !c.shell_candidate || self.shell.is_some() {
                     return Err((Fault::Shell, 0));
                 }
                 self.shell = Some(client);
                 self.shell_changes();
             }
             Request::Tell { at, len, text } => {
-                if gather(&mut c.telling, at as usize, len as usize, &text) {
-                    let (said, pid) = (std::mem::take(&mut c.telling), c.pid);
+                if gather(&mut c.telling, at as usize, len as usize, &text).map_err(|f| (f, 0))? {
+                    let (said, pid) = (std::mem::take(&mut c.telling), c.peer.pid);
                     let shell = self.shell.and_then(|s| self.clients.get_mut(s)?.as_mut());
                     // Too much at once is not worth ending the shell for.
                     if let Some(s) = shell.filter(|s| s.out.room() > MAX_SURFACES + said.len()) {
@@ -575,17 +622,18 @@ impl<M: Memory> Desk<M> {
         Ok(())
     }
 
-    /// A piece of a title.  Pieces come in order: one that does not fit what
-    /// is there already is dropped with it.
-    fn title(&mut self, i: usize, at: usize, len: usize, text: &[u8]) {
+    /// Keep the wire bound even after decoding: replacing invalid UTF-8
+    /// could triple the space needed in the shell's event queue.
+    fn title(&mut self, i: usize, at: usize, len: usize, text: &[u8]) -> Result<(), Fault> {
         let w = &mut self.windows[i];
-        if gather(&mut w.spelled, at, len, text) {
-            let title = String::from_utf8_lossy(&w.spelled);
+        if gather(&mut w.spelled, at, len, text)? {
+            let title = std::str::from_utf8(&w.spelled).map_err(|_| Fault::Request)?;
             w.title = title.chars().filter(|c| !c.is_control()).collect();
             w.spelled = Vec::new();
             self.letter(i);
             self.damage_screen(self.windows[i].extent());
         }
+        Ok(())
     }
 
     /// The label again, if the title or the room for it has changed.
@@ -615,7 +663,7 @@ impl<M: Memory> Desk<M> {
         let (w, h) = (w.max(MIN.0), h.max(MIN.1));
         // Around the middle, each a step further, so that all can be reached.
         let step = self.cascade % 8 * 48 - 96;
-        self.cascade += 1;
+        self.cascade = (self.cascade + 1) % 8;
         let within = |pos: i32, size: i32, room: i32| pos.min(room - size).max(0);
         let (work, whole) = (self.work(), h + paint::BAR);
         let place = paint::filling(Rect::new(
@@ -624,9 +672,9 @@ impl<M: Memory> Desk<M> {
             w,
             whole,
         ));
-        let pid = self.client(client).map_or(0, |c| c.pid);
+        let pid = self.client(client).map_or(0, |c| c.peer.pid);
         self.number += 1;
-        let mut new = Window::new(client, id, self.number, place);
+        let mut new = Window::new(client, pid, id, self.number, place);
         let old = self.saved.iter().position(|s| s.pid == pid && s.surface == id);
         let mut at = self.top_of(0);
         if let Some(old) = old {
@@ -698,7 +746,7 @@ impl<M: Memory> Desk<M> {
             return;
         }
         if w.is_window() {
-            self.cascade -= 1;
+            self.cascade = (self.cascade + 7) % 8;
         }
         let mut w = self.windows.remove(i);
         w.role = Some(role);
@@ -758,6 +806,13 @@ impl<M: Memory> Desk<M> {
             self.windows.remove(i);
         }
         self.rearranged = true;
+        if self.click.map(|c| c.0) == name {
+            self.click = None;
+        }
+        if self.cycle.as_ref().is_some_and(|(order, ..)| order.iter().any(|n| Some(*n) == name)) {
+            self.cycle = None;
+            self.tell_shell(Event::Switch { window: 0 });
+        }
         if self.pointer == name {
             self.pointer = None;
         }
@@ -961,6 +1016,7 @@ impl<M: Memory> Desk<M> {
         match action {
             Action::Motion { dx, dy } => self.motion(time, dx, dy),
             Action::Wheel(notches) => {
+                self.look_under_pointer(time);
                 if let Some((client, surface)) = self.pointer {
                     let dy = notches.saturating_mul(NOTCH);
                     self.tell(client, Event::Wheel { surface, time, dx: 0, dy });
@@ -1109,13 +1165,15 @@ impl<M: Memory> Desk<M> {
     }
 
     fn button(&mut self, time: u64, button: u32, pressed: bool) {
-        let bit = 1u32.checked_shl(button - 1).unwrap_or(0);
+        let Some(bit) = button.checked_sub(1).and_then(|n| 1u32.checked_shl(n)) else { return };
         if (self.buttons & bit != 0) == pressed {
             return;
         }
         let first = self.buttons == 0;
         self.buttons ^= bit;
         if first {
+            // Never inherit a stale pointer after a client moved or resized.
+            self.look_under_pointer(time);
             self.take_hold(time, button);
         }
         if let (Grab::Client, Some((client, surface))) = (self.grab, self.pointer) {
@@ -1534,7 +1592,7 @@ impl<M: Memory> Desk<M> {
             .filter_map(|(rank, w)| {
                 let client = w.client?;
                 Some(Saved {
-                    pid: self.clients.get(client)?.as_ref()?.pid,
+                    pid: self.clients.get(client)?.as_ref()?.peer.pid,
                     surface: w.id,
                     rank: rank as u32,
                     fill: w.fill,
@@ -1748,13 +1806,17 @@ mod tests {
             s
         }
 
+        fn connect(&mut self, pid: i32) -> ClientId {
+            self.desk.connect(Peer { pid, uid: 100 }).unwrap()
+        }
+
         fn ask(&mut self, c: ClientId, r: Request) -> Result<(), Fault> {
             self.desk.request(c, Some(r), 5, |len| Some(Plain(vec![0xff00_0000 | len as u32; len / 4])))
         }
 
         /// A greeted client with a surface 1 of one colour, and its buffer 1.
         fn window(&mut self, w: u32, h: u32, format: u32) -> ClientId {
-            let c = self.desk.connect(PID);
+            let c = self.connect(PID);
             self.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: 9 }).unwrap();
             self.ask(c, Request::CreateSurface { surface: 1, width: w, height: h }).unwrap();
             self.buffer(c, 1, w, h, format);
@@ -2251,13 +2313,13 @@ mod tests {
 
         let mut t = Stand::new();
         t.desk.expect(saved, 9);
-        let c = t.desk.connect(PID);
+        let c = t.connect(PID);
         t.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: 1 }).unwrap();
         // In another order than they lie in, and one of a stranger.
         for (surface, id) in [(2, 1), (3, 2), (1, 3)] {
             buffer(&mut t, c, surface, id);
         }
-        let stranger = t.desk.connect(PID + 1);
+        let stranger = t.connect(PID + 1);
         t.ask(stranger, Request::Hello { magic: proto::MAGIC, major: 1, minor: 1 }).unwrap();
         buffer(&mut t, stranger, 9, 1);
         t.settle();
@@ -2275,7 +2337,8 @@ mod tests {
     impl Stand {
         /// The shell with a panel 40 high below: surface 1, buffer 1.
         fn shell(&mut self) -> ClientId {
-            let c = self.desk.connect(PID + 7);
+            self.desk.expect_shell(Some(Peer { pid: PID + 7, uid: 100 }));
+            let c = self.connect(PID + 7);
             self.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: 2 }).unwrap();
             self.ask(c, Request::Shell).unwrap();
             self.part(c, 1, Role::Panel, Rect::new(0, H - 40, W, 40));
@@ -2451,7 +2514,7 @@ mod tests {
         let mut heard = Vec::new();
         for e in s.events(shell) {
             if let Event::Told { pid: PID, at, len, text } = e {
-                gather(&mut heard, at as usize, len as usize, &text);
+                gather(&mut heard, at as usize, len as usize, &text).unwrap();
             }
         }
         assert_eq!(heard, text);
@@ -2518,7 +2581,7 @@ mod tests {
                 }
                 0 if clients.len() < 5 => {
                     let format = if dice(3) == 0 { FORMAT_ARGB8888 } else { FORMAT_XRGB8888 };
-                    let c = s.desk.connect(PID);
+                    let c = s.connect(PID);
                     s.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: dice(4).min(1) }).unwrap();
                     let (w, h) = (dice(700) + 1, dice(400) + 1);
                     s.ask(c, Request::CreateSurface { surface: 1, width: w, height: h }).unwrap();
@@ -2566,7 +2629,7 @@ mod tests {
     #[test]
     fn faults() {
         let mut s = Stand::new();
-        let c = s.desk.connect(PID);
+        let c = s.connect(PID);
         let surface = Request::CreateSurface { surface: 1, width: 10, height: 10 };
         assert_eq!(s.ask(c, surface), Err(Fault::Version));
         assert_eq!(s.events(c), [Event::Error { fault: 1, object: 0 }]);
@@ -2604,8 +2667,231 @@ mod tests {
         assert_eq!(lost, Err(Fault::Object));
         s.show();
         s.desk.disconnect(c, 0);
-        assert_eq!(s.desk.connect(PID), c, "the place is used again");
+        assert_eq!(s.connect(PID), c, "the place is used again");
         s.show();
+    }
+
+    const OTHER: Peer = Peer { pid: PID + 1, uid: 100 };
+
+    impl Stand {
+        fn guest(&mut self, peer: Peer) -> ClientId {
+            let c = self.desk.connect(peer).unwrap();
+            self.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: 3 }).unwrap();
+            self.events(c);
+            c
+        }
+
+        fn still_works(&mut self, good: ClientId) {
+            assert!(!self.desk.quits());
+            assert!(!self.events(good).iter().any(|e| matches!(e, Event::Close { .. } | Event::Error { .. })));
+            self.ask(good, Request::Commit { surface: 1, buffer: 1, seq: 87, resize: 0 }).unwrap();
+            self.show();
+            self.desk.shown(self.n, self.now, 16_667);
+            assert!(self.events(good).iter().any(|e| matches!(e, Event::Shown { seq: 87, .. })));
+        }
+
+        fn refuse(&mut self, c: ClientId, request: Request, fault: Fault, good: ClientId) {
+            assert_eq!(self.ask(c, request), Err(fault));
+            assert!(matches!(self.events(c).last(), Some(Event::Error { fault: f, .. }) if *f == fault as u32));
+            self.desk.disconnect(c, self.now);
+            self.still_works(good);
+        }
+    }
+
+    #[test]
+    fn only_the_keepers_child_can_be_shell_even_after_a_crash() {
+        let mut s = Stand::new();
+        let good = s.window(220, 140, FORMAT_XRGB8888);
+        let first = s.guest(OTHER);
+        s.refuse(first, Request::Shell, Fault::Shell, good);
+        let child = Peer { pid: PID + 7, uid: OTHER.uid };
+        let stale = s.guest(child);
+        s.desk.expect_shell(Some(child));
+        s.refuse(stale, Request::Shell, Fault::Shell, good);
+        for peer in [OTHER, Peer { uid: 0, ..child }, Peer { uid: 101, ..child }] {
+            let c = s.guest(peer);
+            s.refuse(c, Request::Shell, Fault::Shell, good);
+        }
+        let shell = s.guest(child);
+        s.ask(shell, Request::Shell).unwrap();
+        assert!(s.news(shell).iter().any(|e| matches!(e, Event::Window { .. })));
+        s.desk.disconnect(shell, s.now);
+        let next = Peer { pid: child.pid + 1, ..child };
+        s.desk.expect_shell(Some(next));
+        let old = s.guest(child);
+        s.refuse(old, Request::Shell, Fault::Shell, good);
+        let shell = s.guest(next);
+        s.ask(shell, Request::Shell).unwrap();
+        assert!(s.news(shell).iter().any(|e| matches!(e, Event::Window { .. })));
+        s.still_works(good);
+    }
+
+    #[test]
+    fn a_window_number_grants_neither_control_nor_global_input() {
+        let mut s = Stand::new();
+        let good = s.window(220, 140, FORMAT_XRGB8888);
+        let window = s.desk.windows[0].number;
+        let shell = s.shell();
+        let before = s.at(good);
+        for r in [
+            Request::Act { window, action: proto::Action::Close },
+            Request::Act { window, action: proto::Action::Minimise },
+            Request::Act { window, action: proto::Action::Activate },
+            Request::Place { surface: 1, role: Role::Menu, x: 0, y: 0 },
+            Request::Place { surface: 2, role: Role::Panel, x: 0, y: 0 },
+            Request::NextLayout,
+            Request::Quit,
+        ] {
+            let c = s.guest(OTHER);
+            s.ask(c, Request::CreateSurface { surface: 2, width: 200, height: 100 }).unwrap();
+            s.refuse(c, r, Fault::Shell, good);
+            assert_eq!((s.at(good), s.active()), (before, Some(good)));
+        }
+        let listener = s.guest(OTHER);
+        s.tap(usage::LEFT_GUI, 0x28);
+        assert!(s.news(listener).is_empty());
+        assert!(s.news(shell).iter().any(|e| matches!(e, Event::ShellKey { .. })));
+        s.refuse(listener, Request::Shell, Fault::Shell, good);
+    }
+
+    #[test]
+    fn objects_are_private_even_on_another_connection_of_the_same_process() {
+        let mut s = Stand::new();
+        let good = s.window(200, 100, FORMAT_XRGB8888);
+        let original = s.desk.windows[0].buffer.clone().unwrap();
+        for peer in [OTHER, Peer { pid: PID, ..OTHER }] {
+            for request in [
+                Request::DestroySurface { surface: 1 },
+                Request::DestroyBuffer { buffer: 1 },
+                Request::Damage { surface: 1, x: 0, y: 0, width: 20, height: 10 },
+                Request::Title { surface: 1, at: 0, len: 1, text: [65; 16] },
+                Request::Commit { surface: 1, buffer: 2, seq: 2, resize: 0 },
+                Request::Commit { surface: 2, buffer: 1, seq: 3, resize: 0 },
+                Request::DestroySurface { surface: u32::MAX },
+            ] {
+                let c = s.guest(peer);
+                s.ask(c, Request::CreateSurface { surface: 2, width: 180, height: 90 }).unwrap();
+                s.buffer(c, 2, 180, 90, FORMAT_XRGB8888);
+                s.refuse(c, request, Fault::Object, good);
+                assert!(Rc::ptr_eq(&original, s.desk.windows[0].buffer.as_ref().unwrap()));
+            }
+        }
+        let c = s.guest(OTHER);
+        s.ask(c, Request::CreateSurface { surface: 1, width: 180, height: 90 }).unwrap();
+        s.buffer(c, 1, 180, 90, FORMAT_XRGB8888);
+        s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 4, resize: 0 }).unwrap();
+        let i = s.desk.find((c, 1)).unwrap();
+        assert!(!Rc::ptr_eq(&original, s.desk.windows[i].buffer.as_ref().unwrap()));
+        s.still_works(good);
+    }
+
+    #[test]
+    fn a_grab_is_not_inherited_by_a_reused_connection_slot() {
+        let mut s = Stand::new();
+        let good = s.window(220, 140, FORMAT_XRGB8888);
+        let c = s.guest(OTHER);
+        s.ask(c, Request::CreateSurface { surface: 1, width: 220, height: 140 }).unwrap();
+        s.buffer(c, 1, 220, 140, FORMAT_XRGB8888);
+        s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 1, resize: 0 }).unwrap();
+        let (a, b) = (s.at(good), s.at(c));
+        s.go(b.x + 60, b.y + 40);
+        s.press(1, true);
+        s.events(good);
+        s.go(a.x + 1, a.y + 1);
+        s.desk.pointer_action(8, Action::Wheel(1));
+        s.desk.key(8, 4, true);
+        assert!(s.events(good).is_empty());
+        let events = s.events(c);
+        assert!(events.iter().any(|e| matches!(e, Event::Wheel { .. })));
+        assert!(events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })));
+        s.desk.disconnect(c, s.now);
+        let listener = s.guest(OTHER);
+        assert_eq!(listener, c);
+        s.press(1, false);
+        s.desk.key(9, 4, false);
+        s.desk.key(9, 5, true);
+        s.desk.pointer_action(9, Action::Wheel(1));
+        assert!(s.events(listener).is_empty());
+        let events = s.events(good);
+        assert!(events.iter().any(|e| matches!(e, Event::Wheel { .. })));
+        assert!(events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })));
+        assert!(!events.iter().any(|e| matches!(e, Event::Key { pressed: false, .. })));
+        s.still_works(good);
+    }
+
+    fn buffer_request(buffer: u32, width: u32, height: u32, stride: u32) -> Request {
+        Request::CreateBuffer { buffer, width, height, stride, format: FORMAT_XRGB8888 }
+    }
+
+    #[test]
+    fn limits_span_connections_and_are_reclaimed() {
+        let mut s = Stand::new();
+        let good = s.window(200, 100, FORMAT_XRGB8888);
+        let c = s.guest(OTHER);
+        let surface = |surface| Request::CreateSurface { surface, width: 200, height: 100 };
+        for i in 1..=MAX_SURFACES {
+            s.ask(c, surface(i as u32)).unwrap();
+        }
+        let other = s.guest(OTHER);
+        s.refuse(other, surface(1), Fault::Limit, good);
+        for i in 1..=MAX_BUFFERS {
+            s.ask(c, buffer_request(i as u32, 1, 1, 4)).unwrap();
+        }
+        let other = s.guest(OTHER);
+        s.refuse(other, buffer_request(1, 1, 1, 4), Fault::Limit, good);
+        s.desk.disconnect(c, s.now);
+        let connections: Vec<_> = (0..MAX_CONNECTIONS).map(|_| s.guest(OTHER)).collect();
+        assert!(s.desk.connect(OTHER).is_none());
+        s.still_works(good);
+        s.desk.disconnect(connections[0], s.now);
+        let again = s.guest(OTHER);
+        s.ask(again, surface(1)).unwrap();
+        s.buffer(again, 1, 200, 100, FORMAT_XRGB8888);
+    }
+
+    #[test]
+    fn memory_includes_padding_pages_and_fading_windows() {
+        let mut s = Stand::new();
+        let good = s.window(200, 100, FORMAT_XRGB8888);
+        let c = s.guest(OTHER);
+        // A real zeroed mapping, never painted, with most of each row padding.
+        let full = buffer_request(1, 1, (MAX_BYTES / 65536) as u32, 65536);
+        s.desk.request(c, Some(full), 5, |len| Some(Plain(vec![0; len / 4]))).unwrap();
+        let other = s.guest(OTHER);
+        s.refuse(other, buffer_request(1, 1, 1, 4), Fault::Limit, good);
+        s.ask(c, Request::DestroyBuffer { buffer: 1 }).unwrap();
+        s.ask(c, Request::CreateSurface { surface: 1, width: 200, height: 100 }).unwrap();
+        s.buffer(c, 1, 200, 100, FORMAT_XRGB8888);
+        s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 1, resize: 0 }).unwrap();
+        s.settle();
+        s.desk.disconnect(c, s.now);
+        let other = s.guest(OTHER);
+        s.refuse(other, full, Fault::Limit, good);
+        s.settle();
+        let other = s.guest(OTHER);
+        assert_eq!(s.desk.request(other, Some(full), 5, |_| None), Err(Fault::Buffer));
+        s.still_works(good);
+    }
+
+    #[test]
+    fn bad_sizes_names_and_title_fragments_fault_only_the_sender() {
+        let mut s = Stand::new();
+        let good = s.window(200, 100, FORMAT_XRGB8888);
+        for (r, fault) in [
+            (Request::CreateSurface { surface: 2, width: 0, height: 1 }, Fault::Request),
+            (Request::CreateSurface { surface: 2, width: 1, height: u32::MAX }, Fault::Request),
+            (Request::CreateSurface { surface: 0, width: 1, height: 1 }, Fault::Object),
+            (buffer_request(0, 1, 1, 4), Fault::Object),
+            (buffer_request(1, 1, u32::MAX, u32::MAX), Fault::Buffer),
+            (Request::Damage { surface: 1, x: 0, y: 0, width: -1, height: 2 }, Fault::Request),
+            (Request::Title { surface: 1, at: u32::MAX, len: 1, text: [0; 16] }, Fault::Request),
+            (Request::Title { surface: 1, at: 0, len: 16, text: [255; 16] }, Fault::Request),
+            (Request::Tell { at: 0, len: u32::MAX, text: [0; 16] }, Fault::Request),
+        ] {
+            let c = s.guest(OTHER);
+            s.ask(c, Request::CreateSurface { surface: 1, width: 1, height: 1 }).unwrap();
+            s.refuse(c, r, fault, good);
+        }
     }
 
     #[test]

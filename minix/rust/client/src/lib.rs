@@ -308,7 +308,7 @@ impl Display {
 
     /// Zeroed: black, or clear if it has alpha.
     pub fn new_buffer(&mut self, width: u32, height: u32, alpha: bool) -> io::Result<Buffer> {
-        self.next_buffer += 1;
+        self.next_buffer = self.next_buffer.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
         self.create_buffer(self.next_buffer, width, height, alpha)
     }
 
@@ -321,7 +321,11 @@ impl Display {
         alpha: bool,
     ) -> io::Result<Buffer> {
         let stride = width.checked_mul(4).ok_or(io::ErrorKind::InvalidInput)?;
-        let memory = Rc::new(Shared::new(stride as usize * height as usize)?);
+        let len = (stride as usize).checked_mul(height as usize).ok_or(io::ErrorKind::InvalidInput)?;
+        if len == 0 || id == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let memory = Rc::new(Shared::new(len)?);
         let format = if alpha { proto::FORMAT_ARGB8888 } else { proto::FORMAT_XRGB8888 };
         let r = Request::CreateBuffer { buffer: id, width, height, stride, format };
         self.buffers.push((r, memory.clone()));
@@ -330,7 +334,10 @@ impl Display {
     }
 
     pub fn destroy_buffer(&mut self, b: Buffer) -> io::Result<()> {
-        self.buffers.retain(|(_, m)| !Rc::ptr_eq(m, &b.memory));
+        let Some(i) = self.buffers.iter().position(|(_, m)| Rc::ptr_eq(m, &b.memory)) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        self.buffers.remove(i);
         self.send(Request::DestroyBuffer { buffer: b.id }, None)
     }
 
@@ -341,13 +348,15 @@ impl Display {
     /// Show the buffer on the surface.  It is the server's until `Released`
     /// names it, which is to be told to `Buffer::release`.
     pub fn commit(&mut self, surface: u32, b: &mut Buffer, seq: u64) -> io::Result<()> {
-        b.busy = true;
-        let mut resize = 0;
-        if let Some(s) = self.surface(surface) {
-            s.shown = Some((b.id, seq));
-            s.size = (b.width, b.height);
-            resize = s.resize;
+        // A program may have more than one Display with the same buffer ids.
+        if !self.buffers.iter().any(|(_, m)| Rc::ptr_eq(m, &b.memory)) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
+        let s = self.surface(surface).ok_or(io::ErrorKind::InvalidInput)?;
+        b.busy = true;
+        s.shown = Some((b.id, seq));
+        s.size = (b.width, b.height);
+        let resize = s.resize;
         self.send(Request::Commit { surface, buffer: b.id, seq, resize }, None)
     }
 

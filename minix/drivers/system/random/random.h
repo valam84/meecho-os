@@ -6,6 +6,7 @@ Public interface to the random number generator
 
 /* Internal random sources */
 #define RND_TIMING		0
+#define RND_CPU			RANDOM_SOURCES	/* cpu_rng.c, after the kernel's */
 #define RANDOM_SOURCES_INTERNAL	1
 #define TOTAL_SOURCES	(RANDOM_SOURCES+RANDOM_SOURCES_INTERNAL)
 

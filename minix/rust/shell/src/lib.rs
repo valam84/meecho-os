@@ -12,6 +12,7 @@ pub mod menu;
 pub mod net;
 pub mod notes;
 pub mod panel;
+pub mod power;
 pub mod screen;
 pub mod services;
 pub mod size;
@@ -29,6 +30,7 @@ pub enum Open {
     Start,
     Notes,
     Network,
+    Power,
     Size,
     /// The menu of a window's button, which begins at `x`.
     Window { number: u32, x: i32 },
@@ -76,6 +78,9 @@ pub struct Shell {
     pub notes: notes::Notes,
     /// The network's interfaces, but the one inside.
     pub net: Vec<Interface>,
+    pub power: power::Power,
+    /// The user knows that it is low (1), or nearly empty (2).
+    told_low: u8,
     /// The screen in pixels, and what it is drawn in.
     pub screen: (i32, i32),
     pub scale: Scale,
@@ -94,6 +99,7 @@ impl Shell {
             Part::Popup(Open::Start) => self.start_ui(ui),
             Part::Popup(Open::Notes) => self.notes_ui(ui),
             Part::Popup(Open::Network) => self.net_ui(ui),
+            Part::Popup(Open::Power) => self.power_ui(ui),
             Part::Popup(Open::Size) => self.size_ui(ui),
             Part::Popup(Open::Window { number, .. }) => self.window_ui(number, ui),
             Part::Switcher => self.switch_ui(ui),
@@ -113,6 +119,7 @@ impl Shell {
             Part::Popup(Open::Start) => above(8, (menu::WIDTH, menu::height(self.apps.len()))),
             Part::Popup(Open::Notes) => above(w, (notes::WIDTH + 16, 480)),
             Part::Popup(Open::Network) => above(w, self.net_size()),
+            Part::Popup(Open::Power) => above(w, Self::POWER),
             Part::Popup(Open::Size) => above(w, Self::SIZE),
             Part::Popup(Open::Window { x, .. }) => above(x, menu::WINDOW),
             Part::Switcher => {
@@ -394,7 +401,7 @@ mod tests {
         let mut uis: HashMap<String, Ui> = HashMap::new();
         for step in 0..20_000u64 {
             let now = NOW + step * 40_000;
-            match random(12) {
+            match random(13) {
                 0 => window(&mut s, 1 + random(60), random(16)),
                 1 => s.hear(&Event::WindowGone { window: 1 + random(60) }, now),
                 2 => s.hear(&Event::ShellKey { time: now, key: [key::SUPER, key::N, key::ONE, key::E][random(4) as usize], mods: 8 }, now),
@@ -404,6 +411,10 @@ mod tests {
                 6 => {
                     let net = Interface { name: "em0".into(), up: random(2) == 0, received: now, ..Interface::default() };
                     s.changed |= s.network(Some(vec![net; random(4) as usize]));
+                }
+                7 => {
+                    let text = format!("ac {}\nbattery {}\nstate charging\n", ["online", "offline"][random(2) as usize], random(120));
+                    s.changed |= s.power(power::Power::of(&text), now);
                 }
                 _ => {}
             }

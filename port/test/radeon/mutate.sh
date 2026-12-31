@@ -57,6 +57,12 @@ radeon_irq.c@s/wr32(rd, INTERRUPT_CNTL, old_int);/;/@INTERRUPT_CNTL не воз�
 radeon_mode.c@s/^	lock(rd, o, 1);/	;/@родной размер без замка
 radeon_mode.c@s/^	lock(rd, o, 0);/	;/@замок не снят
 radeon_mode.c@s/wr32(rd, SCL_SCALER_ENABLE + o, 0);/;/@масштабирование не выключено
+radeon_mode.c@s/wr32(rd, SCL_TAP_CONTROL + o, 0);/;/@фильтр смешивает строки без растяжения
+radeon_mode.c@s/wr32(rd, SCL_AUTOMATIC_MODE_CONTROL + o, 0);/;/@автоматический режим фильтра остался
+radeon_mode.c@s/wr32(rd, SCL_F_SHARP_CONTROL + o, 0);/;/@резкость фильтра осталась
+radeon_mode.c@s/^	SCL_BYPASS_CONTROL, SCL_TAP_CONTROL,/	SCL_BYPASS_CONTROL,/@фильтр прошивки не возвращён
+radeon_mode.c@s/^	set_dmif(rd, h->crtc.*/	;/@буферы чтения не возвращены
+radeon_mode.c@s/if (rd->crtc\[rd->cur ^ 1\].on)/if (0)/@буфер строк отнят у соседа
 radeon_mode.c@s/wr32(rd, GRPH_PITCH + o, rd->pitch \/ 4)/wr32(rd, GRPH_PITCH + o, rd->pitch)/@шаг строки в байтах
 radeon_mode.c@s/EXT_OVERSCAN_LEFT_RIGHT + o, 0/EXT_OVERSCAN_TOP_BOTTOM + o, 0/@поля прошивки остались
 radeon_mode.c@s/^	VIEWPORT_START, VIEWPORT_SIZE, SCL/	VIEWPORT_START, SCL/@область показа не возвращена

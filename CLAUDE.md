@@ -153,7 +153,8 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   счётчику**: службу DRM и клиентов Mesa перекомпоновывать вместе.
 - **Экран на Radeon ноутбука — `radeon_fb`**: код `fb` и `radeon` через
   `.PATH`, показ без разрывов в родном размере панели; включает `screen
-  radeon`, по умолчанию экран у `fb`. **Правка `fb.c`, `fbcon.c`, `fb.h` —
+  radeon`, по умолчанию экран у `fb`; `screen radeon lb` и `small` —
+  запасные варианты. **Правка `fb.c`, `fbcon.c`, `fb.h` —
   собирать и `radeon_fb`.** Стенды — `port/test/radeon/` (`run.sh`,
   `mutate.sh`, `qemu-radeon-fb.py`).
 - **Программы с окном на ПК — тулкит `minix/rust/toolkit`**, образец —

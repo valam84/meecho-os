@@ -180,6 +180,31 @@ deliver(const uint8_t *eth, size_t n)
 }
 
 static void
+master(void)
+{
+	pci_attr_w16(dev, PCI_CR, pci_attr_r16(dev, PCI_CR) | PCI_CR_MAST_EN);
+	(void)pci_attr_r16(dev, PCI_CR);
+}
+
+/* Everything the next question would be about, for one photo of a screen. */
+static void
+survey(struct rtl *d)
+{
+	uint32_t air[16];
+
+	rtl_air(d, air);
+	say("rtl8723be: antenna %s: %u frames; air: cck %u ok %u bad %u false, "
+	    "ofdm %u ok %u bad %u false, %u dropped\n",
+	    d->aux ? "aux" : "main", d->heard[d->aux], air[6], air[7], air[5],
+	    air[2], air[3], air[1], air[15]);
+	say("rtl8723be: ring %u/%u, events %x, bb %x %x %x, switch %x %x, "
+	    "rf %x %x\n", d->filled, d->reports, d->events,
+	    d->read(0xcf0, 4), d->read(0xda0, 4), d->read(0xa60, 4),
+	    d->read(0x948, 4), d->read(0x764, 4),
+	    rtl_rf_read(d, 0x18), rtl_rf_read(d, 0xb0));
+}
+
+static void
 stop(void)
 {
 	if (installed) {
@@ -265,6 +290,8 @@ start(unsigned instance, netdriver_addr_t *mac, uint32_t *caps, unsigned *ticks)
 	card.report = report;
 	card.deliver = deliver;
 	card.random = nonce;
+	card.master = master;
+	card.survey = survey;
 	step = "the kernel refuses the interrupt";
 	if (sys_irqsetpolicy(irq, IRQ_REENABLE, &hook) != OK)
 		goto say_step;
@@ -276,13 +303,18 @@ start(unsigned instance, netdriver_addr_t *mac, uint32_t *caps, unsigned *ticks)
 	}
 	if (sys_irqenable(&hook) != OK)
 		goto say_step;
-	pci_attr_w16(dev, PCI_CR, command | PCI_CR_MAST_EN);
 	memcpy(mac->na_addr, card.sta.self, 6);
 	*caps = NDEV_CAP_BCAST | NDEV_CAP_MCAST;
 	*ticks = (sys_hz() * 3 + 19) / 20;
 	say("rtl8723be: the card is up, %s%s\n",
 	    card.ssid_len ? "looking for the network" : "listening only",
 	    card.uncalibrated ? " (radio not calibrated)" : "");
+	if (card.uncalibrated)
+		for (i = 0; i < 2; i++)
+			say("rtl8723be: calibration %s: stage %u, %x %x %x\n",
+			    i ? "aux" : "main", card.iqk[i].stage,
+			    card.iqk[i].x, card.iqk[i].y, card.iqk[i].status);
+	say("rtl8723be: antenna option %x\n", card.bt_opt);
 	return OK;
 say_step:
 	say("rtl8723be: %s\n", step);

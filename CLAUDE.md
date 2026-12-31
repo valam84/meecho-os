@@ -127,7 +127,7 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
   собирается без них). Протокол — `proto/src/lib.rs`, экран —
   `FBIOC_ATTACH/PRESENT/SHOWN` (`fb_ioc.h`). Rust собирает `port/rust/cargo`:
-  `std` полная, потоков нет, LTO нет. Запуск из консоли —
+  `std` полная, потоки — `libpthread`, LTO нет. Запуск из консоли —
   `displayd & sleep 1; windemo -n 3`, выход — Ctrl-Alt-Backspace. Рамки,
   тени и движение окон рисует сервер; `displayd` — сторож, сервер — его
   ребёнок, после падения окна возвращаются (`keeper.rs`). **Печатать —

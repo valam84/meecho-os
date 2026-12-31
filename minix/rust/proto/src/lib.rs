@@ -45,7 +45,8 @@
 //! back: a client connects again and makes its surfaces anew, under the same
 //! names, and they come back to their places.
 //!
-//! **The shell.**  One client may say that it is the `Shell`: the panel, the
+//! **The shell.**  Only the process started by the keeper may become the
+//! `Shell`. The server checks the socket credentials. The panel, the
 //! menu and the notes on the screen are its surfaces, which have no frame and
 //! which it puts where it likes (`Place`).  It hears of all windows (`Window`,
 //! `WindowTitle`, `WindowGone`), may do to them what the user can (`Act`), and
@@ -62,7 +63,9 @@
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MEEC");
 pub const MAJOR: u32 = 1;
 /// 1 has titles, limits, serials of sizes, `Ping`, `Close` and `Bye`.
-pub const MINOR: u32 = 2;
+/// 2 adds the shell. 3 authenticates it and limits resources per process.
+/// Neither changes the size of messages. Object names are connection-local.
+pub const MINOR: u32 = 3;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -197,7 +200,7 @@ pub enum Request {
     /// two sizes are the same is never asked to change.
     Limits { surface: u32, min_width: u32, min_height: u32, max_width: u32, max_height: u32 },
     Pong { serial: u32 },
-    /// I am the shell.
+    /// Ask for the shell role. This request carries no proof of identity.
     Shell,
     /// What a surface of the shell is and where, before its first commit; and
     /// later, that it moves there.
@@ -346,6 +349,12 @@ fn text_of(w: &Wire) -> [u8; TITLE_PIECE] {
 }
 
 impl Request {
+    /// Only a CreateBuffer can carry a descriptor, with its first byte.
+    /// A socket read may end part way through its kind.
+    pub fn carries_fd(bytes: &[u8]) -> bool {
+        !bytes.is_empty() && CREATE_BUFFER.to_le_bytes().starts_with(&bytes[..bytes.len().min(2)])
+    }
+
     pub fn encode(&self) -> Wire {
         let raw = |kind, id, time, a| Raw { kind, id, time, a }.put();
         match *self {

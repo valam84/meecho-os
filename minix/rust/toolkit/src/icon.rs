@@ -32,6 +32,7 @@ pub enum Icon {
     Bell,
     Power,
     Window,
+    Network,
 }
 
 /// Half of a line's width.
@@ -117,6 +118,14 @@ impl Icon {
             }
             Icon::Window => (round_rect(x, y, 8.0, 8.0, 6.0, 5.0, 1.2).abs() - PEN)
                 .min(lines(x, y, &[(2.4, 6.0), (13.6, 6.0)])),
+            Icon::Network => {
+                let node = |cx, cy| round_rect(x, y, cx, cy, 2.2, 1.8, 0.7).abs() - PEN;
+                node(8.0, 3.8)
+                    .min(node(3.8, 12.2))
+                    .min(node(12.2, 12.2))
+                    .min(lines(x, y, &[(8.0, 5.8), (8.0, 8.0)]))
+                    .min(lines(x, y, &[(3.8, 10.2), (3.8, 8.0), (12.2, 8.0), (12.2, 10.2)]))
+            }
         }
     }
 

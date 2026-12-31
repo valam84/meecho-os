@@ -13,8 +13,9 @@ SRCS+=	__sigsetjmp14.S
 .if ${RUMPRUN} != "yes" && !defined(__MINIX)
 # Already defined in minix/lib/libc/arch/x86_64/sys
 SRCS+=	resumecontext.S swapcontext.S
-SRCS+=	_lwp.c makecontext.c
+SRCS+=	makecontext.c
 .endif
+SRCS+=	_lwp.c
 
 # Common ieee754 constants and functions
 SRCS+=	infinityf_ieee754.c infinity_ieee754.c

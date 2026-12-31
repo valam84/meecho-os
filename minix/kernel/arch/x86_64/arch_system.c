@@ -150,6 +150,27 @@ arch_proc_init(struct proc *pr, const vir_bytes ip, const vir_bytes sp,
 }
 
 /*===========================================================================*
+ *				arch_thread_init			     *
+ *===========================================================================*/
+/*
+ * After arch_proc_reset(): a thread of 'owner', entered at pc as if called
+ * with one argument.  The stack is the caller's business, return address and
+ * alignment included.
+ */
+void
+arch_thread_init(struct proc *pr, const struct proc *owner, vir_bytes pc,
+	vir_bytes sp, vir_bytes arg, vir_bytes tls)
+{
+	pr->p_seg.p_cr3 = owner->p_seg.p_cr3;
+	pr->p_seg.p_cr3_v = owner->p_seg.p_cr3_v;
+	pr->p_seg.p_fsbase = tls;
+
+	pr->p_reg.pc = pc;
+	pr->p_reg.sp = sp;
+	pr->p_reg.di = arg;
+}
+
+/*===========================================================================*
  *				arch_proc_setcontext			     *
  *===========================================================================*/
 void

@@ -270,8 +270,14 @@
 
 #  define SYS_QCOMSCM (KERNEL_CALL + 59)	/* sys_qcomscm() */
 
+/*
+ * The one kernel call every user process may make: wait for a word of its own
+ * memory to change, or wake who waits (<minix/futex.h>).
+ */
+#  define SYS_FUTEX (KERNEL_CALL + 60)	/* sys_futex() */
+
 /* Total */
-#define NR_SYS_CALLS	60	/* number of kernel calls */
+#define NR_SYS_CALLS	61	/* number of kernel calls */
 
 #define SYS_CALL_MASK_SIZE BITMAP_CHUNKS(NR_SYS_CALLS)
 
@@ -380,6 +386,7 @@
 
 /* Flags for PR_FORK_FLAGS. */
 #define PFF_VMINHIBIT	0x01	/* Don't schedule until release by VM. */
+#define PFF_THREAD	0x02	/* A thread of the parent, not a child of it. */
 
 /* SYS_SAFEMEMSET */
 #define SMS_DST		m2_i1	/* dst endpoint */
@@ -575,6 +582,7 @@
 #define VFS_PM_UNPAUSE	(VFS_PM_RQ_BASE + 9)	/* Interrupt process call */
 #define VFS_PM_REBOOT	(VFS_PM_RQ_BASE + 10)	/* System reboot */
 #define VFS_PM_SETGROUPS	(VFS_PM_RQ_BASE + 11)	/* Set groups */
+#define VFS_PM_THREAD	(VFS_PM_RQ_BASE + 12)	/* New thread of a process */
 
 /* Replies from VFS to PM */
 #define VFS_PM_SETUID_REPLY	(VFS_PM_RS_BASE + 1)
@@ -588,6 +596,7 @@
 #define VFS_PM_UNPAUSE_REPLY	(VFS_PM_RS_BASE + 9)
 #define VFS_PM_REBOOT_REPLY	(VFS_PM_RS_BASE + 10)
 #define VFS_PM_SETGROUPS_REPLY	(VFS_PM_RS_BASE + 11)
+#define VFS_PM_THREAD_REPLY	(VFS_PM_RS_BASE + 12)
 
 /* Standard parameters for all requests and replies, except PM_REBOOT */
 #  define VFS_PM_ENDPT		m7_i1	/* process endpoint */
@@ -619,7 +628,12 @@
 #  define VFS_PM_NEWSP		m7_p2	/* possibly-changed stack ptr */
 #  define VFS_PM_NEWPS_STR	m7_p3	/* possibly-changed ps_strings ptr */
 
-/* Additional parameters for PM_FORK and PM_SRV_FORK */
+/* VFS_PM_STATUS of a PM_EXEC_REPLY that is no failure: the file is one to
+ * execute, but the process has other threads.  PM ends them and asks again.
+ */
+#  define VFS_PM_EXEC_THREADS	1
+
+/* Additional parameters for PM_FORK, PM_SRV_FORK and (PENDPT) PM_THREAD */
 #  define VFS_PM_PENDPT		m7_i2	/* parent process endpoint */
 #  define VFS_PM_CPID		m7_i3	/* child pid */
 #  define VFS_PM_REUID		m7_i4	/* real and effective uid */
@@ -836,7 +850,10 @@
 #define VMMF_TRUNC		2
 
 /* Total. */
-#define NR_VM_CALLS				50
+/* A thread: a process slot that runs in another one's address space. */
+#define VM_THREAD		(VM_RQ_BASE+50)
+
+#define NR_VM_CALLS				51
 #define VM_CALL_MASK_SIZE			BITMAP_CHUNKS(NR_VM_CALLS)
 
 /* not handled as a normal VM call, thus at the end of the reserved rage */

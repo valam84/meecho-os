@@ -154,7 +154,8 @@ eat_path(struct lookup *resolve, struct fproc *rfp)
 /* Resolve path to a vnode. advance does the actual work. */
   struct vnode *start_dir;
 
-  start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd : rfp->fp_wd);
+  start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd :
+	    fp_startdir(rfp));
   return advance(start_dir, resolve, rfp);
 }
 
@@ -195,7 +196,8 @@ last_dir(struct lookup *resolve, struct fproc *rfp)
 	if (loop_start != NULL)
 		start_dir = loop_start;
 	else
-		start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd:rfp->fp_wd);
+		start_dir = (resolve->l_path[0] == '/' ? rfp->fp_rd :
+	    fp_startdir(rfp));
 
 	len = strlen(resolve->l_path);
 
@@ -426,7 +428,7 @@ lookup(struct vnode *start_node, struct lookup *resolve, node_details_t *result_
 	return(ENOENT);
   }
 
-  if (!rfp->fp_rd || !rfp->fp_wd) {
+  if (!rfp->fp_rd || !fp_startdir(rfp)) {
 	printf("VFS: lookup %d: no rd/wd\n", rfp->fp_endpoint);
 	return(ENOENT);
   }

@@ -6,6 +6,7 @@
  */
 
 #include "kernel/system.h"
+#include <assert.h>
 
 #include <minix/endpoint.h>
 
@@ -22,7 +23,7 @@ int do_clear(struct proc * caller, message * m_ptr)
  * possibly removes the process from the message queues, and resets certain 
  * process table fields to the default values.
  */
-  struct proc *rc;
+  struct proc *rc, *owner, **rpp;
   int exit_p;
   int i;
 
@@ -31,6 +32,13 @@ int do_clear(struct proc * caller, message * m_ptr)
       return EINVAL;
   }
   rc = proc_addr(exit_p);	/* clean up */
+
+  /* The threads go first: they run in this slot's address space. */
+  if (rc->p_owner == NULL && rc->p_nextthread != NULL) {
+	printf("kernel: %s / %d cleared while it has threads\n",
+	    rc->p_name, rc->p_endpoint);
+	return EBUSY;
+  }
 
   release_address_space(rc);
 
@@ -59,6 +67,21 @@ int do_clear(struct proc * caller, message * m_ptr)
   /* release FPU */
   release_fpu(rc);
   rc->p_misc_flags &= ~MF_FPU_INITIALIZED;
+
+  /* A thread's time is its process's time, also when the thread is gone. */
+  if ((owner = rc->p_owner) != NULL) {
+	for (rpp = &owner->p_nextthread; *rpp != rc;
+	    rpp = &(*rpp)->p_nextthread)
+		assert(*rpp != NULL);
+	*rpp = rc->p_nextthread;
+	rc->p_owner = rc->p_nextthread = NULL;
+
+	owner->p_user_time += rc->p_user_time;
+	owner->p_sys_time += rc->p_sys_time;
+	owner->p_cycles += rc->p_cycles;
+	owner->p_kcall_cycles += rc->p_kcall_cycles;
+	owner->p_kipc_cycles += rc->p_kipc_cycles;
+  }
 
   /* Release the process table slot. If this is a system process, also
    * release its privilege structure.  Further cleanup is not needed at

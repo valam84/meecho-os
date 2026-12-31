@@ -19,6 +19,10 @@
 #define cond_signal	mthread_cond_signal
 
 struct fproc;
+struct fpshare;
+
+/* The most descriptors one call has picked and not filled in yet. */
+#define WORKER_FDS	4
 
 struct worker_thread {
   thread_t w_tid;
@@ -32,6 +36,10 @@ struct worker_thread {
   message *w_drv_sendrec;
   endpoint_t w_task;
   struct dmap *w_dmap;
+  struct {			/* descriptors picked by the current call, */
+	struct fpshare *sh;	/* and whose they are; NULL if unused */
+	int fd;
+  } w_fds[WORKER_FDS];
   struct worker_thread *w_next;
 };
 

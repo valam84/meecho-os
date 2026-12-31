@@ -25,6 +25,7 @@ void
 fproc_dmp(void)
 {
   struct fproc *fp;
+  struct fpshare *sh;
   int i, j, nfds, n=0;
   static int prev_i;
 
@@ -38,15 +39,18 @@ fproc_dmp(void)
   for (i=prev_i; i<NR_PROCS; i++) {
   	fp = &fproc[i];
   	if (fp->fp_pid <= 0) continue;
+	/* fp_sh is a pointer in VFS; only threads do not point to fp_own. */
+	sh = &fp->fp_own;
+	if (sh->sh_refs == 0) continue;
   	if (++n > 22) break;
 	for (j = nfds = 0; j < OPEN_MAX; j++)
-		if (fp->fp_filp[j] != NULL) nfds++;
+		if (sh->sh_filp[j] != NULL) nfds++;
 	printf("%3d  %4d  %2d/%d  0x%05x %2d (%2d) %2d (%2d) %3d %3d %3d %3d ",
 		i, fp->fp_pid,
-		major(fp->fp_tty), minor(fp->fp_tty),
-		fp->fp_umask,
-		fp->fp_realuid, fp->fp_effuid, fp->fp_realgid, fp->fp_effgid,
-		!!(fp->fp_flags & FP_SESLDR), nfds,
+		major(sh->sh_tty), minor(sh->sh_tty),
+		sh->sh_umask,
+		sh->sh_realuid, sh->sh_effuid, sh->sh_realgid, sh->sh_effgid,
+		sh->sh_sesldr, nfds,
 		fp->fp_blocked_on, !!(fp->fp_flags & FP_REVIVED)
 	);
 	if (fp->fp_blocked_on == FP_BLOCKED_ON_CDEV)

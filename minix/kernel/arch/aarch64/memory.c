@@ -774,8 +774,11 @@ __switch_address_space(struct proc *p, struct proc **__ptproc)
 	 * at stage 2.3: there is no kernel mapping to rebuild and no window
 	 * to invalidate, and a process cannot even name a kernel address.
 	 */
-	if (new_ttbr == read_ttbr0())
+	if (new_ttbr == read_ttbr0()) {
+		/* Perhaps another thread's: the space is the same one. */
+		*__ptproc = p;
 		return;
+	}
 
 	/*
 	 * Counted here rather than at the call: switch_to_user() asks for a

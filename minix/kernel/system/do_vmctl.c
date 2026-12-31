@@ -123,16 +123,19 @@ int do_vmctl(struct proc * caller, message * m_ptr)
 			(vir_bytes) m_ptr->SVMCTL_MAP_VIR_ADDR);
 	}
 	case VMCTL_VMINHIBIT_SET:
-		/* check if we must stop a process on a different CPU */
+		/* The mappings are those of every thread of the process. */
+		FOR_EACH_THREAD(rp, p) {
+			/* must we stop a process on a different CPU? */
 #if CONFIG_SMP
-		if (p->p_cpu != cpuid) {
-			smp_schedule_vminhibit(p);
-		} else
+			if (rp->p_cpu != cpuid) {
+				smp_schedule_vminhibit(rp);
+			} else
 #endif
-			RTS_SET(p, RTS_VMINHIBIT);
+				RTS_SET(rp, RTS_VMINHIBIT);
 #if CONFIG_SMP
-		p->p_misc_flags |= MF_FLUSH_TLB;
+			rp->p_misc_flags |= MF_FLUSH_TLB;
 #endif
+		}
 		return OK;
 	case VMCTL_VMINHIBIT_CLEAR:
 		assert(RTS_ISSET(p, RTS_VMINHIBIT));
@@ -140,7 +143,8 @@ int do_vmctl(struct proc * caller, message * m_ptr)
 		 * the processes is certainly not runnable, no need to tell its
 		 * cpu
 		 */
-		RTS_UNSET(p, RTS_VMINHIBIT);
+		FOR_EACH_THREAD(rp, p)
+			RTS_UNSET(rp, RTS_VMINHIBIT);
 #ifdef CONFIG_SMP
 		if (p->p_misc_flags & MF_SENDA_VM_MISS) {
 			struct priv *privp;
@@ -156,7 +160,8 @@ int do_vmctl(struct proc * caller, message * m_ptr)
 		 * therefore we must invalidate all mappings we have anywhere.
 		 * Next time we map memory, we map it fresh.
 		 */
-		bits_fill(p->p_stale_tlb, CONFIG_MAX_CPUS);
+		FOR_EACH_THREAD(rp, p)
+			bits_fill(rp->p_stale_tlb, CONFIG_MAX_CPUS);
 #endif
 		return OK;
 	case VMCTL_CLEARMAPCACHE:

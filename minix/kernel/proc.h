@@ -131,6 +131,27 @@ struct proc {
    */
   struct { reg_t r1, r2, r3; } p_defer;
 
+  /*
+   * Threads.  A thread is a process slot of its own - registers, endpoint,
+   * scheduling - that runs in the address space of another slot, its owner.
+   * p_owner is NULL in every slot that owns its address space, so that a
+   * slot which knows nothing of threads is right without being told.
+   * p_nextthread links the threads of an owner, from the owner on.
+   */
+  struct proc *p_owner;
+  struct proc *p_nextthread;
+
+  /* futex (system/do_futex.c): what this slot sleeps on while RTS_FUTEX, and
+   * in an owner, who sleeps on its memory, in the order they came.
+   */
+  struct {
+	vir_bytes	addr;
+	u32_t		bitset;
+	struct proc	*next;
+	struct proc	*sleepers;
+	minix_timer_t	timer;
+  } p_futex;
+
 #if DEBUG_TRACE
   int p_schedules;
 #endif
@@ -164,6 +185,12 @@ struct proc {
 				   should be enqueued at the end of some run
 				   queue again */
 #define RTS_BOOTINHIBIT	0x10000	/* not ready until VM has made it */
+#define RTS_FUTEX	0x20000	/* asleep on a word of its memory (futex) */
+
+/* The slot whose address space this one runs in, and all that share it. */
+#define proc_owner(p)	((p)->p_owner != NULL ? (p)->p_owner : (p))
+#define FOR_EACH_THREAD(t, p)						\
+	for ((t) = proc_owner(p); (t) != NULL; (t) = (t)->p_nextthread)
 
 /* A process is runnable iff p_rts_flags == 0. */
 #define rts_f_is_runnable(flg)	((flg) == 0)

@@ -60,5 +60,11 @@ int (* const call_vec[NR_PM_CALLS])(void) = {
 	CALL(PM_GETPROCNR)	= do_getprocnr,		/* getprocnr(2) */
 	CALL(PM_GETSYSINFO)	= do_getsysinfo,	/* getsysinfo(2) */
 	CALL(PM_SETPGID)	= do_setpgid,		/* setpgid(2) */
-	CALL(PM_JOBCTL)		= do_jobctl		/* for terminal drivers */
+	CALL(PM_JOBCTL)		= do_jobctl,		/* for terminal drivers */
+	CALL(PM_LWP_CREATE)	= do_lwp_create,	/* _lwp_create(2) */
+	CALL(PM_LWP_EXIT)	= do_lwp_exit,		/* _lwp_exit(2) */
+	CALL(PM_LWP_SELF)	= do_lwp_self,		/* _lwp_self(2) */
+	CALL(PM_LWP_WAIT)	= do_lwp_wait,		/* _lwp_wait(2) */
+	CALL(PM_LWP_DETACH)	= do_lwp_detach,	/* _lwp_detach(2) */
+	CALL(PM_LWP_KILL)	= do_lwp_kill		/* _lwp_kill(2) */
 };

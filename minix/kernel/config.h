@@ -47,6 +47,8 @@
 #define USE_MCONTEXT       1	/* enable getting/setting of machine context */
 #define USE_CACHECTL       1	/* data cache maintenance for DMA buffers */
 
+#define USE_FUTEX          1	/* wait for a word of memory to change */
+
 #if defined(__aarch64__)
 #define USE_QCOMSCM        1	/* Qualcomm secure monitor (TrustZone) calls */
 #endif /* __aarch64__ */

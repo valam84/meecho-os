@@ -68,6 +68,7 @@ void free_proc(struct vmproc *vmp);
 
 /* fork.c */
 int do_fork(message *msg);
+int do_thread(message *msg);
 
 /* break.c */
 int do_brk(message *msg);

@@ -363,12 +363,15 @@ static ssize_t m_char_write(devminor_t minor, u64_t position, endpoint_t endpt,
 /*===========================================================================*
  *				m_char_select				     *
  *===========================================================================*/
-static int m_char_select(devminor_t UNUSED(minor), unsigned int ops,
+static int m_char_select(devminor_t minor, unsigned int ops,
 	endpoint_t UNUSED(endpt))
 {
-/* Memory never keeps anyone waiting.  Without this select(2) and poll(2) say
- * EBADF for /dev/null, and "ssh host command </dev/null" ends with that.
+/* /dev/null and /dev/zero never keep anyone waiting.  Without this select(2)
+ * and poll(2) say EBADF for them, and "ssh host command </dev/null" ends with
+ * that.  The rest is no stream to wait for.
  */
+  if (minor != NULL_DEV && minor != ZERO_DEV)
+	return EBADF;
   return ops & (CDEV_OP_RD | CDEV_OP_WR);
 }
 

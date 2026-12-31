@@ -180,8 +180,11 @@ def main():
 		sh("cat in.pub >> /etc/ssh/authorized_keys")
 		sh("ssh-keygen -q -t ed25519 -N '' "
 		    "-f /etc/ssh/ssh_host_ed25519_key")
-		out = sh("/usr/sbin/sshd; echo rc=$?")
-		check("sshd starts", "rc=0" in out, out)
+		# It is in the background before it listens; the file says when.
+		out = sh("/usr/sbin/sshd; echo rc=$?; for i in 1 2 3 4 5 6 7 8; "
+		    "do [ -s /var/run/sshd.pid ] || sleep 1; done; "
+		    "cat /var/run/sshd.pid")
+		check("sshd starts", re.search(r"rc=0\n\d+\n", out), out)
 		sh("s='ssh -o BatchMode=yes -o StrictHostKeyChecking=no'")
 		out = sh("$s -i in 127.0.0.1 'echo in''side; ls /service' "
 		    "</dev/null; echo rc=$?")

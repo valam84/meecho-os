@@ -276,8 +276,14 @@
  */
 #  define SYS_FUTEX (KERNEL_CALL + 60)	/* sys_futex() */
 
+/*
+ * Keep every user process off the CPUs for a while, the system's own services
+ * running: a laptop's sleep.  See do_holdusers.c.
+ */
+#  define SYS_HOLDUSERS (KERNEL_CALL + 61)	/* sys_holdusers() */
+
 /* Total */
-#define NR_SYS_CALLS	61	/* number of kernel calls */
+#define NR_SYS_CALLS	62	/* number of kernel calls */
 
 #define SYS_CALL_MASK_SIZE BITMAP_CHUNKS(NR_SYS_CALLS)
 
@@ -446,6 +452,9 @@
 #define SCACHE_OP	m_lsys_krn_sys_cachectl.op
 #define SCACHE_ADDR	m_lsys_krn_sys_cachectl.addr
 #define SCACHE_LEN	m_lsys_krn_sys_cachectl.len
+
+/* Field name for SYS_HOLDUSERS: for how many ticks, 0 to let them go. */
+#define HOLD_TICKS	m2_l1
 
 /* Field names for SYS_QCOMSCM.  The operations are in <minix/qcomscm.h>. */
 #define QSCM_OP		m_lsys_krn_sys_qcomscm.op

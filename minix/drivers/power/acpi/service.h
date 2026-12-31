@@ -25,6 +25,8 @@ uint64_t now_ms(void);
 int amd_temperature(int *degrees);	/* 0, or -1: no such sensor */
 void publish(const char *text);
 void power_off(const char *why);
+int going_down(void);			/* programs.c */
+void hold_programs(unsigned ms);	/* 0: let them go */
 void say(const char *fmt, ...) __attribute__((__format__(__printf__, 1, 2)));
 
 /* ec.c: the embedded controller */

@@ -103,6 +103,16 @@ power_off(const char *why)
 		printf("acpi: init does not hear (%d)\n", r);
 }
 
+/* No program runs for so long, unless it is told again. */
+void
+hold_programs(unsigned ms)
+{
+	int r;
+
+	if ((r = sys_holdusers((clock_t)ms * sys_hz() / 1000)) != OK)
+		printf("acpi: the programs do not stop (%d)\n", r);
+}
+
 void
 say(const char *fmt, ...)
 {

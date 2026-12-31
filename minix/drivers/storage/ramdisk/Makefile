@@ -160,6 +160,13 @@ dir.sdmmc:=	minix/drivers/storage/mmc
 PROGRAMS+=		readclock.drv
 dir.readclock.drv:= minix/drivers/clock/readclock
 .if ${MACHINE_ARCH} == "x86_64"
+# The letters of Windows programs' windows (winrun).
+.for font in inter/dist/Inter-Regular inter/dist/Inter-Bold \
+	jetbrains-mono/dist/JetBrainsMono-Regular \
+	jetbrains-mono/dist/JetBrainsMono-Bold
+ETC+=			fonts/${font:T}.ttf
+ETCSRC.fonts/${font:T}.ttf=	${NETBSDSRCDIR}/external/ofl/${font}.ttf
+.endfor
 # The keyboard and mouse of a PC: PS/2, or USB ones the firmware makes look so.
 PROGRAMS+=		pckbd
 dir.pckbd:=	minix/drivers/hid/pckbd

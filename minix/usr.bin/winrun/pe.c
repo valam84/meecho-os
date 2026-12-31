@@ -3,7 +3,7 @@
  * file says about itself is checked before it is used: a broken file must
  * end in a message, not in this program writing where the file pointed.
  */
-#include "winrun.h"
+#include "gui.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <ctype.h>
@@ -24,12 +24,17 @@ static int n_ready;
 
 static const struct export *const kernel_tables[] = { file_exports,
     proc_exports, con_exports, sync_exports, lock_exports, thread_exports,
-    mem_exports, nls_exports,
+    mem_exports, nls_exports, resource_exports,
     ntdll_exports, NULL };
 static const struct export *const crt_tables[] = { stdio_exports, crt_exports,
     math_exports, thread_exports, ntdll_exports, NULL };
 static const struct export *const advapi32_tables[] = { advapi32_exports, NULL };
-static const struct export *const user32_tables[] = { user32_exports, NULL };
+static const struct export *const user32_tables[] = { window_exports,
+    msg_exports, control_exports, font_exports, resource_exports,
+    user32_exports, NULL };
+static const struct export *const gdi32_tables[] = { gdi32_exports,
+    font_exports, NULL };
+static const struct export *const msimg32_tables[] = { msimg32_exports, NULL };
 static const struct export *const shell32_tables[] = { shell32_exports, NULL };
 static const struct export *const oleaut32_tables[] = { oleaut32_exports, NULL };
 static const struct export *const ws2_32_tables[] = { ws2_32_exports, NULL };
@@ -45,12 +50,13 @@ static const struct {
 	{ "msvcrt.dll", crt_tables },		{ "ucrtbase.dll", crt_tables },
 	{ "api-ms-win-crt-*", crt_tables },	{ "vcruntime140.dll", crt_tables },
 	{ "advapi32.dll", advapi32_tables },	{ "bcryptprimitives.dll", advapi32_tables },
+	{ "msimg32.dll", msimg32_tables },
 	{ "user32.dll", user32_tables },	{ "shell32.dll", shell32_tables },
 	{ "shlwapi.dll", shell32_tables },	{ "userenv.dll", shell32_tables },
 	{ "oleaut32.dll", oleaut32_tables },
 	/* Known, and empty so far: a program may start and not call them. */
 	{ "ws2_32.dll", ws2_32_tables },	{ "wsock32.dll", ws2_32_tables },
-	{ "ole32.dll", no_tables },		{ "gdi32.dll", no_tables },
+	{ "ole32.dll", no_tables },		{ "gdi32.dll", gdi32_tables },
 	{ "bcrypt.dll", no_tables },		{ "crypt32.dll", no_tables },
 	{ "version.dll", no_tables },		{ "psapi.dll", no_tables },
 	{ "iphlpapi.dll", no_tables },		{ "winmm.dll", no_tables },

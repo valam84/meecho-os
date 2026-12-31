@@ -159,6 +159,20 @@ d--755 0 0
 #endif
 #endif
 		$
+#if defined(__x86_64__)
+		share d--755 0 0
+			fonts d--755 0 0
+				inter d--755 0 0
+					Inter-Regular.ttf ---644 0 0 etc/fonts/Inter-Regular.ttf
+					Inter-Bold.ttf ---644 0 0 etc/fonts/Inter-Bold.ttf
+				$
+				jetbrains-mono d--755 0 0
+					JetBrainsMono-Regular.ttf ---644 0 0 etc/fonts/JetBrainsMono-Regular.ttf
+					JetBrainsMono-Bold.ttf ---644 0 0 etc/fonts/JetBrainsMono-Bold.ttf
+				$
+			$
+		$
+#endif
 #if defined(__aarch64__) || defined(__x86_64__)
 		libexec d--755 0 0
 			getty ---755 0 0 getty

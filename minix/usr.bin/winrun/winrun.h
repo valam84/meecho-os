@@ -100,6 +100,7 @@ struct thread {
 	HANDLE closes_itself;	/* _beginthread(): at the end */
 	u8 *tls[MAX_TLS];	/* a block for each module that has one */
 	void *fls[64];
+	struct queue *queue;	/* msg.c: its messages */
 };
 extern struct thread *threads, the_first;
 extern __thread struct thread *me;
@@ -126,6 +127,9 @@ W void	LeaveCriticalSection(u8 *);
 #define FOREVER	0xffffffff
 
 /* k32_sync.c */
+HANDLE	make_event(void);
+void	ring_event(HANDLE, int);
+W u32	WaitForMultipleObjects(u32, const HANDLE *, BOOL, u32);
 void	wait_resumed(struct object *);
 void	thread_ended(struct object *, u32, u32);
 
@@ -231,6 +235,7 @@ void	find_close(struct finder *);
 
 /* k32_proc.c */
 extern char *command_line;	/* UTF-8 */
+extern wc *command_line16;
 void	set_command_line(int, char **);
 char	**split_command_line(const char *, int *);
 void	set_environment(char **);

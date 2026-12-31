@@ -122,3 +122,4 @@ port/test/rust/stdtest/target/
 __pycache__/
 *.pyc
 minix/rust/files/target/
+minix/rust/rdp/target/

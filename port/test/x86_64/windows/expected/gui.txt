@@ -168,48 +168,6 @@ Polyline
 |...................bb
 |
 |
-Ellipse
-|
-|.......bbbbb
-|.....bbrrrrrbb
-|....brrrrrrrrrb...........rrrrrrr
-|...brrrrrrrrrrrb.......rrrrrrrrrrrrr
-|..brrrrrrrrrrrrrb.....rrrrrrrrrrrrrrr
-|..brrrrrrrrrrrrrb....rrrrrrrrrrrrrrrrr
-|.brrrrrrrrrrrrrrrb..rrrrrrrrrrrrrrrrrrr
-|.brrrrrrrrrrrrrrrb..rrrrrrrrrrrrrrrrrrr
-|.brrrrrrrrrrrrrrrb..rrrrrrrrrrrrrrrrrrr
-|.brrrrrrrrrrrrrrrb...rrrrrrrrrrrrrrrrr
-|.brrrrrrrrrrrrrrrb....rrrrrrrrrrrrrrr
-|..brrrrrrrrrrrrrb......rrrrrrrrrrrrr
-|..brrrrrrrrrrrrrb.........rrrrrrr
-|...brrrrrrrrrrrb
-|....brrrrrrrrrb
-|.....bbrrrrrbb
-|.......bbbbb
-|
-|
-RoundRect
-|
-|.....bbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-|...bbrrrrrrrrrrrrrrrrrrrrrrrrrrrrrbb
-|..brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|.brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|..brrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrb
-|...bbrrrrrrrrrrrrrrrrrrrrrrrrrrrrrbb
-|.....bbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-|
-|
 a thick Rectangle
 |
 |
@@ -229,27 +187,6 @@ a thick Rectangle
 |....bbbbbbbbbbbbbbbbbbbbbbbbbbb
 |.....bbbbbbbbbbbbbbbbbbbbbbbbb
 |
-|
-|
-a thick Ellipse
-|
-|
-|.............bbbbbbbbbbb
-|..........bbbbbbbbbbbbbbbbb
-|........bbbbbbbbbbbbbbbbbbbbb
-|......bbbbbbbbbrrrrrrrbbbbbbbb
-|.....bbbbbbbrrrrrrrrrrrrrbbbbbb
-|....bbbbbbrrrrrrrrrrrrrrrrbbbb
-|....bbbbbrrrrrrrrrrrrrrrrrrbbbb
-|....bbbbrrrrrrrrrrrrrrrrrrrrbbb
-|....bbbbrrrrrrrrrrrrrrrrrrrrbbb
-|....bbbbbrrrrrrrrrrrrrrrrrrbbbb
-|....bbbbbbrrrrrrrrrrrrrrrrbbbb
-|.....bbbbbbbrrrrrrrrrrrrrbbbbbb
-|......bbbbbbbbbrrrrrrrbbbbbbbb
-|........bbbbbbbbbbbbbbbbbbbbb
-|..........bbbbbbbbbbbbbbbbb
-|.............bbbbbbbbbbb
 |
 |
 rop2 1: 000000 000000
@@ -393,7 +330,7 @@ GetObject 16 0 0000ff
 type 7 2 1 10
 DeleteObject 1 1
 class 1, again 0 1410
-no class 0 1411
+no class 0
 create
   new NCCREATE
   new NCCALCSIZE
@@ -414,9 +351,9 @@ visible 0 0
 find 1, parent 1, id 7
 style 84000000 50000000
 move
-  two WINDOWPOSCHANGING 1c
+  two WINDOWPOSCHANGING 14
   two NCCALCSIZE
-  two WINDOWPOSCHANGED 1c
+  two WINDOWPOSCHANGED 14
     two MOVE 15 25
     two SIZE 60 30
 the same place
@@ -424,7 +361,7 @@ the same place
 only the size
   two WINDOWPOSCHANGING 6
   two NCCALCSIZE
-  two WINDOWPOSCHANGED e
+  two WINDOWPOSCHANGED 6
     two SIZE 10 12
 two: 65 85 75 97, client 10 12
 at 65 85

@@ -226,6 +226,7 @@ struct window {
 #define WS_CLIPSIBLINGS	0x04000000u
 #define WS_CLIPCHILDREN	0x02000000u
 #define WS_BORDER	0x00800000u
+#define WS_CAPTION	0x00C00000u
 #define WS_VSCROLL	0x00200000u
 #define WS_HSCROLL	0x00100000u
 #define WS_THICKFRAME	0x00040000u
@@ -284,7 +285,7 @@ int	next_message(MSG *, struct window *, u32, u32, u32);
 void	translate(const MSG *);
 void	dispatch(const MSG *);
 void	set_timer(struct window *, u64, u32, timerproc);
-void	kill_timer(struct window *, u64);
+int	kill_timer(struct window *, u64);
 
 /* What the reader of display.c tells the queue of a window's thread. */
 enum input_kind { IN_MOVE, IN_LEAVE, IN_BUTTON, IN_WHEEL, IN_KEY, IN_FOCUS,

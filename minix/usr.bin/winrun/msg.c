@@ -357,7 +357,7 @@ send_to(HANDLE h, u32 msg, u64 wp, i64 lp)
 {
 	struct window *w = window_of(h);
 
-	return w != NULL ? tell(w, msg, wp, lp) : 0;
+	return w != NULL ? tell(w, msg, wp, lp) : fail(1400);
 }
 
 /* ---- posting ---- */

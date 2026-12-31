@@ -316,6 +316,8 @@ PROGRAMS+=		displayd
 dir.displayd:=	minix/rust/displayd
 PROGRAMS+=		windemo
 dir.windemo:=	minix/rust/windemo
+PROGRAMS+=		uidemo
+dir.uidemo:=	minix/rust/uidemo
 ETC+=			desktest
 ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
 .endif

@@ -345,6 +345,26 @@ impl Display {
         }
     }
 
+    /// The next event, or the numbers of those of `fds` that can be read,
+    /// whichever comes first.  An event that has come is given before them.
+    pub fn next_or(
+        &mut self,
+        fds: &[BorrowedFd],
+        limit: Option<Duration>,
+    ) -> io::Result<(Option<Event>, Vec<usize>)> {
+        if fds.is_empty() {
+            return Ok((self.next(limit)?, Vec::new()));
+        }
+        if let Some(e) = self.next(Some(Duration::ZERO))? {
+            return Ok((Some(e), Vec::new()));
+        }
+        let mut all = vec![PollFd::new(self.stream.as_fd(), true, false)];
+        all.extend(fds.iter().map(|f| PollFd::new(*f, true, false)));
+        wait(&mut all, limit)?;
+        let ready = (0..fds.len()).filter(|i| all[i + 1].readable()).collect();
+        Ok((self.next(Some(Duration::ZERO))?, ready))
+    }
+
     /// The next event of this connection.
     fn take(&mut self, limit: Option<Duration>) -> io::Result<Option<Event>> {
         let until = limit.map(|l| now() + l.as_micros() as u64);

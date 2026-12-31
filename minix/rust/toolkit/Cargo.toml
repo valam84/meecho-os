@@ -1,0 +1,12 @@
+[package]
+name = "meecho-toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meecho-display = { path = "../client" }
+meecho-motion = { path = "../motion" }
+meecho-palette = { path = "../palette" }
+meecho-raster = { path = "../raster" }
+meecho-text = { path = "../text" }

@@ -10,7 +10,7 @@ pub mod shape;
 pub use damage::Damage;
 
 /// A rectangle of pixels; empty if a side is not positive.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -77,6 +77,44 @@ impl Rect {
 
     pub fn has(&self, x: i32, y: i32) -> bool {
         x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+
+    /// Smaller by `n` on every side, or larger if it is negative.
+    pub fn inset(&self, n: i32) -> Rect {
+        Rect::new(self.x + n, self.y + n, self.w - 2 * n, self.h - 2 * n)
+    }
+
+    /// Cut a strip off, no more than there is: this is how a window is laid
+    /// out.
+    pub fn cut_top(&mut self, n: i32) -> Rect {
+        let n = n.clamp(0, self.h.max(0));
+        let r = Rect::new(self.x, self.y, self.w, n);
+        (self.y, self.h) = (self.y + n, self.h - n);
+        r
+    }
+
+    pub fn cut_bottom(&mut self, n: i32) -> Rect {
+        let n = n.clamp(0, self.h.max(0));
+        self.h -= n;
+        Rect::new(self.x, self.y + self.h, self.w, n)
+    }
+
+    pub fn cut_left(&mut self, n: i32) -> Rect {
+        let n = n.clamp(0, self.w.max(0));
+        let r = Rect::new(self.x, self.y, n, self.h);
+        (self.x, self.w) = (self.x + n, self.w - n);
+        r
+    }
+
+    pub fn cut_right(&mut self, n: i32) -> Rect {
+        let n = n.clamp(0, self.w.max(0));
+        self.w -= n;
+        Rect::new(self.x + self.w, self.y, n, self.h)
+    }
+
+    /// One of `w` by `h` in the middle.
+    pub fn middle(&self, w: i32, h: i32) -> Rect {
+        Rect::new(self.x + (self.w - w) / 2, self.y + (self.h - h) / 2, w, h)
     }
 
     pub fn moved(&self, dx: i32, dy: i32) -> Rect {

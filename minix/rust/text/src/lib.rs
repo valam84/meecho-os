@@ -51,6 +51,46 @@ impl Face {
         text.chars().map(|c| self.font.advance(self.font.glyph(c)) * self.scale).sum()
     }
 
+    /// The place between two letters nearest to `x`, as a byte offset.
+    pub fn hit(&self, text: &str, x: f32) -> usize {
+        let mut pen = 0.0;
+        for (i, c) in text.char_indices() {
+            let w = self.width(c.encode_utf8(&mut [0; 4]));
+            if x < pen + w / 2.0 {
+                return i;
+            }
+            pen += w;
+        }
+        text.len()
+    }
+
+    /// `text` in lines no wider than `width`, broken at spaces where there
+    /// are any and at line feeds always.
+    pub fn wrap<'a>(&self, text: &'a str, width: f32) -> Vec<&'a str> {
+        let mut lines = Vec::new();
+        for whole in text.split('\n') {
+            let mut rest = whole;
+            loop {
+                let (mut pen, mut space, mut end) = (0.0, None, rest.len());
+                for (i, c) in rest.char_indices() {
+                    pen += self.width(c.encode_utf8(&mut [0; 4]));
+                    if c == ' ' {
+                        space = Some(i);
+                    } else if pen > width && i > 0 {
+                        end = space.unwrap_or(i);
+                        break;
+                    }
+                }
+                lines.push(rest[..end].trim_end());
+                if end == rest.len() {
+                    break;
+                }
+                rest = rest[end..].trim_start_matches(' ');
+            }
+        }
+        lines
+    }
+
     /// As much of `text` as is `width` wide, and "…" if that is not all.
     pub fn fit<'a>(&self, text: &'a str, width: f32) -> std::borrow::Cow<'a, str> {
         if self.width(text) <= width {
@@ -68,6 +108,21 @@ impl Face {
     /// Draw a line with its top left corner at (x, y), inside `clip`.  The
     /// result is where the next letter would be.
     pub fn draw(&mut self, c: &mut Canvas, x: f32, y: i32, clip: Rect, color: u32, text: &str) -> f32 {
+        self.draw_faded(c, x, y, clip, color, 255, text)
+    }
+
+    /// The same, `opacity` of 255 there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_faded(
+        &mut self,
+        c: &mut Canvas,
+        x: f32,
+        y: i32,
+        clip: Rect,
+        color: u32,
+        opacity: u32,
+        text: &str,
+    ) -> f32 {
         let base = y + self.ascent();
         let mut pen = x;
         for ch in text.chars() {
@@ -83,7 +138,7 @@ impl Face {
             });
             if g.width > 0 {
                 let shape = Stencil::new(&g.coverage, g.width);
-                c.tint(&shape, at + g.x, base + g.y, clip, color, 255);
+                c.tint(&shape, at + g.x, base + g.y, clip, color, opacity);
             }
             pen += self.font.advance(glyph) * self.scale;
         }
@@ -128,6 +183,21 @@ mod tests {
         let cut = f.fit("A long name of a window", 80.0);
         assert!(cut.ends_with('…') && f.width(&cut) <= 80.0, "{cut}");
         assert_eq!(f.fit("Window", 1.0), "…");
+    }
+
+    #[test]
+    fn lines_are_broken_at_spaces() {
+        let f = face(14.0);
+        let text = "Удалить два файла без возврата?\n\nWithoutanyspacesinitatall";
+        for width in [1.0, 60.0, 110.0, 1000.0] {
+            let lines = f.wrap(text, width);
+            let all: String = lines.concat().replace(' ', "");
+            assert_eq!(all, text.replace([' ', '\n'], ""));
+            assert!(lines.iter().all(|l| f.width(l) <= width || l.chars().count() == 1), "{lines:?}");
+        }
+        assert_eq!(f.wrap(text, 1000.0).len(), 3);
+        assert_eq!(f.wrap("", 10.0), [""]);
+        assert_eq!((f.hit("ёж", -5.0), f.hit("ёж", 9.0), f.hit("ёж", 99.0)), (0, 2, 4));
     }
 
     /// A broken file is refused or gives blank glyphs.

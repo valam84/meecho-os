@@ -287,9 +287,11 @@ def off(name):
 		l.g.type("poweroff")
 		time.sleep(.7)
 		l.set(lid=0)
-		if l.g.wait(rb"shut, sleeping", start, 40) or \
-		    not l.gone():
-			raise AssertionError("it is not off")
+		# It may say that it sleeps in the last second, when there is
+		# no program left to stop.
+		if l.g.wait(rb"(?!)", start, 40) or not l.gone():
+			raise AssertionError("it is not off:\n" +
+			    l.g.text(start))
 	finally:
 		l.close()
 
@@ -324,20 +326,11 @@ def desk(name):
 	os.environ["BOOTARGS"] = "bootramdisk=1 console=tty00 maxmem=960"
 	os.environ["QEMU_SMP"] = "4"
 	display.make_disk()
-	ram = "/dev/shm/meecho-laptop-desk-%d" % os.getpid()
-	with open(ram, "wb") as f:
-		f.truncate(1 << 30)
-	f = open(ram, "r+b")
-	regs = memoryview(mmap.mmap(f.fileno(), 0x1000, offset=REGS)).cast("I")
-
-	def put(**kv):
-		for k, v in kv.items():
-			regs[NAMES.index(k)] = v
-
-	put(**START)
+	words = Words("/dev/shm/meecho-laptop-desk-%d" % os.getpid(), 1 << 30)
+	put = words.set
 	screen.CASES["bios-lid"] = ["-machine", "q35,memory-backend=ram",
 	    "-object", "memory-backend-file,id=ram,size=1G,share=on,mem-path="
-	    + ram, "-acpitable", "file=" + AML]
+	    + words.ram, "-acpitable", "file=" + AML]
 	m = display.Desk("bios-lid", os.environ.get("SHOTS"))
 	try:
 		put(**START)
@@ -383,7 +376,7 @@ def desk(name):
 	finally:
 		m.p.kill()
 		m.p.wait()
-		os.unlink(ram)
+		words.close()
 
 
 def plain(name):

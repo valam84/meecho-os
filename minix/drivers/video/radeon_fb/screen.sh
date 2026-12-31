@@ -6,7 +6,9 @@
 #			comes back, for whoever sees nothing
 #	screen fw	the frame the firmware left (/service/fb), as at boot
 #
-# The console's text goes along either way.
+# The console's text goes along either way.  A driver that starts draws that and
+# then the kernel's messages, so what this script says waits a second to stay at
+# the bottom.
 fw()
 {
 	[ ! -e /proc/service/radeon_fb ] || minix-service down radeon_fb
@@ -15,6 +17,7 @@ fw()
 	done
 	[ -e /proc/service/fb ] ||
 	    minix-service up /service/fb -dev /dev/fb0 -args "card=0 kmess=2"
+	sleep 1
 }
 
 case "$1" in
@@ -38,7 +41,11 @@ radeon)
 	fi
 	(
 		sleep 20
-		[ -e /tmp/screen.keep ] || fw
+		[ -e /tmp/screen.keep ] || {
+			fw
+			echo
+			echo "screen: nobody pressed Enter, press it now"
+		}
 	) &
 	sleep 1
 	echo

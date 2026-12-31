@@ -81,6 +81,23 @@ restart:
 	rtl_leave(d);
 }
 
+/* A round over all channels is over. True when the other way to the antenna
+ * has not been listened to yet: then nothing is decided. */
+static int
+survey(struct rtl *d)
+{
+	unsigned other = !d->aux, fresh = !(d->tried & 1u << other);
+
+	d->heard[d->aux] = d->frames - d->mark;
+	d->mark = d->frames;
+	if (d->tried != 3)
+		d->survey(d);
+	d->tried |= 1u << d->aux;
+	if (fresh || !d->heard[d->aux] || d->heard[other] > d->heard[d->aux])
+		rtl_antenna(d, other);
+	return fresh;
+}
+
 void
 rtl_tick(struct rtl *d)
 {
@@ -90,6 +107,8 @@ rtl_tick(struct rtl *d)
 	if (d->state == SCAN) {
 		if (d->channel < RTL_LAST_CHAN)
 			rtl_tune(d, d->channel + 1, NULL);
+		else if (survey(d))
+			rtl_tune(d, 1, NULL);
 		else
 			join(d);
 	} else if (++d->age > (d->state == KEYS ? 60u : 24u))

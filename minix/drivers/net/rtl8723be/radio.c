@@ -51,8 +51,8 @@ h2c(struct rtl *d, enum command id, uint8_t a, uint8_t b, uint8_t c, uint8_t e)
 	return wait_mailbox(d, slot);
 }
 
-static uint32_t
-rf_read(struct rtl *d, unsigned addr)
+uint32_t
+rtl_rf_read(struct rtl *d, unsigned addr)
 {
 	uint32_t hssi = R32(HSSI) & 0x007fffff;
 
@@ -104,7 +104,7 @@ save(struct rtl *d, struct snapshot *s)
 	for (i = 0; i < COUNT(baseband); i++)
 		s->bb[i] = R32(baseband[i]);
 	for (i = 0; i < COUNT(radio_regs); i++) {
-		s->rf[i] = rf_read(d, radio_regs[i]);
+		s->rf[i] = rtl_rf_read(d, radio_regs[i]);
 		if (s->rf[i] == 0xfffff) {
 			/* Never replay absent-device readback into PA registers. */
 			W32(HSSI, s->hssi);
@@ -157,6 +157,7 @@ measure(struct rtl *d, enum stage stage, unsigned path, struct iq *out)
 	};
 	uint32_t antenna = R32(ANT_SEL), status, x, y;
 	int rx = stage == RX;
+	struct rtl_iqk *seen = &d->iqk[path != 0];
 
 	rtl_rf_write(d, 0x30, stage == TX ? 0x20000 : 0x30000);
 	rtl_rf_write(d, 0x31, stage == TX ? 0x3f : 0x1f);
@@ -191,10 +192,14 @@ measure(struct rtl *d, enum stage stage, unsigned path, struct iq *out)
 
 	/* Test failure flags on the original status, before extracting Y. */
 	status = R32(RX_Y);
-	if (status & (rx ? 1u << 27 : 1u << 28))
-		return -1;
 	x = R32(rx ? RX_X : TX_X);
 	y = rx ? status : R32(TX_Y);
+	seen->stage = stage;
+	seen->x = x;
+	seen->y = y;
+	seen->status = status;
+	if (status & (rx ? 1u << 27 : 1u << 28))
+		return -1;
 	out->x = (x >> 16) & 1023;
 	out->y = (y >> 16) & 1023;
 	if (out->y >= 512)
@@ -304,16 +309,35 @@ calibrate(struct rtl *d, unsigned path)
 	return 0;
 }
 
+/* Give the antenna to Wi-Fi alone: the switch in the fixed position for it
+ * (0 main, 0x280 auxiliary) and the Bluetooth grant forced low. MEECHO has
+ * no Bluetooth host, so nobody is there to share it with. Left as the MAC
+ * table and the calibration leave it, with 0x764 bits 12:11 at 3, the grant
+ * is forced to Bluetooth and the receiver hears nothing at all: that is what
+ * the first run on a card did. rtl_radio_release() gives it back. */
+void
+rtl_antenna(struct rtl *d, unsigned aux)
+{
+	d->aux = aux;
+	UPDATE8(0x64, 1, aux);
+	W32(ANT_SEL, aux ? 0x280 : 0);
+	UPDATE32(GNT_BT, 0x1800, 0x0800);
+}
+
 int
 rtl_radio_setup(struct rtl *d, uint8_t bt_opt)
 {
-	unsigned aux = !!(bt_opt & 0x40);
+	unsigned aux = !!(bt_opt & 0x40), path = (bt_opt & 1) ? 0x280 : 0;
 	int r;
 
 	d->h2c_slot = 0;
 	d->coex_active = 1;
 	d->step = "the radio's calibration";
-	r = calibrate(d, (bt_opt & 1) ? 0x280 : 0);
+	d->bt_opt = bt_opt;
+	r = calibrate(d, path);
+	/* The loop closes through one of the ways only. */
+	if (r > 0)
+		r = calibrate(d, path ^ 0x280);
 	/* Without the correction the image rejection is worse, which costs a
 	 * listener range.  A transmitter would put it on the air: refuse. */
 	if (r < 0 || (r > 0 && d->ssid_len))
@@ -334,7 +358,6 @@ rtl_radio_setup(struct rtl *d, uint8_t bt_opt)
 	    h2c(d, BT_GRANT, 0, 0, 0, 0))
 		return -1;
 
-	/* Hand antenna arbitration to the packet traffic arbiter (PTA). */
 	W8(0x76e, 4);
 	UPDATE32(0x64, 0x1100001, 0x20000000);
 	UPDATE8(0x39, 0, 8);
@@ -345,7 +368,6 @@ rtl_radio_setup(struct rtl *d, uint8_t bt_opt)
 	UPDATE8(0x4f, 1, 0);
 	if (h2c(d, ANT_INV, aux, 0, 0, 0))
 		return -1;
-	W32(ANT_SEL, aux ? 0x80 : 0x200);
 	if (h2c(d, PS_TDMA, 8, 0, 0, 0))
 		return -1;
 	W32(0x6c0, 0x55555555);
@@ -354,6 +376,7 @@ rtl_radio_setup(struct rtl *d, uint8_t bt_opt)
 	W32(0x6cc, 3);
 	if (h2c(d, BT_INFO, 1, 0, 0, 0) || h2c(d, BT_WLANACT, 0, 0, 0, 0))
 		return -1;
+	rtl_antenna(d, aux);
 	return 0;
 }
 

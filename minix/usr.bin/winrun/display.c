@@ -56,6 +56,8 @@ struct surface {
 	int w, h;		/* and that size */
 	int limits[4];
 	u32 cursor;
+	HANDLE image;
+	RECT pointer;
 };
 
 int screen_w = 1024, screen_h = 768;
@@ -231,6 +233,11 @@ commit(struct surface *s)
 			    b->stale.left,
 			    (b->stale.right - b->stale.left) * 4);
 	b->stale = (RECT){ 0, 0, 0, 0 };
+	if (s->image && server_minor >= 7) {
+		paint_cursor(s->image, &s->pointer, b->at, b->w, b->h);
+		/* Restore the original pixels on reuse, even without a move. */
+		b->stale = s->pointer;
+	}
 	SAY(DAMAGE, s->id, 0, r.left, r.top, r.right - r.left,
 	    r.bottom - r.top);
 	SAY(COMMIT, s->id, 0, b->id, s->serial);
@@ -302,11 +309,24 @@ limit_surface(struct window *w, int min_w, int min_h, int max_w, int max_h)
 
 /* This outgoing request adds no new events: still accept only 1.3 input. */
 void
-cursor_surface(struct window *w, u32 shape)
+cursor_surface(struct window *w, u32 shape, HANDLE image, POINT at)
 {
 	struct surface *s = w->surface;
+	RECT r = { 0, 0, 0, 0 };
 
-	if (!s || shape == s->cursor)
+	if (!s)
+		return;
+	if (image && !cursor_rect(image, at, &r))
+		return;
+	if (s->image != image || memcmp(&s->pointer, &r, sizeof(r))) {
+		if (s->image)
+			damaged(w, &s->pointer);
+		if (image)
+			damaged(w, &r);
+		s->image = image;
+		s->pointer = r;
+	}
+	if (shape == s->cursor)
 		return;
 	s->cursor = shape;
 	if (s->open && server_minor >= 7)

@@ -7,7 +7,7 @@
 
 struct icon {
 	struct thing t;
-	int w, h, cx, cy, alpha;
+	int w, h, cx, cy, alpha, cursor, hotx, hoty;
 	u32 *pixels;
 	u8 *mask;
 	HANDLE module;
@@ -77,8 +77,8 @@ CreateIconIndirect(const struct icon_info *info)
 	int w, h, x, y;
 	LOCKED;
 
-	if (!info || !info->icon)
-		return fail(ERROR_NOT_SUPPORTED), NULL;
+	if (!info)
+		return fail(ERROR_INVALID_PARAMETER), NULL;
 	m = thing_of(info->mask, G_BITMAP);
 	c = thing_of(info->color, G_BITMAP);
 	if (!m || (info->color && !c))
@@ -87,7 +87,12 @@ CreateIconIndirect(const struct icon_info *info)
 	h = c ? m->h : m->h / 2;
 	if (!h || w > 4096 || h > 4096 || (c && (w != c->w || h != c->h)))
 		return fail(ERROR_INVALID_PARAMETER), NULL;
+	if (!info->icon && (info->x >= (u32)w || info->y >= (u32)h))
+		return fail(ERROR_INVALID_PARAMETER), NULL;
 	i = new_icon(w, h);
+	i->cursor = !info->icon;
+	i->hotx = info->x;
+	i->hoty = info->y;
 	for (y = 0; y < h; y++)
 		for (x = 0; x < w; x++) {
 			int k = y * w + x;
@@ -130,7 +135,8 @@ GetIconInfo(HANDLE h, struct icon_info *info)
 			mix_pixel(m, x, y, i->mask[k] ? 0xffffff : 0, 255);
 			FIELD(u32, c->bits, c->stride * y + x * 4) = i->pixels[k];
 		}
-	*info = (struct icon_info){ 1, c->w / 2, c->h / 2,
+	*info = (struct icon_info){ !i->cursor,
+	    i->cursor ? i->hotx : c->w / 2, i->cursor ? i->hoty : c->h / 2,
 	    name_thing(m, G_BITMAP), name_thing(c, G_BITMAP) };
 	return 1;
 }
@@ -147,6 +153,9 @@ CopyIcon(HANDLE h)
 	memcpy(copy->pixels, i->pixels, i->w * i->h * 4);
 	memcpy(copy->mask, i->mask, i->w * i->h);
 	copy->alpha = i->alpha;
+	copy->cursor = i->cursor;
+	copy->hotx = i->hotx;
+	copy->hoty = i->hoty;
 	copy->cx = i->cx;
 	copy->cy = i->cy;
 	return copy->t.h;
@@ -174,16 +183,17 @@ application(void)
 	return app->t.h;
 }
 
-HANDLE
-load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
+static HANDLE
+load_image(HANDLE m, const wc *name, int cx, int cy, u32 flags, int cursor)
 {
 	const u8 *group, *p = NULL, *bits, *mask;
 	u32 size, index = 0, colours = 0;
 	int best = 0x7fffffff, n, k, w, h, bpp, stride, pitch, x, y;
 	struct icon *i;
+	int hx = 0, hy = 0;
 	LOCKED;
 
-	if (!m && (u64)name == 32512)
+	if (!cursor && !m && (u64)name == 32512)
 		return application();
 	if (cx < 0 || cy < 0 || cx > 32767 || cy > 32767)
 		return NULL;
@@ -193,31 +203,45 @@ load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 		if (!cy)
 			cy = 32;
 	}
-	group = find_resource(m, (wc *)14, name, &size);
-	if (!group || size < 6 || FIELD(u16, group, 2) != 1)
+	group = find_resource(m, cursor ? (wc *)12 : (wc *)14, name, &size);
+	if (!group || size < 6 || FIELD(u16, group, 2) != 1 + cursor)
 		return fail(1814), NULL;
 	n = FIELD(u16, group, 4);
 	if (n < 1 || size < 6U + 14U * n)
 		return NULL;
 	for (k = 0; k < n; k++) {
 		const u8 *e = group + 6 + 14 * k;
-		int distance = (cx ? abs(cx - (e[0] ? e[0] : 256)) : 0) +
-		    (cy ? abs(cy - (e[1] ? e[1] : 256)) : 0);
+		int ew = cursor ? FIELD(u16, e, 0) : (e[0] ? e[0] : 256);
+		int eh = cursor ? FIELD(u16, e, 2) / 2 : (e[1] ? e[1] : 256);
+		int distance = (cx ? abs(cx - ew) : 0) + (cy ? abs(cy - eh) : 0);
 		if (distance < best || (distance == best &&
 		    FIELD(u16, e, 6) > FIELD(u16, p, 6))) {
 			best = distance;
 			p = e;
 		}
 	}
-	p = find_resource(m, (wc *)3, (wc *)(u64)FIELD(u16, p, 12), &size);
+	p = find_resource(m, cursor ? (wc *)1 : (wc *)3,
+	    (wc *)(u64)FIELD(u16, p, 12), &size);
+	if (cursor && p && size >= 4) {
+		hx = FIELD(u16, p, 0);
+		hy = FIELD(u16, p, 2);
+		p += 4;
+		size -= 4;
+	}
 	if (!p || size < 40)
 		return NULL;
 	if (flags & 0x8000)
 		while ((i = next_thing(G_ICON, &index)) != NULL)
-			if (i->t.stock && i->module == m && i->source == p)
+			if (i->t.stock && i->module == m && i->source == p &&
+			    i->cursor == cursor)
 				return i->t.h;
-	if (!png_sig_cmp(p, 0, 8))
-		return png_icon(p, size, m, cx, cy, flags);
+	if (!png_sig_cmp(p, 0, 8)) {
+		HANDLE hpng = png_icon(p, size, m, cx, cy, flags);
+		if (!hpng)
+			return NULL;
+		i = thing_of(hpng, G_ICON);
+		goto loaded;
+	}
 	w = FIELD(int, p, 4);
 	h = FIELD(int, p, 8) / 2;
 	bpp = FIELD(u16, p, 14);
@@ -271,7 +295,67 @@ load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 			}
 			i->mask[k] = mask[y * pitch + x / 8] & (128 >> (x & 7));
 		}
+loaded:
+	i->cursor = cursor;
+	i->hotx = MIN(i->cx - 1, hx * i->cx / i->w);
+	i->hoty = MIN(i->cy - 1, hy * i->cy / i->h);
 	return i->t.h;
+}
+
+HANDLE
+load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
+{
+	return load_image(m, name, cx, cy, flags, 0);
+}
+
+HANDLE
+load_cursor(HANDLE m, const wc *name, int cx, int cy, u32 flags)
+{
+	if (!m)
+		return LoadCursorW(NULL, name);
+	return load_image(m, name, cx, cy, flags, 1);
+}
+
+/* Compose only into the outgoing copy. GDI and GetPixel never see this. */
+int
+cursor_rect(HANDLE handle, POINT at, RECT *r)
+{
+	struct icon *i = thing_of(handle, G_ICON);
+
+	if (!i || !i->cursor)
+		return 0;
+	r->left = at.x - i->hotx;
+	r->top = at.y - i->hoty;
+	r->right = r->left + i->cx;
+	r->bottom = r->top + i->cy;
+	return 1;
+}
+
+void
+paint_cursor(HANDLE handle, const RECT *r, u32 *dst, int w, int h)
+{
+	struct icon *i = thing_of(handle, G_ICON);
+	int x, y, shift;
+
+	if (!i || !i->cursor)
+		return;
+	for (y = MAX(r->top, 0); y < MIN(r->bottom, h); y++)
+		for (x = MAX(r->left, 0); x < MIN(r->right, w); x++) {
+			int k = (y - r->top) * i->h / i->cy * i->w +
+			    (x - r->left) * i->w / i->cx;
+			u32 *d = dst + (size_t)y * w + x, v = i->pixels[k];
+			u32 a = v >> 24, rgb = 0;
+
+			if (!i->alpha) {
+				*d = (i->mask[k] ? *d : 0) ^ v;
+				continue;
+			}
+			for (shift = 0; shift < 24; shift += 8)
+				rgb |= ((((v >> shift) & 255) * a +
+				    ((*d >> shift) & 255) * (255 - a) +
+				    127) / 255) << shift;
+			*d = rgb;
+		}
 }
 
 static W HANDLE LoadIconW(HANDLE m, const wc *name)
@@ -286,7 +370,7 @@ LoadIconA(HANDLE m, const char *name)
 	return h;
 }
 
-static W BOOL
+W BOOL
 DestroyIcon(HANDLE h)
 {
 	struct icon *i;

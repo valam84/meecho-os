@@ -83,7 +83,11 @@ Combo boxes support the non-editable drop-down list style.
 Drop-downs and popup menus are confined to their parent window.
 Menu resources must use the standard format.
 Icons may contain PNG or uncompressed 1, 4, 8, 24 or 32-bit DIBs.
-Only standard cursor shapes are available, with display server protocol 1.7.
+Cursor changes require display server protocol 1.7.
+The server draws standard shapes.
+Static PE cursor resources are drawn in the client area and clipped at
+its boundary.
+Animated cursors are not supported.
 The registry has no machine hive or Windows access control lists.
 The file picker has no template or hook support.
 Only the US English locale is installed.

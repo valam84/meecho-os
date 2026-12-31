@@ -25,6 +25,7 @@ import difflib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -81,8 +82,16 @@ def main():
 		res = []
 		if os.path.isfile(HERE + t + ".rc"):
 			res = [WORK + t + ".o"]
+			if t == "settings":
+				# windres needs a .cur file to create RT_GROUP_CURSOR.
+				# Monochrome 32x32, white top left pixel, black elsewhere.
+				Path(WORK + "settings.cur").write_bytes(
+				    struct.pack("<3H4B2H2I", 0, 2, 1, 32, 32, 2, 0, 3, 5, 304, 22) +
+				    struct.pack("<3I2H8I", 40, 32, 64, 1, 1, 0, 256,
+				    0, 0, 2, 0, 0, 0xffffff) +
+				    bytes(124) + bytes([128]) + bytes(131))
 			subprocess.check_call(["x86_64-w64-mingw32-windres",
-			    HERE + t + ".rc", "-O", "coff", "-o", res[0]])
+			    "-I", WORK, HERE + t + ".rc", "-O", "coff", "-o", res[0]])
 		if t == "settings":
 			res.extend(["-lole32", "-lversion", "-ladvapi32", "-lcomctl32", "-lshell32", "-lshlwapi", "-lcomdlg32"])
 		if t == "loader":

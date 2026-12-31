@@ -1,5 +1,10 @@
 .include <bsd.own.mk>
 
+# Experimental station driver. Never included in a default image.
+.if ${MACHINE_ARCH} == "x86_64" && ${MKRTL8723BE:Uno} == "yes"
+SUBDIR+=	rtl8723be
+.endif
+
 .if ${MACHINE_ARCH} == "i386"
 SUBDIR+=	3c90x
 SUBDIR+=	atl2

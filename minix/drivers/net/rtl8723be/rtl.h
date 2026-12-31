@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+#ifndef RTL8723BE_H
+#define RTL8723BE_H
+
+#include "wcn_mlme.h"
+#include "wcn_wpa.h"
+
+#define RTL_FW_SIZE 31762
+#define RTL_RX 64
+#define RTL_TX 16
+#define RTL_BUF 2048
+#define RTL_ETH 1518
+#define RTL_PN_MAX UINT64_C(0xffffffffffff)
+#define RTL_GROUPS 4
+#define RTL_LAST_CHAN 11
+#define RTL_BE 0
+#define RTL_MG 1
+
+/* Coherent, page-aligned, physically contiguous DMA32, little endian. */
+struct rtl_dma {
+	volatile uint32_t rx[RTL_RX][8];
+	volatile uint32_t tx[2][RTL_TX][16];
+	uint8_t in[RTL_RX][RTL_BUF];
+	uint8_t out[2][RTL_TX][RTL_BUF];
+};
+
+struct rtl_key {
+	uint8_t tk[16];
+	int valid;
+	uint64_t tx, rx[16];
+};
+
+enum rtl_state { SCAN, AUTH, ASSOC, KEYS, ONLINE };
+
+struct rtl {
+	uint32_t (*read)(unsigned reg, unsigned width);
+	void (*write)(unsigned reg, unsigned width, uint32_t value);
+	void (*delay)(unsigned us);
+	void (*report)(const struct wcn_bss *);
+	void (*deliver)(const uint8_t *, size_t);
+	wpa_random_fn random;
+	struct rtl_dma *dma;
+	uint32_t pa;
+	unsigned rx, tx[2], channel, rate;
+	int running, transmitting;
+	unsigned h2c_slot;
+	int coex_active;
+	struct wcn_sta sta;
+	struct wcn_bss_table seen;
+	struct wcn_bss ap;
+	enum rtl_state state;
+	unsigned ticks, age;
+	uint8_t ssid[32], pmk[32];
+	size_t ssid_len;
+	int secure;
+	struct wpa_sm sm;
+	struct rtl_key pair, group[RTL_GROUPS];
+};
+
+/* rtl_start returns zero on success. The caller owns PCI bus mastering. */
+int rtl_firmware(const uint8_t *, size_t);
+int rtl_verified(const uint8_t *, size_t);
+int rtl_start(struct rtl *, const uint8_t *, size_t);
+void rtl_stop(struct rtl *);
+int rtl_tune(struct rtl *, unsigned, const uint8_t *);
+int rtl_send(struct rtl *, const uint8_t *, size_t);
+void rtl_poll(struct rtl *);
+void rtl_tick(struct rtl *);
+void rtl_leave(struct rtl *);
+void rtl_input(struct rtl *, uint8_t *, size_t, int);
+int rtl_output(struct rtl *, const uint8_t *, size_t);
+size_t rtl_encrypt(struct rtl_key *, uint8_t *, size_t, size_t);
+size_t rtl_decrypt(struct rtl_key *, unsigned, uint8_t *, size_t);
+
+#endif

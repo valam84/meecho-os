@@ -133,8 +133,12 @@ d--755 0 0
 			uidemo ---755 0 0 uidemo
 			shell ---755 0 0 shell
 			term ---755 0 0 term
+			edit ---755 0 0 edit
 			desktop ---755 0 0 etc/desktop
 			desktest ---755 0 0 etc/desktest
+#endif
+#if RAMDISK_FILES == 1
+			files ---755 0 0 files
 #endif
 #endif
 		$

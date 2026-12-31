@@ -18,8 +18,27 @@ if [ "${DESTDIR:-$HOME/dest-amd64}/usr/lib/libc.a" -nt \
 	rm -rf "$CARGO_TARGET_DIR"
 fi
 bash "$PORT/rust/cargo" build --release
-for p in displayd windemo uidemo shell term; do
+for p in displayd windemo uidemo shell term edit; do
 	mkdir -p "$OBJ/$p"
 	"$STRIP" -o "$OBJ/$p/$p" \
 	    "$OBJ/target/x86_64-unknown-meecho/release/$p"
 done
+
+# The file manager is a workspace of its own: unlike the rest it is made of
+# crates, which come over the network the first time.  Without them the
+# system goes without it.
+cd files
+export CARGO_TARGET_DIR=$OBJ/files-target
+if [ "${DESTDIR:-$HOME/dest-amd64}/usr/lib/libc.a" -nt \
+    "$OBJ/files/files" ]; then
+	rm -rf "$CARGO_TARGET_DIR"
+fi
+if ! bash "$PORT/rust/cargo" fetch --locked; then
+	echo "no crates: the system goes without the file manager"
+	rm -f "$OBJ/files/files"
+	exit 0
+fi
+bash "$PORT/rust/cargo" build --release --locked --offline
+mkdir -p "$OBJ/files"
+"$STRIP" -o "$OBJ/files/files" \
+    "$OBJ/files-target/x86_64-unknown-meecho/release/files"

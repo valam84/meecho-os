@@ -1,0 +1,15 @@
+# The file manager.  A workspace of its own, with a Cargo.lock of its own: it
+# stands on crates from crates.io, and nothing else in minix/rust does.
+[workspace]
+resolver = "3"
+members = ["rf-core", "rf-archive", "rf-ops", "rarchive", "app"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

@@ -322,6 +322,8 @@ PROGRAMS+=		shell
 dir.shell:=	minix/rust/shell
 PROGRAMS+=		term
 dir.term:=	minix/rust/term
+PROGRAMS+=		edit
+dir.edit:=	minix/rust/edit
 PROGRAMS+=		pty
 dir.pty:=	minix/drivers/tty/pty
 PROGRAMS+=		ptyfs
@@ -330,6 +332,12 @@ ETC+=			desktop
 ETCSRC.desktop=	${NETBSDSRCDIR}/minix/rust/desktop.sh
 ETC+=			desktest
 ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
+.endif
+# The file manager, which is made of crates and may be missing.
+.if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/files/files)
+RAMDISK_DEFINES+=	-DRAMDISK_FILES=1
+PROGRAMS+=		files
+dir.files:=	minix/rust/files
 .endif
 .endif
 # A filesystem that is only ever read can be sized to its contents exactly,

@@ -15,6 +15,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "edit"
+version = "0.1.0"
+dependencies = [
+ "meecho-toolkit",
+]
+
+[[package]]
 name = "meecho-display"
 version = "0.1.0"
 dependencies = [

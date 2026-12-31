@@ -57,13 +57,11 @@ arch_do_vmctl(register message *m_ptr, struct proc *p)
 {
 	switch (m_ptr->SVMCTL_PARAM) {
 	case VMCTL_GET_PDBR:
-		m_ptr->SVMCTL_VALUE = p->p_seg.p_cr3;
+		m_ptr->SVMCTL_PTROOT = p->p_seg.p_cr3;
 		return OK;
 
 	case VMCTL_SETADDRSPACE:
-		/* The field is an int; an address above 2 GiB is not
-		 * negative. */
-		return set_cr3(p, (phys_bytes)(u32_t)m_ptr->SVMCTL_PTROOT,
+		return set_cr3(p, m_ptr->SVMCTL_PTROOT,
 		    (u64_t *)m_ptr->SVMCTL_PTROOT_V);
 
 	case VMCTL_FLUSHTLB:

@@ -24,6 +24,7 @@
 #define PAF_ALIGN64K	0x04	/* Aligned to 64k boundary. */
 #define PAF_LOWER16MB	0x08
 #define PAF_LOWER1MB	0x10
+#define PAF_LOWER4GB	0x20
 #define PAF_ALIGN16K	0x40	/* Aligned to 16k boundary. */
 #define PAF_RESERVE	0x80	/* May take from the system reserve. */
 
@@ -84,6 +85,16 @@ extern char _end;
 #define VM_OWN_HEAPSTART ((vir_bytes) (&_end))
 #define VM_OWN_HEAPBASE   roundup(VM_OWN_HEAPSTART, VM_PAGE_SIZE)
 #define VM_OWN_MMAPBASE (VM_OWN_HEAPBASE+1024*1024*1024)
-#define VM_OWN_MMAPTOP   (VM_OWN_MMAPBASE+100 * 1024 * 1024)
+/*
+ * What VM keeps about memory lives here: some 72 bytes for a page mapped once.
+ * findhole() starts with the first VM_OWN_MMAPSTEP of it and takes more as
+ * that fills up.
+ */
+#define VM_OWN_MMAPSTEP  (100 * 1024 * 1024)
+#if defined(__LP64__)
+#define VM_OWN_MMAPTOP   (VM_OWN_MMAPBASE+20UL * VM_OWN_MMAPSTEP)
+#else
+#define VM_OWN_MMAPTOP   (VM_OWN_MMAPBASE+VM_OWN_MMAPSTEP)
+#endif
 
 #endif

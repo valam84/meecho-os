@@ -13,7 +13,7 @@ int sys_vmctl(endpoint_t who, int param, u32_t value)
 }
 
 /* Get page directory base register */
-int sys_vmctl_get_pdbr(endpoint_t who, u32_t *pdbr)
+int sys_vmctl_get_pdbr(endpoint_t who, phys_bytes *pdbr)
 {
   message m;
   int r;
@@ -22,7 +22,7 @@ int sys_vmctl_get_pdbr(endpoint_t who, u32_t *pdbr)
   m.SVMCTL_PARAM = VMCTL_GET_PDBR;
   r = _kernel_call(SYS_VMCTL, &m);
   if(r == OK) {
-	*pdbr = m.SVMCTL_VALUE;
+	*pdbr = m.SVMCTL_PTROOT;
   }
   return(r);
 }

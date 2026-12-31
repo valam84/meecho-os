@@ -80,7 +80,11 @@ static int anon_contig_new(struct vir_region *region)
 	phys_bytes new_pages, new_page_cl, cur_ph;
 	phys_bytes p, pages;
 
-        allocflags = vrallocflags(region);
+	/*
+	 * Contiguous memory is for devices, and an address of 32 bits is all
+	 * that many of them have.
+	 */
+	allocflags = vrallocflags(region) | PAF_LOWER4GB;
 
 	pages = region->length/VM_PAGE_SIZE;
 

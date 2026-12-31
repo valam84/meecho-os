@@ -52,6 +52,8 @@ pub struct Pane {
     dirty: bool,
     /// A frame is on its way, sent then.
     sent: Option<u64>,
+    /// The server has not said when that was shown, nor anything since.
+    silent: bool,
     seq: u64,
     /// All pages are with the server: the next that is free is waited for.
     blocked: bool,
@@ -83,6 +85,7 @@ impl Pane {
             held: None,
             dirty: true,
             sent: None,
+            silent: false,
             seq: 0,
             blocked: false,
             last: 0,
@@ -119,7 +122,13 @@ impl Pane {
             None if self.dirty => Some(0),
             None => self.wake(),
         };
-        self.held.map(|h| h.1).into_iter().chain(frame).min()
+        self.held.filter(|_| self.heard()).map(|h| h.1).into_iter().chain(frame).min()
+    }
+
+    /// A key repeats only while the server answers: of one that hangs or is
+    /// falling we would not learn that the key is up.
+    fn heard(&self) -> bool {
+        self.sent.is_none() && !self.silent
     }
 
     /// When the interface itself wants a pass.
@@ -130,13 +139,13 @@ impl Pane {
     /// Do what is due: keys that repeat, and the picture if it has changed.
     pub fn turn(&mut self, d: &mut Display, say: Say) -> io::Result<()> {
         let t = now();
-        if let Some((key, due)) = self.held.filter(|h| t >= h.1) {
+        if let Some((key, due)) = self.held.filter(|h| t >= h.1 && self.heard()) {
             // One at a time: what cannot be drawn is not to be piled up.
             self.held = Some((key, (due + REPEAT).max(t)));
             self.press(key, say);
         }
         if self.sent.is_some_and(|s| t > s + LOST) {
-            self.sent = None;
+            (self.sent, self.silent) = (None, true);
         }
         let due = self.wake().is_some_and(|w| t >= w);
         if (self.dirty || due) && self.sent.is_none() {
@@ -178,6 +187,7 @@ impl Pane {
         if e.surface() != Some(self.surface) {
             return;
         }
+        self.silent = false;
         let at = |x: i32, y: i32| Some((x.div_euclid(SUBPIXEL), y.div_euclid(SUBPIXEL)));
         match e {
             Event::Resize { width, height, .. } => {

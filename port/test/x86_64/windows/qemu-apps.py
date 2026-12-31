@@ -69,9 +69,12 @@ def run(m, app):
 		arg = " edit.txt"
 		if app.name.lower() == "notepad++.exe":
 			arg = " -nosession -multiInst edit.txt"
-	m.type("cd /tmp; displayd 2>/tmp/d & sleep 6; /usr/bin/" + app.name + arg +
+	w, h, _ = m.picture()
+	m.type("cd /tmp; displayd 2>/tmp/d & sleep 12; /usr/bin/" + app.name + arg +
 	    " >/tmp/app 2>&1; echo status=$? >>/tmp/app\n")
-	time.sleep(4)
+	# A slow compositor can itself look like a window appearing over
+	# the console. Require the same empty desk as qemu-display.py.
+	m.expect(w // 2, h // 2)
 	_, _, empty = m.picture()
 	m.shot("desktop")
 
@@ -99,9 +102,13 @@ def run(m, app):
 			time.sleep(.8)
 			m.shot("saved" if editor else "tab")
 			m.key("alt-f4")
+			# Do not pull the display out from under a program still
+			# saving its preferences. Even a small dialog must be gone.
+			m.until("window still open", lambda: m.picture()[2] == empty, 30)
 			time.sleep(2)
 	except RuntimeError:
-		m.shot("no-window")
+		m.shot("still-open" if opened else "no-window")
+		opened = False
 	m.key("ctrl-alt-backspace")
 	m.wait(r"^# ?$", 20)
 	m.type("cat /tmp/app\n")
@@ -137,6 +144,7 @@ def main():
 	    Path(__file__).resolve().parents[1] / "qemu-display.py")
 	display = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(display)
+	display.PICTURE = display.make_picture()
 	failed = False
 	for i, app in enumerate(apps):
 		dest = shots / ("%d-%s" % (i, app.stem))

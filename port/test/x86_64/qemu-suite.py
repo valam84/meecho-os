@@ -37,7 +37,7 @@ TOOLS = os.environ.get("CROSS_TOOLS", HOME + "/tools-amd64/bin") + "/nb"
 CROSS = HOME + "/xtools-x86_64/bin/x86_64-elf64-minix-"
 WORK = os.environ.get("WORK_DIR", OBJ + "work-suite") + "/"
 
-COMMANDS = """usr.bin/id usr.bin/uname usr.bin/sed usr.bin/cmp usr.bin/wc
+COMMANDS = """usr.bin/id usr.bin/uname usr.bin/cmp usr.bin/wc
 usr.bin/head usr.bin/tail usr.bin/find usr.bin/xargs usr.bin/touch usr.bin/tr
 usr.bin/env usr.bin/time usr.bin/su usr.bin/make usr.bin/stat usr.bin/basename
 usr.bin/dirname usr.bin/sort usr.bin/mktemp usr.bin/cut usr.bin/uniq
@@ -55,9 +55,7 @@ SLOW = {"18": 240, "37": 90, "41": 240, "42": 150, "43": 240, "48": 90,
 SETUP = """export PATH=$PATH:/usr/sbin; cd /usr/tests/minix-posix; chown bin .
 minix-service up /service/uds
 minix-service up /service/pty -dev /dev/ptyp0 -args gid=4
-mount -t ptyfs -o rslabel=ptyfs none /dev/pts
-minix-service up /service/lwip -dev /dev/bpf
-ifconfig lo0 inet 127.0.0.1 up""".split("\n")
+mount -t ptyfs -o rslabel=ptyfs none /dev/pts""".split("\n")
 
 
 def run(*cmd):
@@ -176,7 +174,7 @@ def make_image(make_proto=make_proto):
 
 
 class Guest:
-	def __init__(self):
+	def __init__(self, extra=()):
 		self.p = subprocess.Popen(["qemu-system-x86_64",
 		    "-cpu", os.environ.get("QEMU_CPU", "max"),
 		    "-m", os.environ.get("QEMU_MEM", "1024"),
@@ -185,7 +183,7 @@ class Guest:
 		    "-serial", "stdio", "-kernel", WORK + "kernel.bin",
 		    "-initrd", WORK + "boot.mba",
 		    "-append", "bootramdisk=1 console=tty00 " +
-		    os.environ.get("BOOTARGS", "")],
+		    os.environ.get("BOOTARGS", ""), *extra],
 		    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 		    stderr=subprocess.STDOUT)
 		self.buf = b""

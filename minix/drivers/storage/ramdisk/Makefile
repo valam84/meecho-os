@@ -180,6 +180,30 @@ ETC+=			system.conf.d/${usbdrv}
 ETCSRC.system.conf.d/${usbdrv}= \
 	${NETBSDSRCDIR}/minix/drivers/usb/${usbdrv}/${usbdrv}.conf
 .endfor
+# The wired network: the cards QEMU has and Realtek's PCI Express ones, and
+# netstart, which picks the drivers this machine needs and asks DHCP for an
+# address.  dhcpcd hands what it learns to a shell script and its hooks,
+# which write /etc/resolv.conf with sed.
+.for netdrv in e1000 rtl8139 rtl8169 virtio_net
+PROGRAMS+=		${netdrv}
+dir.${netdrv}:=	minix/drivers/net/${netdrv}
+ETC+=			system.conf.d/${netdrv}
+ETCSRC.system.conf.d/${netdrv}= \
+	${NETBSDSRCDIR}/minix/drivers/net/${netdrv}/${netdrv}.conf
+.endfor
+ETC+=			netstart
+ETCSRC.netstart=	${NETBSDSRCDIR}/minix/drivers/net/netstart.sh
+PROGRAMS+=		dhcpcd
+dir.dhcpcd:=	external/bsd/dhcpcd/sbin/dhcpcd
+ETC+=			dhcpcd-run-hooks
+ETCSRC.dhcpcd-run-hooks= ${PROGROOT}/external/bsd/dhcpcd/sbin/dhcpcd/dhcpcd-run-hooks
+ETC+=			dhcpcd-hooks/20-resolv.conf
+ETCSRC.dhcpcd-hooks/20-resolv.conf= \
+	${NETBSDSRCDIR}/external/bsd/dhcpcd/dist/dhcpcd-hooks/20-resolv.conf
+PROGRAMS+=		route
+dir.route:=	sbin/route
+PROGRAMS+=		sed
+dir.sed:=	usr.bin/sed
 # The graphics of AMD's Trinity and Richland, and gputest, which runs it.
 # Nothing starts it by itself.
 PROGRAMS+=		radeon
@@ -341,6 +365,8 @@ PROGRAMS+=		shell
 dir.shell:=	minix/rust/shell
 PROGRAMS+=		term
 dir.term:=	minix/rust/term
+PROGRAMS+=		edit
+dir.edit:=	minix/rust/edit
 PROGRAMS+=		pty
 dir.pty:=	minix/drivers/tty/pty
 PROGRAMS+=		ptyfs

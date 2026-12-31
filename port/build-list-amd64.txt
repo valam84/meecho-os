@@ -61,6 +61,15 @@ minix/drivers/storage/ahci
 minix/drivers/system/random
 minix/net/uds
 minix/net/lwip
+minix/drivers/net/e1000
+minix/drivers/net/rtl8139
+minix/drivers/net/rtl8169
+minix/drivers/net/virtio_net
+external/bsd/dhcpcd/sbin
+sbin/route
+usr.sbin/arp
+usr.bin/hexdump
+usr.bin/netstat
 sbin/init
 sbin/reboot
 sbin/shutdown

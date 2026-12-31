@@ -164,7 +164,9 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   Запуск из консоли —
   `displayd & sleep 1; windemo -n 3`, выход — Ctrl-Alt-Backspace. Рамки,
   тени и движение окон рисует сервер; `displayd` — сторож, сервер — его
-  ребёнок, после падения окна возвращаются (`keeper.rs`). **Печатать —
+  ребёнок, после падения окна возвращаются (`keeper.rs`). То, что
+  отвечает руке (появиться, уйти), — `Spring::brisk`, не `Spring::new`:
+  разгон с места виден как задержка. **Печатать —
   `say!`/`warn!`, не `println!`** (паникует на полном диске). Правку
   описания цели cargo не замечает: `rm -rf ~/obj-amd64/minix/rust/target`.
   Стенд — `port/test/x86_64/qemu-display.py`. **`CLOCK_MONOTONIC` теперь по

@@ -1,6 +1,7 @@
 //! The shell's surfaces, and what it does to the system.
 
 use crate::apps::{self, Children};
+use crate::power::Power;
 use crate::services::{News, Services};
 use crate::{notes, panel, size, Order, Part, Shell};
 use meecho_display::{now, warn, Display, Event, Role};
@@ -11,7 +12,7 @@ use std::io;
 use std::process::Command;
 use std::time::Duration;
 
-/// How often the clock, the network, the services and our children are looked at.
+/// How often the clock, the network, the battery, the services and our children are looked at.
 const LOOK: u64 = 1_000_000;
 /// Between notes.
 const GAP: i32 = 8;
@@ -64,6 +65,7 @@ pub fn run() -> io::Result<()> {
     };
     s.services.look();
     s.shell.network(interfaces());
+    s.shell.power(Power::read(), now());
     let mut look = now() + LOOK;
     loop {
         s.arrange()?;
@@ -131,6 +133,7 @@ impl Screen {
         self.shell.changed |= time != self.shell.time;
         self.shell.time = time;
         self.shell.changed |= self.shell.network(interfaces());
+        self.shell.changed |= self.shell.power(Power::read(), t);
         for n in self.services.look() {
             let (icon, color, about, more) = match n {
                 News::Restarted { name, pid, times } => {

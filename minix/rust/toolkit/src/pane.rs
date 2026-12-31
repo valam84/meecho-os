@@ -6,7 +6,7 @@
 use crate::keymap::{char_of, plain};
 use crate::ui::{Input, Key, Ui};
 use meecho_display::{now, Buffer, Display, Event, NOTCH, SUBPIXEL};
-use meecho_raster::{Canvas, Damage, Rect};
+use meecho_raster::{Canvas, Damage, Rect, Scale};
 use std::io;
 
 /// How long a key is held before it repeats, and between two repeats.
@@ -15,7 +15,7 @@ const REPEAT: u64 = 33_000;
 /// Two clicks this near in time and place are a double one.
 const DOUBLE: u64 = 450_000;
 const NEAR: i32 = 4;
-/// A notch of the wheel moves by so many pixels.
+/// A notch of the wheel moves by so many points.
 const WHEEL: i32 = 84;
 /// Without news of a frame's showing, go on after this.
 const LOST: u64 = 200_000;
@@ -44,6 +44,7 @@ pub struct Pane {
     wheel: i32,
     /// The last press: button, count, time and place.
     click: (u32, u32, u64, (i32, i32)),
+    near: i32,
     /// The key that is held and when it repeats.
     held: Option<(u32, u64)>,
 
@@ -64,9 +65,14 @@ impl Pane {
     /// For the surface of this name, which is made already.  With `alpha` it
     /// can be seen through: see `Ui::set_ground`.
     pub fn new(surface: u32, size: (i32, i32), alpha: bool) -> Pane {
+        // Explicitly placed surfaces (panel, popups) use screen pixels.
+        Self::at_scale(surface, size, alpha, Scale::Normal)
+    }
+
+    pub fn at_scale(surface: u32, size: (i32, i32), alpha: bool, scale: Scale) -> Pane {
         Pane {
             surface,
-            ui: Ui::default(),
+            ui: Ui::at_scale(scale),
             size,
             alpha,
             pages: Vec::new(),
@@ -75,6 +81,7 @@ impl Pane {
             mods: 0,
             wheel: 0,
             click: (0, 0, 0, (0, 0)),
+            near: scale.px(NEAR),
             held: None,
             dirty: true,
             sent: None,
@@ -211,8 +218,8 @@ impl Pane {
                     let (b, n, t, q) = self.click;
                     let again = b == button
                         && time < t + DOUBLE
-                        && (p.0 - q.0).abs() <= NEAR
-                        && (p.1 - q.1).abs() <= NEAR;
+                        && (p.0 - q.0).abs() <= self.near
+                        && (p.1 - q.1).abs() <= self.near;
                     let n = if again { n + 1 } else { 1 };
                     self.click = (button, n, time, p);
                     self.pass(Input { pressed: Some((button, n)), ..self.input() }, say);

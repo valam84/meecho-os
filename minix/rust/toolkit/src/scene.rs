@@ -3,7 +3,7 @@
 
 use crate::icon::Icon;
 use meecho_raster::shape::{coverage, round_rect};
-use meecho_raster::{fade, over, premultiply, Canvas, Damage, Image, Rect, Stencil};
+use meecho_raster::{fade, over, premultiply, Canvas, Damage, Image, Rect, Scale, Stencil};
 use meecho_text::{Face, Font};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -18,7 +18,7 @@ pub enum Style {
     Body,
     Bold,
     Title,
-    /// All letters of one width, nine pixels.
+    /// All letters of one width, nine points.
     Code,
 }
 
@@ -131,13 +131,17 @@ pub(crate) fn compare(old: &[Op], new: &[Op], damage: &mut Damage) {
 
 /// How far a shadow reaches.
 pub(crate) const REACH: i32 = 24;
-const SHADOW: i32 = 2 * (REACH + 16) + 1;
 
 /// What it takes to draw: letters, icons, a shadow, each made once.
 pub struct Painter {
+    scale: Scale,
     faces: [Face; 5],
+    // Measuring a rounded pixel height and dividing by the scale rounds
+    // twice. Keep the original metrics; these faces never cache any ink.
+    metrics: Option<[Face; 5]>,
     icons: HashMap<(Icon, i32), Vec<u8>>,
     shadow: Vec<u32>,
+    side: i32,
 }
 
 const REGULAR: &[u8] = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
@@ -145,29 +149,38 @@ const BOLD: &[u8] = include_bytes!("../../../../external/ofl/inter/dist/Inter-Bo
 const CODE: &[u8] =
     include_bytes!("../../../../external/ofl/jetbrains-mono/dist/JetBrainsMono-Regular.ttf");
 
-impl Default for Painter {
-    fn default() -> Painter {
+impl Painter {
+    fn faces(scale: Scale) -> [Face; 5] {
         let face = |file: &'static [u8], size| {
-            Face::new(Font::parse(file).expect("a font of ours"), size)
+            Face::new(Font::parse(file).expect("a font of ours"), size * scale.factor())
         };
-        let half = SHADOW as f32 / 2.0;
-        let shadow = (0..SHADOW * SHADOW)
+        [
+            face(REGULAR, 12.0),
+            face(REGULAR, 14.0),
+            face(BOLD, 14.0),
+            face(BOLD, 20.0),
+            face(CODE, 15.0),
+        ]
+    }
+
+    fn new(scale: Scale) -> Painter {
+        let side = 2 * scale.px(REACH + 16) + 1;
+        let reach = scale.px(REACH) as f32;
+        let half = side as f32 / 2.0;
+        let shadow = (0..side * side)
             .map(|i| {
-                let (x, y) = ((i % SHADOW) as f32 + 0.5, (i / SHADOW) as f32 + 0.5);
-                let inner = half - REACH as f32;
-                let d = round_rect(x, y, half, half, inner, inner, 10.0);
-                let t = (1.0 - d.max(0.0) / REACH as f32).max(0.0);
+                let (x, y) = ((i % side) as f32 + 0.5, (i / side) as f32 + 0.5);
+                let inner = half - reach;
+                let d = round_rect(x, y, half, half, inner, inner, 10.0 * scale.factor());
+                let t = (1.0 - d.max(0.0) / reach).max(0.0);
                 premultiply(0, (t * t * t * 110.0) as u32)
             })
             .collect();
         Painter {
-            faces: [
-                face(REGULAR, 12.0),
-                face(REGULAR, 14.0),
-                face(BOLD, 14.0),
-                face(BOLD, 20.0),
-                face(CODE, 15.0),
-            ],
+            scale,
+            side,
+            faces: Self::faces(scale),
+            metrics: (scale != Scale::Normal).then(|| Self::faces(Scale::Normal)),
             icons: HashMap::new(),
             shadow,
         }
@@ -175,18 +188,19 @@ impl Default for Painter {
 }
 
 thread_local! {
-    static PAINTER: Rc<RefCell<Painter>> = Rc::default();
+    static PAINTERS: RefCell<HashMap<Scale, Rc<RefCell<Painter>>>> = RefCell::default();
 }
 
 impl Painter {
-    /// The program's one.  A menu that opens finds the letters that the
-    /// panel has drawn: to make them all again is what it would wait for.
-    pub(crate) fn shared() -> Rc<RefCell<Painter>> {
-        PAINTER.with(Rc::clone)
+    /// One per scale. A menu finds the letters the panel has drawn.
+    pub(crate) fn shared(scale: Scale) -> Rc<RefCell<Painter>> {
+        PAINTERS.with_borrow_mut(|cache| {
+            cache.entry(scale).or_insert_with(|| Rc::new(RefCell::new(Self::new(scale)))).clone()
+        })
     }
 
     pub(crate) fn face(&self, style: Style) -> &Face {
-        &self.faces[style as usize]
+        &self.metrics.as_ref().unwrap_or(&self.faces)[style as usize]
     }
 
     /// Everything of `ops` that is in `r`.
@@ -201,23 +215,37 @@ impl Painter {
                 Shape::Ground(color) => c.fill(p.intersect(&clip), *color),
                 Shape::Fill(color) if color >> 24 == 255 => c.fill(p.intersect(&clip), *color),
                 Shape::Fill(color) => c.wash(p.intersect(&clip), *color),
-                Shape::Round { radius, color } => round(c, p, clip, *radius, *color),
-                Shape::Ring { radius, color } => ring(c, p, clip, *radius, *color),
+                Shape::Round { radius, color } => round(c, p, clip, self.scale.px(*radius), *color),
+                Shape::Ring { radius, color } => ring(c, p, clip, self.scale.px(*radius), *color),
                 Shape::Text { style, color, text } => {
                     let face = &mut self.faces[*style as usize];
                     face.draw_faded(c, p.x as f32, p.y, clip, *color & 0xff_ffff, *color >> 24, text);
                 }
                 Shape::Icon { icon, color } => {
-                    let ink = self.icons.entry((*icon, p.w)).or_insert_with(|| icon.coverage(p.w));
-                    c.tint(&Stencil::new(ink, p.w), p.x, p.y, clip, *color & 0xff_ffff, *color >> 24);
+                    // Snapping can make one side a pixel longer. Keep the sign square.
+                    let size = p.w.min(p.h);
+                    let ink = self.icons.entry((*icon, size)).or_insert_with(|| icon.coverage(size));
+                    c.tint(&Stencil::new(ink, size), p.x, p.y, clip, *color & 0xff_ffff, *color >> 24);
                 }
                 Shape::Picture { picture: i, opacity } => {
-                    if let Some(image) = Image::new(&i.pixels, i.width, i.height, i.alpha) {
-                        c.draw_faded(&image, p.x, p.y, clip, *opacity);
+                    if self.scale == Scale::Normal {
+                        if let Some(image) = Image::new(&i.pixels, i.width, i.height, i.alpha) {
+                            c.draw_faded(&image, p.x, p.y, clip, *opacity);
+                        }
+                    } else {
+                        // Only application-supplied bitmaps are sampled.
+                        let opaque = if i.alpha { 0 } else { 0xff00_0000 };
+                        let (left, top) = (self.scale.point(p.x), self.scale.point(p.y));
+                        c.shade(clip, |x, y, old| {
+                            let x = self.scale.point(x) - left;
+                            let y = self.scale.point(y) - top;
+                            let src = i.pixels[(y * i.width + x) as usize] | opaque;
+                            over(fade(src, *opacity), old)
+                        });
                     }
                 }
                 Shape::Shadow { opacity } => {
-                    if let Some(i) = Image::new(&self.shadow, SHADOW, SHADOW, true) {
+                    if let Some(i) = Image::new(&self.shadow, self.side, self.side, true) {
                         c.draw_stretched(&i, p, clip, *opacity);
                     }
                 }

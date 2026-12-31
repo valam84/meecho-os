@@ -33,6 +33,11 @@ INCS+=	rpcsvc/yp_prot.h rpcsvc/ypclnt.h
 
 INCS+=  ssp/ssp.h ssp/stdio.h ssp/string.h ssp/strings.h ssp/unistd.h
 
+# Threads are of the kernel, and these are the ones that have them.
+.if ${MACHINE_ARCH} == "x86_64" || !empty(MACHINE_ARCH:Maarch64*)
+INCS+=	pthread.h pthread_types.h
+.endif
+
 .if (${MACHINE_ARCH} != "vax")
 INCS+=	ieeefp.h
 .endif

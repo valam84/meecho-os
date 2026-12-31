@@ -807,7 +807,7 @@ GetFinalPathNameByHandleW(HANDLE h, wc *buf, u32 room, u32 flags)
 static const char *
 temp_dir(void)
 {
-	static char buf[PATH_MAX];
+	static __thread char buf[PATH_MAX];
 	const char *t = get_env("TMP");
 	char *p = full_path(t != NULL ? t : "C:\\tmp");
 
@@ -1031,10 +1031,11 @@ DuplicateHandle(HANDLE from, HANDLE h, HANDLE to, HANDLE *out, u32 access,
     BOOL inherit, u32 options)
 {
 	struct object *o, *n;
+	LOCKED;
 
 	if (from != INVALID || (to != INVALID && to != NULL))
 		return fail(ERROR_NOT_SUPPORTED);
-	if (h == INVALID || h == (HANDLE)-2) {
+	if (h == INVALID) {
 		*out = h;
 		return 1;
 	}

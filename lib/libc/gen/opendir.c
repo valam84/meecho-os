@@ -137,11 +137,10 @@ __opendir_common(int fd, const char *name, int flags)
 	dirp->dd_buf = NULL;
 	dirp->dd_internal = NULL;
 #ifdef _REENTRANT
-	if (__isthreaded) {
-		if ((dirp->dd_lock = malloc(sizeof(mutex_t))) == NULL)
-			goto error;
-		mutex_init((mutex_t *)dirp->dd_lock, NULL);
-	}
+	/* Always: the first thread may come while the directory is open. */
+	if ((dirp->dd_lock = malloc(sizeof(mutex_t))) == NULL)
+		goto error;
+	mutex_init((mutex_t *)dirp->dd_lock, NULL);
 #endif
 
 	/*
@@ -180,7 +179,7 @@ error:
 	serrno = errno;
 	if (dirp != NULL) {
 #ifdef _REENTRANT
-		if (__isthreaded) {
+		if (dirp->dd_lock != NULL) {
 			mutex_destroy((mutex_t *)dirp->dd_lock);
 			free(dirp->dd_lock);
 		}

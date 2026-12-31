@@ -335,9 +335,15 @@ def desk(name):
 	try:
 		put(**START)
 		m.wait(r"^login: ?$", 120)
+		# GRUB puts a large archive where the machine's words are.
+		put(**START)
 		m.type("root\n")
 		m.wait(r"^# ?$")
 		w, h, _ = m.picture()
+		# Less than the lid stays shut below: the screen must not take
+		# the sleep for an hour with nobody there.
+		m.type("echo 40 >.desktop-rest\n")
+		m.wait(r"^# ?$")
 		m.type("desktop -v; echo over\n")
 		m.until("no panel", lambda: m.color(17, h - 22) == "7fc8ff",
 		    30)
@@ -371,6 +377,20 @@ def desk(name):
 			if not alive():
 				raise AssertionError("the picture stands")
 		m.shot("awake")
+
+		# And one that was dark before shows itself when the lid opens.
+		def dark():
+			return m.color(17, h - 22) == "000000"
+
+		m.until("still bright", dark, 60)
+		put(lid=0)
+		time.sleep(15)
+		if not dark():
+			raise AssertionError("bright under the lid")
+		put(lid=1)
+		m.until("dark with the lid open", lambda: not dark(), 5)
+		if not alive():
+			raise AssertionError("the picture stands")
 		m.key("ctrl-alt-backspace")
 		m.wait(r"^over$", 20)
 	finally:

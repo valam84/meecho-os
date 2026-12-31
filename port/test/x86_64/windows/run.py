@@ -4,12 +4,12 @@
 	run.py [--wine] [file.exe ...]
 
 hello.exe must end with status 7 and crt.exe must print expected/crt.txt;
-files.exe and process.exe count their own failures; a setuid .exe must not
+files.exe, process.exe and threads.exe count their own failures; a setuid .exe must not
 get its owner's rights; and badpe damages a program in every word of its
 headers, and winrun may refuse the result or start it but not crash.  Any
 file.exe named here is damaged too.
 
---wine runs the first four under Wine instead, on this machine, and prints
+--wine runs these five under Wine instead, on this machine, and prints
 what they said: that is where expected/crt.txt comes from.
 
 Needs x86_64-w64-mingw32-gcc and what ../qemu-suite.py needs.
@@ -22,11 +22,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__)) + "/"
 WORK = os.path.join(os.environ.get("OBJ", os.path.expanduser("~/obj-amd64")),
     "work-windows/")
-TESTS = ["hello", "crt", "files", "process"]
+TESTS = ["hello", "crt", "files", "process", "threads"]
 
 SCRIPT = """cd /usr/tests/minix-posix; mkdir w; cp *.exe w; cd w
-for p in hello crt files process; do
-	echo "== $p"; ./$p.exe > $p.out 2>/dev/null; echo "rc=$?"; cat $p.out
+for p in hello crt files process threads; do
+	echo "== $p"; ./$p.exe < /dev/console > $p.out 2>/dev/null
+	echo "rc=$?"; cat $p.out
 	echo "== end"
 done
 echo secret > /tmp/s; chmod 600 /tmp/s; chmod 4755 process.exe
@@ -83,7 +84,7 @@ def main():
 	    part.get("hello", out))
 	with open(HERE + "expected/crt.txt") as f:
 		check("crt", part.get("crt") == f.read(), part.get("crt", out))
-	for t in ("files", "process"):
+	for t in ("files", "process", "threads"):
 		said = part.get(t, out)
 		check(t, " checks, 0 failed\n" in said, said)
 	check("setuid", part.get("setuid") == "opened\nrefused\n",

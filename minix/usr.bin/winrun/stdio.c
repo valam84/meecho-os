@@ -24,6 +24,9 @@
  * FILE is 48 bytes long, and old programs index an array of three.  They
  * also read a character out of it themselves, unless the count says that
  * there is none and _filbuf() has to get the next one: it always does.
+ *
+ * Behind a FILE that is not one of the array Windows' msvcrt has a critical
+ * section, and MinGW's own printf() takes it there without asking anybody.
  */
 struct wfile {
 	char *_ptr;
@@ -69,18 +72,48 @@ wrap(FILE *f)
 		crt_fail();
 		return NULL;
 	}
-	if ((w = calloc(1, sizeof(*w))) == NULL)
+	if ((w = calloc(1, sizeof(*w) + 40)) == NULL)
 		die("out of memory");
+	InitializeCriticalSection((u8 *)(w + 1));
 	w->f = f;
+	lock();
 	w->next = opened;
 	opened = w;
+	unlock(NULL);
 	return w;
+}
+
+/*
+ * Not fflush(NULL): another thread may sleep in a read with its file locked,
+ * and the program could never end.  Whoever has it for 50 ms keeps it.
+ */
+static void
+flush_one(FILE *f)
+{
+	int i;
+
+	for (i = 0; f != NULL && i < 50; i++) {
+		if (ftrylockfile(f) == 0) {
+			fflush(f);
+			funlockfile(f);
+			return;
+		}
+		if (running == 1)
+			return;
+		usleep(1000);
+	}
 }
 
 void
 flush_all(void)
 {
-	fflush(NULL);
+	struct wfile *w;
+	LOCKED;
+
+	flush_one(stdout);
+	flush_one(stderr);
+	for (w = opened; w != NULL; w = w->next)
+		flush_one(w->f);
 }
 
 /* ---- descriptors ---- */
@@ -306,7 +339,7 @@ static W int set_fmode(int m) { fmode_ = m; return 0; }
 static const char *
 host_mode(const char *mode, int *text)
 {
-	static char m[8];
+	static __thread char m[8];
 	int k = 0, plus = 0, excl = 0;
 
 	*text = !(fmode_ & 0x8000);
@@ -405,6 +438,10 @@ c_fclose(struct wfile *w)
 	FILE *f = H(w);
 	int fd = fileno(f), r;
 
+	/* The number must not go to another thread's file before its handle
+	 * is gone; the slow part comes first. */
+	(void)fflush(f);
+	lock();
 	SETTEXT(fd, 0);
 	r = fclose(f);
 	forget_fd(fd);
@@ -415,11 +452,17 @@ c_fclose(struct wfile *w)
 			free(w);
 			break;
 		}
+	unlock(NULL);
 	return r != 0 ? crt_fail() : 0;
 }
 
-static W int c_fflush(struct wfile *w)
-{ return fflush(w != NULL ? H(w) : NULL) == 0 ? 0 : crt_fail(); }
+static W int
+c_fflush(struct wfile *w)
+{
+	if (w == NULL)
+		return flush_all(), 0;
+	return fflush(H(w)) == 0 ? 0 : crt_fail();
+}
 
 static int
 get(FILE *f, int text)
@@ -548,7 +591,8 @@ static W void c_setbuf(struct wfile *w, char *buf)
 
 static W struct wfile *c_iob_func(void) { return iob; }
 static W struct wfile *c_acrt_iob_func(u32 i) { return &iob[i]; }
-static W void c_lock_file(struct wfile *w) { }
+static W void c_lock_file(struct wfile *w) { flockfile(H(w)); }
+static W void c_unlock_file(struct wfile *w) { funlockfile(H(w)); }
 
 static W struct wfile *
 c_tmpfile(void)
@@ -559,7 +603,7 @@ c_tmpfile(void)
 static W char *
 c_tmpnam(char *buf)
 {
-	static char own[64];
+	static __thread char own[64];
 
 	snprintf(buf = buf != NULL ? buf : own, 40, "C:\\tmp\\s%x.%x",
 	    getpid(), arc4random() & 0xffffff);
@@ -785,7 +829,15 @@ put_file(void *to, const char *s, size_t n)
 }
 
 static W int c_vfprintf(struct wfile *w, const char *f, ms_va ap)
-{ return format(put_file, H(w), f, ap, 0); }
+{
+	int r;
+
+	/* One call's text stays together. */
+	flockfile(H(w));
+	r = format(put_file, H(w), f, ap, 0);
+	funlockfile(H(w));
+	return r;
+}
 
 #define VA(call)							\
 	__builtin_ms_va_list ap;					\
@@ -1284,7 +1336,7 @@ const struct export stdio_exports[] = {
 	C(fseek), U(fseeki64), C(ftell), U(ftelli64), C(rewind), C(fgetpos),
 	C(fsetpos), C(setvbuf), C(setbuf), { "__iob_func", c_iob_func },
 	{ "__acrt_iob_func", c_acrt_iob_func }, { "_iob", iob },
-	U(lock_file), { "_unlock_file", c_lock_file }, C(tmpfile), C(tmpnam),
+	U(lock_file), U(unlock_file), C(tmpfile), C(tmpnam),
 	U(mktemp), C(system), U(popen), U(pclose), U(spawnve), U(spawnv),
 	U(spawnvp), B(execvp), B(execv), B(execve), B(spawnl), B(spawnlp),
 	B(execl), B(execlp), U(filelength), U(filbuf), U(flsbuf), C(fgetwc),

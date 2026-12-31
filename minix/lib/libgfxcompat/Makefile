@@ -14,11 +14,11 @@
 #
 # The headers go to /usr/include/gfxcompat, not /usr/include, and the code
 # is not in libc or libmthread, on purpose: both halves are stand-ins.
-# libmthread's threads are user-level and switch only in its own calls -
-# a pthread.h in the default path would tell every configure script there
-# are POSIX threads, and OpenSSL is built thread-less for this reason - and
-# the conversions speak UTF-8 because the static libc has no UTF-8 locale
-# (its multibyte locales are libc.so's), not because the locale says so.
+# libmthread's threads are user-level and switch only in its own calls.  The
+# system has real ones by now (lib/libpthread), which this stack has not been
+# moved to; not both in one program.  And the conversions speak UTF-8 because
+# the static libc has no UTF-8 locale (its multibyte locales are
+# libc.so's), not because the locale says so.
 # When libc grows <uchar.h> and the locales, and libmthread C11 threads,
 # this library shrinks to nothing.  The stack's reachovers say
 # -I${DESTDIR}/usr/include/gfxcompat and -lgfxcompat -lmthread.

@@ -47,6 +47,10 @@ __RCSID("$NetBSD: thread-stub.c,v 1.27 2013/05/28 17:29:41 christos Exp $");
 #define pthread_detach	__libc_pthread_detach
 #include "namespace.h"
 #include "reentrant.h"
+#ifdef __minix
+#define	pthread_self	__libc_thr_self		/* what <pthread.h> of NetBSD says */
+pthread_t	__libc_thr_self(void);
+#endif
 
 #include <errno.h>
 #include <signal.h>

@@ -11,5 +11,5 @@ pub mod paint;
 pub mod picture;
 pub mod pointer;
 pub mod queue;
-mod rest;
+pub mod rest;
 pub mod window;

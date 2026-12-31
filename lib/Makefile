@@ -21,6 +21,11 @@ SUBDIR+=	.WAIT
 SUBDIR+=	libc
 SUBDIR+=	.WAIT
 
+.if defined(__MINIX) && \
+    (${MACHINE_ARCH} == "x86_64" || ${MACHINE_CPU} == "aarch64")
+SUBDIR+=	libpthread	# over the kernel's threads, which others lack
+.endif
+
 .if defined(__MINIX)
 SUBDIR+=	../minix/lib/libasyn \
 		../minix/lib/libaudiodriver \

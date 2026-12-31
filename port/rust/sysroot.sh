@@ -47,9 +47,9 @@ lib=$OUT/sysroot/lib/rustlib/$TARGET/lib
 mkdir -p "$lib"
 x86_64-elf64-minix-gcc -O2 -Wall -Wextra -c "$HERE/rt/rt.c" \
     -o "$OUT/build/rt.o"
-x86_64-elf64-minix-ar rcs "$lib/libpthread.a" "$OUT/build/rt.o"
+x86_64-elf64-minix-ar rcs "$lib/librt.a" "$OUT/build/rt.o"
 # Libraries NetBSD has and std names; what of them is wanted is in rt.c.
-for l in rt execinfo gcc_s; do x86_64-elf64-minix-ar rcs "$lib/lib$l.a"; done
+for l in execinfo gcc_s; do x86_64-elf64-minix-ar rcs "$lib/lib$l.a"; done
 
 cat > "$OUT/build/Cargo.toml" <<-EOF
 	[package]

@@ -58,7 +58,7 @@ rewinddir(DIR *dirp)
 	int fd;
 
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_lock((mutex_t *)dirp->dd_lock);
 	}
 #endif
@@ -67,7 +67,7 @@ rewinddir(DIR *dirp)
 	dirp->dd_seek = lseek(fd, (off_t)0, SEEK_SET);
 	_initdir(dirp, fd, NULL);
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_unlock((mutex_t *)dirp->dd_lock);
 	}
 #endif

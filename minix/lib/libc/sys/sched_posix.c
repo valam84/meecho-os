@@ -7,7 +7,8 @@
  * Panfrost asks for SCHED_FIFO for its counter thread and goes on without
  * it - finds that out here instead of failing to link.
  *
- * sched_yield() is the thread library's (libmthread: __libc_thr_yield).
+ * sched_yield() is the thread library's (libpthread, or libmthread:
+ * __libc_thr_yield).
  */
 #include <sys/cdefs.h>
 

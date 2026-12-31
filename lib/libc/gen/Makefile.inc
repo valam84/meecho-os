@@ -19,8 +19,7 @@ SRCS+=	_errno.c
 
 .if defined(__MINIX)
 # Unsupported by Minix.
-# 	closefrom.c confstr.c extattr.c \
-#	pthread_atfork.c
+# 	closefrom.c confstr.c extattr.c
 #
 # Not useful but portable
 #	disklabel.c
@@ -54,6 +53,10 @@ SRCS+=	alarm.c alphasort.c arc4random.c assert.c asysctl.c \
 	ulimit.c uname.c unvis.c usleep.c utime.c utimens.c utmp.c \
 	utmpx.c valloc.c vis.c wait.c wait3.c waitpid.c warn.c warnx.c \
 	warnc.c vwarn.c vwarnx.c vwarnc.c verr.c verrx.c verrc.c wordexp.c
+
+.if ${MACHINE_ARCH} == "x86_64" || !empty(MACHINE_ARCH:Maarch64*)
+SRCS+=	pthread_atfork.c	# and fork(), see minix/lib/libc/sys/fork.c
+.endif
 .endif # defined(__MINIX)
 
 # uses alloca

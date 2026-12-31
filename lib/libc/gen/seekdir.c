@@ -61,7 +61,7 @@ seekdir(DIR *dirp, long loc)
 {
 
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_lock((mutex_t *)dirp->dd_lock);
 		_seekdir_unlocked(dirp, loc);
 		mutex_unlock((mutex_t *)dirp->dd_lock);

@@ -85,7 +85,7 @@ fi
 
 if want libs; then
 	say "libs: the C run-time and libc"
-	bash "$PORT/tree-libs.sh" lib/csu lib/libc || die "libc failed (see ~/build-libs.log)"
+	bash "$PORT/tree-libs.sh" || die "libc failed (see ~/build-libs.log)"
 fi
 
 # ---------------------------------------------------------------------------

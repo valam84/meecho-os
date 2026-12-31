@@ -66,7 +66,7 @@ closedir(DIR *dirp)
 	_DIAGASSERT(dirp != NULL);
 
 #ifdef _REENTRANT
-	if (__isthreaded)
+	if (dirp->dd_lock != NULL)
 		mutex_lock((mutex_t *)dirp->dd_lock);
 #endif
 	fd = dirp->dd_fd;
@@ -74,7 +74,7 @@ closedir(DIR *dirp)
 	_finidir(dirp);
 
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_unlock((mutex_t *)dirp->dd_lock);
 		mutex_destroy((mutex_t *)dirp->dd_lock);
 		free(dirp->dd_lock);

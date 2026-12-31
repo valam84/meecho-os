@@ -96,7 +96,7 @@ build_binutils() {
 		--disable-libdecnumber --disable-readline
 	make -j"${JOBS}"
 	make install
-	"${PREFIX}/bin/${TARGET}-ld" -V | grep -q "${EMULATION}"
+	"${PREFIX}/bin/${TARGET}-ld" -V | grep "${EMULATION}" >/dev/null
 	echo "==> binutils готов"
 }
 
@@ -121,7 +121,9 @@ build_gcc() {
 	make -j"${JOBS}" all-gcc
 	make -j"${JOBS}" all-target-libgcc
 	make install-gcc install-target-libgcc
-	echo 'int x;' | "${PREFIX}/bin/${TARGET}-gcc" -dM -E - | grep -q '__minix'
+	# With pipefail, grep -q can close the pipe while GCC is still
+	# printing macros. Read the entire dump so GCC can finish.
+	echo 'int x;' | "${PREFIX}/bin/${TARGET}-gcc" -dM -E - | grep '^#define __minix ' >/dev/null
 	echo "==> gcc готов"
 }
 
@@ -187,7 +189,7 @@ refresh_headers() {
 	cat "${WORK}/gcc-${GCC_VER}/gcc/limitx.h" \
 	    "${WORK}/gcc-${GCC_VER}/gcc/glimits.h" \
 	    "${WORK}/gcc-${GCC_VER}/gcc/limity.h" > "${inc}/limits.h"
-	echo | "$gcc" -dM -E -include limits.h - | grep -q '^#define SSIZE_MAX '
+	echo | "$gcc" -dM -E -include limits.h - | grep '^#define SSIZE_MAX ' >/dev/null
 	echo "==> системные limits.h подключены"
 }
 

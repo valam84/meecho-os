@@ -24,7 +24,7 @@
 #define INHERITED	"WINRUN_HANDLES"
 
 char *command_line;
-static wc *command_line16;
+wc *command_line16;
 char **win_env;
 static int n_env;
 

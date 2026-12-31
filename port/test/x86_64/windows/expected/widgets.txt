@@ -1,0 +1,46 @@
+rc=0
+init Choices 19
+notify 202 3
+label Pick one
+static icon 1
+list add 0 1 1 count 3
+item 1 4 Lime 12345
+delete 2 0 -1
+notify 201 1
+down 1
+reset 0 -1
+combo add 0 1 1 count 3
+item 1 4 Lime 12345
+selected Lime
+delete 2 0 -1
+notify 202 9
+notify 202 1
+down 1
+reset 0 -1
+notifications 4
+scroll 2 25
+old 25 range -5 30 page 6 pos -5 track -5
+control pos -5
+scroll key 1 id 203
+scroll 1 25
+old 25 range -5 30 page 6 pos -5 track -5
+scroll 0 25
+old 25 range -5 30 page 6 pos -5 track -5
+hidden 1
+menu 2 5 &File 3 43
+by id 4 Open disabled 1
+attached 1
+append 4 checked 1
+delete 3
+destroy 1
+notify 202 10
+notify 202 4
+init Modal 33
+modal edit typed
+result 77
+icon 1 1
+pixels 0000ff 00ff00 ff0000 ffffff
+destroy icon 1
+shared 1 same 1
+draw 1
+clipped 000000 0000ff

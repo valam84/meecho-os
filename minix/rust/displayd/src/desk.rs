@@ -1174,6 +1174,19 @@ impl<M: Memory> Desk<M> {
         shade == 255
     }
 
+    /// The machine has slept and somebody has woken it.  The time in between
+    /// counts for nobody: the programs stood as well.
+    pub fn wake(&mut self, now: u64) {
+        self.stir(now);
+        for c in self.clients.iter_mut().flatten() {
+            c.asked = c.asked.map(|_| now);
+        }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.rest.is_dark()
+    }
+
     /// Seconds without input until the screen goes dark.
     pub fn rest(&self) -> u32 {
         self.rest.seconds()
@@ -2930,6 +2943,13 @@ mod tests {
         assert!(s.events(c).iter().all(|e| !matches!(e, Event::Button { .. })) && !s.desk.rest.sleeps());
         s.show();
         assert_eq!(s.ask(shell, Request::SetRest { seconds: 1 << 30 }), Err(Fault::Request));
+        // Dark or not, after a sleep the picture is there, and stays.
+        let opened = s.now + 3_600_000_000;
+        s.desk.tick(opened - 1);
+        assert!(s.desk.is_dark());
+        s.desk.wake(opened);
+        assert!(draw(&mut s, opened + 900_000).rects().len() > 0 && !s.desk.is_dark());
+        assert!(s.frame.iter().any(|p| p & 0xffffff != 0));
     }
 
     #[test]

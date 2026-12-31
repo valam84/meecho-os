@@ -2,7 +2,7 @@
  * The first asynchronous DMA engine: fills and copies memory while the
  * processor does something else, and needs no firmware to do so.
  *
- * Here it works on video memory only - its ring, what it reads and what it
+ * It works on video memory only - its ring, what it reads and what it
  * writes are all in the room radeon_room() found.  Its addresses are the
  * GPU's own, with no page table between.
  */
@@ -19,6 +19,7 @@ struct dma {
 	volatile uint32_t *ring;
 	uint32_t wptr;			/* dwords, never wrapped */
 	uint32_t seq;
+	uint32_t misc, cntl;		/* as they were */
 };
 
 static void
@@ -27,13 +28,12 @@ put(struct dma *d, uint32_t v)
 	d->ring[d->wptr++ % (RING_BYTES / 4)] = v;
 }
 
-/* Start what was put, and wait for it; microseconds, or 0 for never. */
-static uint32_t
-run(struct dma *d)
+/* Start what was put. */
+static void
+go(struct dma *d)
 {
 	struct radeon *rd = d->rd;
 	uint64_t fence = rd->vram_start + rd->room + FENCE;
-	uint64_t t0, t;
 
 	put(d, DMA_PACKET(DMA_PACKET_FENCE, 0));
 	put(d, (uint32_t)fence);
@@ -43,17 +43,29 @@ run(struct dma *d)
 		put(d, DMA_PACKET(DMA_PACKET_NOP, 0));
 
 	radeon_hdp_flush(rd);
-
-	t0 = radeon_now();
 	wr32(rd, DMA_RB_WPTR, d->wptr * 4 % RING_BYTES);
+}
+
+static int
+done(struct dma *d)
+{
+	if ((rd32(d->rd, DMA_RB_RPTR) & 0x3fffc) != d->wptr * 4 % RING_BYTES)
+		return 0;
+	/* All fetched; the fence says that it is also done. */
+	radeon_hdp_flush(d->rd);
+	return d->ring[FENCE / 4] == d->seq;
+}
+
+/* Start it and wait for it; microseconds, or 0 for never. */
+static uint32_t
+run(struct dma *d)
+{
+	uint64_t t0 = radeon_now(), t;
+
+	go(d);
 	do {
 		t = radeon_now() - t0;
-		if ((rd32(rd, DMA_RB_RPTR) & 0x3fffc) !=
-		    d->wptr * 4 % RING_BYTES)
-			continue;
-		/* All fetched; the fence says that it is also done. */
-		radeon_hdp_flush(rd);
-		if (d->ring[FENCE / 4] == d->seq)
+		if (done(d))
 			return (uint32_t)t + 1;
 	} while (t < 500000);
 	return 0;
@@ -88,6 +100,92 @@ dma_copy(struct dma *d, uint64_t dst, uint64_t src, uint32_t dwords)
 	}
 }
 
+/* The engine on, with an empty ring. */
+static void
+begin(struct dma *d, struct radeon *rd)
+{
+	unsigned i;
+
+	memset(d, 0, sizeof(*d));
+	d->rd = rd;
+	d->ring = (volatile uint32_t *)rd->mem;
+	for (i = 0; i < FENCE / 4 + 1; i++)
+		d->ring[i] = DMA_PACKET(DMA_PACKET_NOP, 0);
+
+	/* A flush also forgets what was read before the engine wrote. */
+	d->misc = rd32(rd, HDP_MISC_CNTL);
+	wr32(rd, HDP_MISC_CNTL, d->misc | HDP_FLUSH_INVALIDATE_CACHE);
+
+	wr32(rd, DMA_SEM_INCOMPLETE_TIMER_CNTL, 0);
+	wr32(rd, DMA_SEM_WAIT_FAIL_TIMER_CNTL, 0);
+	wr32(rd, DMA_RB_CNTL, RING_LOG2 << 1);
+	wr32(rd, DMA_RB_RPTR, 0);
+	wr32(rd, DMA_RB_WPTR, 0);
+	wr32(rd, DMA_RB_RPTR_ADDR_HI, 0);
+	wr32(rd, DMA_RB_RPTR_ADDR_LO, 0);
+	wr32(rd, DMA_RB_BASE, (uint32_t)((rd->vram_start + rd->room) >> 8));
+	wr32(rd, DMA_IB_CNTL, 0);
+	d->cntl = rd32(rd, DMA_CNTL);
+	wr32(rd, DMA_CNTL, d->cntl & ~(CTXEMPTY_INT_ENABLE | TRAP_ENABLE));
+	wr32(rd, DMA_RB_CNTL, RING_LOG2 << 1 | DMA_RB_ENABLE);
+}
+
+static void
+end(struct dma *d)
+{
+	struct radeon *rd = d->rd;
+
+	wr32(rd, DMA_RB_CNTL, RING_LOG2 << 1);
+	wr32(rd, DMA_CNTL, d->cntl);
+	wr32(rd, HDP_MISC_CNTL, d->misc);
+}
+
+/*
+ * For radeon_show.c: copies from one of the two frames to the other, one at a
+ * time, while the processor draws.
+ */
+static struct dma show;
+
+int
+radeon_dma_start(struct radeon *rd)
+{
+	if (rd32(rd, DMA_RB_CNTL) & DMA_RB_ENABLE)
+		return -1;
+	begin(&show, rd);
+	return 0;
+}
+
+void
+radeon_dma_stop(void)
+{
+	end(&show);
+}
+
+/* Rows y0 to y1 of frame "to", from the other. */
+void
+radeon_dma_rows(struct radeon *rd, int to, uint32_t y0, uint32_t y1)
+{
+	uint64_t a = rd->vram_start + rd->room + RADEON_RING +
+	    (uint64_t)y0 * rd->pitch;
+
+	dma_copy(&show, a + (uint64_t)to * rd->frame_size,
+	    a + (uint64_t)(to ^ 1) * rd->frame_size,
+	    (y1 - y0) * (rd->pitch / 4));
+	go(&show);
+}
+
+/* Until the last copy is done; nonzero if it never is. */
+int
+radeon_dma_wait(void)
+{
+	uint64_t limit = radeon_now() + 100000;
+
+	while (!done(&show))
+		if (radeon_now() > limit)
+			return -1;
+	return 0;
+}
+
 #define SAMPLE	509			/* dwords between two looked at */
 #define PATTERN(i)	((uint32_t)(i) * 2654435761u)
 
@@ -97,7 +195,7 @@ radeon_dma_test(struct radeon *rd)
 	struct dma d;
 	volatile uint32_t *a, *b;
 	uint64_t ga, gb;
-	uint32_t dwords, i, tfill, tcopy, bad = 0, misc, cntl;
+	uint32_t dwords, i, tfill, tcopy, bad = 0;
 	const char *why;
 
 	if ((why = radeon_room(rd)) != NULL) {
@@ -115,29 +213,8 @@ radeon_dma_test(struct radeon *rd)
 	/* All but the last dword, which must stay as it is. */
 	dwords = rd->frame_size / 4 - 1;
 
-	memset(&d, 0, sizeof(d));
-	d.rd = rd;
-	d.ring = (volatile uint32_t *)rd->mem;
-	for (i = 0; i < FENCE / 4 + 1; i++)
-		d.ring[i] = DMA_PACKET(DMA_PACKET_NOP, 0);
 	a[dwords] = b[dwords] = 0x600dda7a;
-
-	/* A flush also forgets what was read before the engine wrote. */
-	misc = rd32(rd, HDP_MISC_CNTL);
-	wr32(rd, HDP_MISC_CNTL, misc | HDP_FLUSH_INVALIDATE_CACHE);
-
-	wr32(rd, DMA_SEM_INCOMPLETE_TIMER_CNTL, 0);
-	wr32(rd, DMA_SEM_WAIT_FAIL_TIMER_CNTL, 0);
-	wr32(rd, DMA_RB_CNTL, RING_LOG2 << 1);
-	wr32(rd, DMA_RB_RPTR, 0);
-	wr32(rd, DMA_RB_WPTR, 0);
-	wr32(rd, DMA_RB_RPTR_ADDR_HI, 0);
-	wr32(rd, DMA_RB_RPTR_ADDR_LO, 0);
-	wr32(rd, DMA_RB_BASE, (uint32_t)((rd->vram_start + rd->room) >> 8));
-	wr32(rd, DMA_IB_CNTL, 0);
-	cntl = rd32(rd, DMA_CNTL);
-	wr32(rd, DMA_CNTL, cntl & ~(CTXEMPTY_INT_ENABLE | TRAP_ENABLE));
-	wr32(rd, DMA_RB_CNTL, RING_LOG2 << 1 | DMA_RB_ENABLE);
+	begin(&d, rd);
 
 	dma_fill(&d, ga, dwords, 0xa5c3f00f);
 	if ((tfill = run(&d)) == 0) {
@@ -175,7 +252,5 @@ out:
 		radeon_say("DMA: right; fills %u MB/s, copies %u MB/s\n",
 		    (unsigned)(4ull * dwords / tfill),
 		    (unsigned)(4ull * dwords / tcopy));
-	wr32(rd, DMA_RB_CNTL, RING_LOG2 << 1);
-	wr32(rd, DMA_CNTL, cntl);
-	wr32(rd, HDP_MISC_CNTL, misc);
+	end(&d);
 }

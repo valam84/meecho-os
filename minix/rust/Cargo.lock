@@ -7,6 +7,7 @@ name = "displayd"
 version = "0.1.0"
 dependencies = [
  "meecho-display-proto",
+ "meecho-motion",
  "meecho-palette",
  "meecho-raster",
  "meecho-sys",
@@ -26,6 +27,10 @@ name = "meecho-display-proto"
 version = "0.1.0"
 
 [[package]]
+name = "meecho-motion"
+version = "0.1.0"
+
+[[package]]
 name = "meecho-palette"
 version = "0.1.0"
 
@@ -42,6 +47,25 @@ name = "meecho-text"
 version = "0.1.0"
 dependencies = [
  "meecho-raster",
+]
+
+[[package]]
+name = "meecho-toolkit"
+version = "0.1.0"
+dependencies = [
+ "meecho-display",
+ "meecho-motion",
+ "meecho-palette",
+ "meecho-raster",
+ "meecho-text",
+]
+
+[[package]]
+name = "uidemo"
+version = "0.1.0"
+dependencies = [
+ "meecho-raster",
+ "meecho-toolkit",
 ]
 
 [[package]]

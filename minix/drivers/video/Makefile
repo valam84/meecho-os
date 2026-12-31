@@ -20,6 +20,7 @@ SUBDIR+=	adreno
 .if ${MACHINE_ARCH} == "x86_64"
 SUBDIR+=	fb
 SUBDIR+=	radeon
+SUBDIR+=	radeon_fb
 .endif # ${MACHINE_ARCH} == "x86_64"
 
 .include <bsd.subdir.mk>

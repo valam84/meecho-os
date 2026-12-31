@@ -111,20 +111,36 @@
 #define GRPH_PRIMARY_SURFACE_ADDRESS	0x6810
 #define GRPH_PITCH			0x6818	/* in pixels */
 #define GRPH_PRIMARY_SURFACE_ADDRESS_HIGH 0x681c
+#define GRPH_SURFACE_OFFSET_X		0x6824
+#define GRPH_SURFACE_OFFSET_Y		0x6828
+#define GRPH_X_START			0x682c
+#define GRPH_Y_START			0x6830
 #define GRPH_X_END			0x6834
 #define GRPH_Y_END			0x6838
 #define GRPH_UPDATE			0x6844
 #define   GRPH_SURFACE_UPDATE_PENDING	(1 << 2)
 #define   GRPH_UPDATE_LOCK		(1 << 16)
 #define GRPH_FLIP_CONTROL		0x6848
+#define DESKTOP_HEIGHT			0x6b04
+#define DC_LB_MEMORY_SPLIT		0x6b0c
+#define PRIORITY_A_CNT			0x6b18
+#define PRIORITY_B_CNT			0x6b1c
+#define   PRIORITY_OFF			(1 << 16)
+#define   PRIORITY_ALWAYS_ON		(1 << 20)
 #define INT_MASK			0x6b40
 #define   VBLANK_INT_MASK		(1 << 0)
 #define VBLANK_STATUS			0x6bbc
 #define   VBLANK_OCCURRED		(1 << 0)
 #define   VBLANK_ACK			(1 << 4)
 #define SCL_SCALER_ENABLE		0x6d08
-#define VIEWPORT_SIZE			0x6d74
+#define SCL_UPDATE			0x6d44
+#define   SCL_UPDATE_LOCK		(1 << 16)
+#define VIEWPORT_START			0x6d70
+#define VIEWPORT_SIZE			0x6d74	/* width << 16 | height */
+#define EXT_OVERSCAN_LEFT_RIGHT		0x6d78
+#define EXT_OVERSCAN_TOP_BOTTOM		0x6d7c
 #define CRTC_H_TOTAL			0x6e00	/* less one */
+#define CRTC_H_BLANK_START_END		0x6e04
 #define CRTC_V_TOTAL			0x6e1c	/* less one */
 #define CRTC_V_BLANK_START_END		0x6e34
 #define CRTC_CONTROL			0x6e70

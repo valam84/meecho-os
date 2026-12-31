@@ -2185,3 +2185,14 @@ arch_fb_select(int UNUSED(minor), unsigned int UNUSED(ops),
 {
 	return EBADF;
 }
+
+/* This part asks for no interrupts, and leaves the screen as it is. */
+void
+arch_fb_intr(int UNUSED(minor), unsigned int UNUSED(mask))
+{
+}
+
+void
+arch_fb_exit(int UNUSED(minor))
+{
+}

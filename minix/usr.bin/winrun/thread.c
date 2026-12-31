@@ -4,7 +4,7 @@
  * facts (the TEB, which GS points at), its thread-local memory and the calls
  * every DLL gets when it starts and ends.
  */
-#include "winrun.h"
+#include "gui.h"
 #include <machine/sysarch.h>
 #include <errno.h>
 #include <pthread.h>
@@ -83,6 +83,7 @@ end_thread(u32 code)
 	/* The last one takes the process with it. */
 	if (__sync_sub_and_fetch(&living, 1) == 0)
 		leave(code);
+	queue_ended();
 	lock();
 	for (i = 0; i < 64; i++)
 		if ((v = t->fls[i]) != NULL && fls_callback[i] != NULL) {

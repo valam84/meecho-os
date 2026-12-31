@@ -1,12 +1,13 @@
-# winrun: 64-bit Windows console programs as ordinary processes (winrun.h).
+# winrun: 64-bit Windows programs as ordinary processes (winrun.h).
 
 PROG=	winrun
 SRCS=	main.c pe.c text.c path.c error.c handle.c find.c \
 	k32_file.c k32_proc.c k32_con.c k32_sync.c k32_mem.c k32_nls.c \
 	thread.c lock.c \
-	printf.c stdio.c crt.c math.c other.c asm.S
+	printf.c stdio.c crt.c math.c other.c asm.S \
+	region.c gdi.c font.c display.c msg.c user32.c control.c resource.c dialog.c menu.c scroll.c icon.c
 
-CPPFLAGS+=	-D_NETBSD_SOURCE
+CPPFLAGS+=	-D_NETBSD_SOURCE -I${DESTDIR}/usr/include/freetype2
 # Half of every signature is there for Windows' sake and not used.
 COPTS+=		-Wno-unused-parameter
 # Formats a Windows program brought along are not known here.
@@ -17,8 +18,8 @@ COPTS.printf.c+=	-Wno-format-nonliteral
 LDSTATIC=	-static
 LDFLAGS+=	-Wl,-Ttext-segment=0x20000000
 
-LDADD+=	-lm -lpthread
-DPADD+=	${LIBM} ${LIBPTHREAD}
+LDADD+=	-lfreetype -lz -lm -lpthread
+DPADD+=	${DESTDIR}/usr/lib/libfreetype.a ${LIBZ} ${LIBM} ${LIBPTHREAD}
 
 WARNS?=	3
 

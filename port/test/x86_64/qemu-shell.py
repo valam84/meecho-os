@@ -53,7 +53,9 @@ def steps(m):
 	m.shot("panel")
 	yield "the panel"
 
-	field = 210, h - 436
+	# The menu is a line taller where the remote desktop is installed.
+	more = 54 * os.path.exists(os.path.join(display.suite.OBJ, "minix/rust/rdp/rdp"))
+	field = 210, h - 436 - more
 	m.key("meta_l")
 	m.until("no menu", is_(*field))
 	time.sleep(.5)
@@ -68,7 +70,7 @@ def steps(m):
 
 	click(5, h - 3)
 	m.until("no menu", is_(*field))
-	click(60, h - 340)		# the first: the terminal
+	click(60, h - 340 - more)		# the first: the terminal
 	m.until("no terminal", is_(*button(1)))
 	m.type("ls -l /\n")
 	time.sleep(1.5)
@@ -123,8 +125,14 @@ def steps(m):
 	m.shot("fallen")
 	yield "the shell falls, the server falls: all comes back"
 
-	m.key("meta_l-e")		# there may be no files yet
-	time.sleep(1)
+	# A late Files window takes focus and dismisses the start menu.
+	# The ramdisk can be built without the file manager.
+	m.key("meta_l-e")
+	with open(display.WORK + "proto") as f:
+		if any(line.split()[:2] == ["files", "---755"] for line in f):
+			m.until("no Files window after Super+E", is_(*button(1)))
+		else:
+			time.sleep(1)
 	m.key("meta_l")
 	m.until("no menu", is_(*field))
 	click(340, h - 80)		# to the console
@@ -144,6 +152,7 @@ def main():
 	a = a.parse_args()
 
 	if a.s:
+		a.s = os.path.abspath(a.s)  # make_image changes the current directory
 		os.makedirs(a.s, exist_ok=True)
 	if not a.k:
 		display.make_disk()

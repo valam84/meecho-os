@@ -85,16 +85,24 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   знает.
 - **После правки заголовка — `nbmake-amd64 -C minix/include includes`**, как
   на AArch64.
-- **Программы Windows (x86-64, консольные) запускаются по имени**: VFS видит
+- **Программы Windows (x86-64, консольные и оконные) запускаются по имени**: VFS видит
   `MZ` и зовёт `/usr/bin/winrun` — свой загрузчик PE и свои `kernel32`,
-  `ntdll`, `ucrtbase`, `msvcrt` (`minix/usr.bin/winrun`), без эмуляции и без
+  `ntdll`, `ucrtbase`, `msvcrt`, `user32` и `gdi32` (в `minix/usr.bin/winrun`), без эмуляции и без
   кода Wine (лицензия). Ядро о Windows не знает. Ненаписанная функция
   называет себя и даёт код 127. Новая функция — в таблицу своего файла;
   проверка — `port/test/x86_64/windows/run.py` (эталон снимает `--wine`).
-  Поток Windows — поток `pthread` со своим TEB в GS. Исключений, сокетов и
-  окон нет. **Программы ramdisk — копии**: после правки `winrun` пересобрать
-  и каталог ramdisk, иначе стенд гоняет старый. Разбор — «x86_64: консольные
-  программы Windows, `winrun`» и «`winrun`: потоки».
+  Поток Windows — поток `pthread` со своим TEB в GS. Исключений и сокетов нет.
+  Окну нужен `desktop`. Клиент `display.c` говорит с `displayd` по протоколу
+  1.3, без общего буфера обмена и смены масштаба. Замок `winrun` отпускать
+  перед вызовом оконной процедуры. Стенд — `windows/qemu-window.py`.
+  Ресурсы диалога, списки, меню, прокрутку и значки проверяет
+  `windows/run.py --only widgets` (нужен `x86_64-w64-mingw32-windres`).
+  Проверка мышью — `windows/qemu-window.py --widgets`.
+  **Программы и шрифты ramdisk — копии.** После правки собрать каталог
+  `~/tools-amd64/bin/nbmake-amd64 -C minix/usr.bin/winrun dependall install`,
+  затем `MACHINE=amd64 bash releasetools/amd64_ramimage.sh -b`.
+  Разбор — «x86_64: консольные программы Windows, `winrun`», «`winrun`:
+  потоки», «`winrun`: окна» и «`winrun`: диалоги и элементы управления».
 - **Экран — кадр прошивки (GOP или VBE), который передал GRUB**; своей
   видеокарты система не трогает. Ядро рисует на нём с первой строки
   (`kernel/fbcon.c`, общий с AArch64; где кадр — `fbcon_mb.c` и
@@ -150,7 +158,10 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
   собирается без них). Протокол — `proto/src/lib.rs`, экран —
   `FBIOC_ATTACH/PRESENT/SHOWN` (`fb_ioc.h`). Rust собирает `port/rust/cargo`:
-  `std` полная, потоки — `libpthread`, LTO нет. Запуск из консоли —
+  `std` полная, потоки — `libpthread`, LTO нет. Патч `port/rust/patches`
+  для `rust-src` 1.100.0 (libc 0.2.189). С rustup задавать версию также
+  для сборки вне дерева через `RUSTUP_TOOLCHAIN=1.100.0 bash port/build-amd64.sh`.
+  Запуск из консоли —
   `displayd & sleep 1; windemo -n 3`, выход — Ctrl-Alt-Backspace. Рамки,
   тени и движение окон рисует сервер; `displayd` — сторож, сервер — его
   ребёнок, после падения окна возвращаются (`keeper.rs`). То, что
@@ -213,6 +224,13 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   После сна отсчёт заново: сон `displayd` узнаёт по скачку часов (`Nap`).
   Подсветку никто не выключает. Стенд — `qemu-rest.py`; долгому ручному
   прогону на экране — `echo 0 >~/.desktop-rest`.
+- **Удалённый рабочий стол — `minix/rust/rdp`, `/usr/bin/rdp`** (IronRDP,
+  свой `Cargo.lock`): клиент и сервер, в образ — только с `MEECHO_RDP=yes`.
+  Сервер сам не включается, от root не запускается, без NLA не пускает; секрет
+  входа — открытым текстом в `~/.meecho-rdp-host/account` (0600). Стол
+  удалённого входа — свой `Desk` внутри `rdp`: чтение запросов клиентов у него
+  и у `displayd` общее (`displayd/src/incoming.rs`). Стенды — `qemu-rdp.py`,
+  `qemu-rdp-session.py`, на хосте `tests/loopback.sh`.
 - **Ядер — до 8 (`arch_smp.c`), список из ACPI (MADT).** Устройства
   прерывают только первое ядро (8259 и MSI), остальные тикают своим
   локальным APIC; IOAPIC не нужен. Больше ничего своего нет: большой замок

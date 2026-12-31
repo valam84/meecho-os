@@ -125,6 +125,10 @@ set_event(HANDLE h, int on)
 	pthread_mutex_unlock(&mutex);
 	return 1;
 }
+/* For user32: something to wait for that says "look again". */
+HANDLE make_event(void) { return sync_object(H_EVENT, NULL, 1, 0, 1); }
+void ring_event(HANDLE h, int on) { set_event(h, on); }
+
 static W BOOL SetEvent(HANDLE h) { return set_event(h, 1); }
 static W BOOL ResetEvent(HANDLE h) { return set_event(h, 0); }
 
@@ -317,7 +321,7 @@ look(struct object **o, u32 n, int all, int *hopeless)
 	return abandoned ? 0x80 : 0;
 }
 
-static W u32
+W u32
 WaitForMultipleObjects(u32 n, const HANDLE *h, BOOL all, u32 ms)
 {
 	u64 end = milliseconds() + ms, now_, nap = 1, pause_;

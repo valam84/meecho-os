@@ -1,0 +1,572 @@
+rc=0
+FillRect 1
+rects
+|
+|
+|...rrrrrrrrr...ggggggggggggggg
+|...rrrrrrrrr...g.............g
+|...rrrrrrrrr...g.............g
+|...rrrrrrrrr...g.............g
+|...rrrrrrrrr...g.............g
+|...rrrrrrrrr...g.............g
+|...............g.............g
+|...............ggggggggggggggg
+|
+|
+|.######################################
+|.######################################
+|.######################################
+|.######################################
+|.######################################
+|.######################################
+|
+|
+Rectangle
+|
+|
+|..bbbbbbbbbbbbbbbbbb..bbbbbbbbbbbbbbbb
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..brrrrrrrrrrrrrrrrb..b..............b
+|..bbbbbbbbbbbbbbbbbb..bbbbbbbbbbbbbbbb
+|
+|
+|.....gggggggggggggg
+|.....gggggggggggggg
+|.....gggggggggggggg
+|.....gggggggggggggg
+|
+|
+lines
+|
+|.bbb
+|.b..bbbb
+|.b......bbbb
+|.b..........bbbb
+|.b..............bbbb
+|.b........b.........bbbb
+|.b........b.............bbbb
+|.b........b.................bbbb
+|..b.......b.....................bbbb
+|..b.......b.........................bbb
+|..b.......b..........................b
+|..b.......b.........................b
+|..b.......b........................b
+|..b.......b.......................b
+|..bbbb....b.......................b
+|......bbbbbbb....................b
+|..........b..bbbbbbb............b
+|..........b.........bbbbbbb....b
+|...........................bbbb
+lines through halves
+|
+|
+|
+|
+|.........................b.....b
+|......b....b.............b....b
+|.......b...b..............b...b
+|....b..b..b...b.......bb..b..b...bb
+|.....bb.b.b.bb..........bb.b.b.bb
+|.......bbbbb..............bbbbb
+|........bbb................b.b
+|......bbbb.bb............bbbb.bb
+|....bb..b.b..bb........bb..b.b..bb
+|.......b..b...........b...b..b....b
+|.......b...b..............b...b
+|......b....b.............b....b
+|.........................b.....b
+|
+|
+|
+Polygon
+|
+|
+|..bbbbbbbb
+|..brrrrrrrbbbbbbbbbbbbbb
+|...brrrrrrrrrrrrrrrrrrrrbbbbbbb
+|...brrrrrrrrrrrrrrrrrrrrrrrrrb
+|...brrrrrrrrrrrrrrrrrrrrrrrrb
+|...brrrrrrrrrrrrrrrrrrrrrrrrb
+|....brrrrrrrrrrrrrrrrrrrrrrb
+|....brrrrrrrrrrrrrrrrrrrrrb
+|....brrrrrrrrrrrrrrrrrrrrb
+|.....brrrrrrrrrrrrrrrrrrrb
+|.....bbrrrrrrrrrrrrrrrrrb
+|.......bbbrrrrrrrrrrrrrb
+|..........bbbrrrrrrrrrb
+|.............bbbrrrrrrb
+|................bbbrrb
+|...................bb
+|
+|
+star, alternate
+|....................b
+|....................b
+|...................brb
+|...................brb
+|...................brb
+|..................brrrb
+|..................brrrb
+|.........bbbbbbbbbbbbbbbbbbbbbbb
+|..........bbrrrrrb.....brrrrrbb
+|............brrrrb.....brrrrb
+|.............bbrb.......brbb
+|...............bb.......bb
+|................bb.....bb
+|...............brrb...brrb
+|...............brrrbbbrrrb
+|..............brrrrb.brrrrb
+|..............brrbb...bbrrb
+|..............brb.......brb
+|.............bbb.........bbb
+|.............b.............b
+star, winding
+|....................b
+|....................b
+|...................brb
+|...................brb
+|...................brb
+|..................brrrb
+|..................brrrb
+|.........bbbbbbbbbbbbbbbbbbbbbbb
+|..........bbrrrrrbrrrrrbrrrrrbb
+|............brrrrbrrrrrbrrrrb
+|.............bbrbrrrrrrrbrbb
+|...............bbrrrrrrrbb
+|................bbrrrrrbb
+|...............brrbrrrbrrb
+|...............brrrbbbrrrb
+|..............brrrrb.brrrrb
+|..............brrbb...bbrrb
+|..............brb.......brb
+|.............bbb.........bbb
+|.............b.............b
+Polyline
+|
+|
+|..bbbbbbbb
+|..........bbbbbbbbbbbbbb
+|........................bbbbbbb
+|.............................b
+|............................b
+|............................b
+|...........................b
+|..........................b
+|.........................b
+|.........................b
+|......b.................b
+|.......bbb.............b
+|..........bbb.........b
+|.............bbb......b
+|................bbb..b
+|...................bb
+|
+|
+a thick Rectangle
+|
+|
+|
+|.....bbbbbbbbbbbbbbbbbbbbbbbbb
+|....bbbbbbbbbbbbbbbbbbbbbbbbbbb
+|....bbbbbbbbbbbbbbbbbbbbbbbbbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbrrrrrrrrrrrrrrrrrrrrrbbb
+|....bbbbbbbbbbbbbbbbbbbbbbbbbbb
+|....bbbbbbbbbbbbbbbbbbbbbbbbbbb
+|.....bbbbbbbbbbbbbbbbbbbbbbbbb
+|
+|
+|
+rop2 1: 000000 000000
+rop2 2: 000000 edcb00
+rop2 3: ffff00 123400
+rop2 4: ffff00 ffff00
+rop2 5: 000000 0000a9
+rop2 6: 000000 edcba9
+rop2 7: ffff00 1234a9
+rop2 8: ffff00 ffffa9
+rop2 9: 0000ff 000056
+rop2 10: 0000ff edcb56
+rop2 11: ffffff 123456
+rop2 12: ffffff ffff56
+rop2 13: 0000ff 0000ff
+rop2 14: 0000ff edcbff
+rop2 15: ffffff 1234ff
+rop2 16: ffffff ffffff
+PatBlt, BitBlt
+|
+|
+|..rrrrrrrrrr........#####
+|..rrrrrrrrrr........#####
+|..rrr#######???.....#####
+|..rrr#######???.....#####
+|..rrr#######???.....#####
+|.....??????????
+|.....??????????
+|
+|
+|
+|.....rrrrrrrrrr........#####
+|.....rrr#######???.....#####
+|.....rrr#######???.....#####
+|.....rrr#######???.....#####
+|........??????????
+|........??????????
+|
+|
+StretchBlt
+|
+|.rrr
+|.rgr
+|.rrr
+|............rrrrrrrrrrrr
+|............rrrrrrrrrrrr
+|............rrrrrrrrrrrr
+|............rrrrggggrrrr
+|............rrrrggggrrrr
+|............rrrrggggrrrr
+|............rrrrrrrrrrrr
+|............rrrrrrrrrrrr
+|............rrrrrrrrrrrr
+|
+|
+|
+|
+|
+|
+|
+clip 2 0 0 10 10
+clip 3
+clip 2 0 0 40 20
+clipping
+|
+|
+|
+|.....rrrrrrrrrr
+|.....rrrrrrrrrr
+|.....rrrrrrrrrr
+|.....rrrgggrrrr
+|.....rrrgggrrrr
+|.....rrr...rrrr
+|.....rrrrrrrrrr
+|.....rrrrrrrrrr
+|.....rrrrrrrrrr
+|.....rrrrrrrrrr
+|
+|
+|
+|
+|
+|
+|
+LPtoDP 16 10
+DPtoLP 50 60
+a mapping
+|
+|
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|....rrrrrrrrrrrrrrrrrrrrrrrr
+|
+|
+|
+|
+CombineRgn 1: 2, 10 5 20 10, 010
+CombineRgn 2: 3, 2 2 30 18, 111
+CombineRgn 3: 3, 2 2 30 18, 101
+CombineRgn 4: 3, 2 2 20 10, 100
+CombineRgn 5: 2, 2 2 20 10, 110
+offset 3
+regions
+|
+|
+|..gggggggggggggggggg
+|..gggrrrrrrrrrrrrrrrrrr
+|..gggrgggggggggggggg..r
+|..gggrgggg...rrrrrrrrrrggggggg
+|..gggrgggg..r.......gggrrrrrrrrrr
+|..gggrgggg..r.......gggrgggggg..r
+|..gggrgggg..r.......gggrgggggg..r
+|..gggrgggg..r.......gggrgggggg..r
+|.....rrrrrrrrggggggggggrgggggg..r
+|..........gggrrrrrrrrrrggggggg..r
+|..........gggrgggggggggggggggg..r
+|..........gggrgggggggggggggggg..r
+|..........gggrgggggggggggggggg..r
+|..........gggrgggggggggggggggg..r
+|..........gggrgggggggggggggggg..r
+|..........gggrgggggggggggggggg..r
+|.............rrrrrrrrrrrrrrrrrrrr
+|
+equal 0 1
+empty 1
+GetPixel ffffff ffffffff
+GetObject 32 40 20 32
+GetObject 16 0 3 ff0000
+GetObject 16 0 0000ff
+type 7 2 1 10
+DeleteObject 1 1
+class 1, again 0 1410
+no class 0
+create
+  new NCCREATE
+  new NCCALCSIZE
+  new CREATE
+  new SIZE 200 100
+  new MOVE 50 60
+child
+  new NCCREATE
+  new NCCALCSIZE
+  new CREATE
+  new SIZE 50 30
+  new MOVE 10 20
+  one PARENTNOTIFY
+  new SHOWWINDOW 1
+one: 50 60 250 160, client 200 100
+two: 60 80 110 110, client 50 30
+visible 0 0
+find 1, parent 1, id 7
+style 84000000 50000000
+move
+  two WINDOWPOSCHANGING 14
+  two NCCALCSIZE
+  two WINDOWPOSCHANGED 14
+    two MOVE 15 25
+    two SIZE 60 30
+the same place
+  two WINDOWPOSCHANGING 14
+only the size
+  two WINDOWPOSCHANGING 6
+  two NCCALCSIZE
+  two WINDOWPOSCHANGED 6
+    two SIZE 10 12
+two: 65 85 75 97, client 10 12
+at 65 85
+mapped 80 110
+hide
+  two SHOWWINDOW 0
+was 1
+was 0
+show
+  two SHOWWINDOW 1
+was 0
+text
+  two SETTEXT Changed
+length 7
+  two GETTEXT
+got 4 Chan
+enable
+  two ENABLE 0
+0 0 1  two ENABLE 1
+ 1
+words 0 5 6 0 1413
+prop 44 44 0
+queue
+peek 1 1
+status 8
+  two USER 1
+  one USER 2
+  two USER 4
+  quit 9
+pumped 4
+filter
+1 2
+  two USER 1
+timer
+113 5
+kill 1 0
+another thread
+  sent 43
+  sent 77
+  in time 1 9
+got 99
+keys
+  two KEYDOWN 65
+  two CHAR 97
+union 1 0 0 120 60
+subtract 1 50 0 120 60
+child away
+  one PARENTNOTIFY
+  two SHOWWINDOW 0
+  two DESTROY
+  two NCDESTROY
+is 0 0 1400
+child again
+  new NCCREATE
+  new NCCALCSIZE
+  new CREATE
+  new SIZE 50 30
+  new MOVE 10 20
+  one PARENTNOTIFY
+  new SHOWWINDOW 1
+all away
+  one DESTROY
+  two DESTROY
+  two NCDESTROY
+  one NCDESTROY
+unregister 1
+button 0: dialog code 2020
+  command 10 0
+  0
+  command 10 0
+  0
+  command 10 0
+  0
+  command 10 0
+  0
+button 1: dialog code 2000
+  command 11 0
+  1
+  command 11 0
+  0
+  command 11 0
+  1
+  command 11 0
+  0
+button 2: dialog code 2000
+  command 12 0
+  1
+  command 12 0
+  2
+  command 12 0
+  0
+  command 12 0
+  1
+button 3: dialog code 2040
+  command 13 0
+  1
+  command 13 0
+  1
+  command 13 0
+  1
+  command 13 0
+  1
+button 4: dialog code 2040
+  command 14 0
+  1
+  command 14 0
+  1
+  command 14 0
+  1
+  command 14 0
+  1
+button 5: dialog code 2040
+  command 15 0
+  1
+  command 15 0
+  1
+  command 15 0
+  1
+  command 15 0
+  1
+button 6: dialog code 100
+  command 16 0
+  0
+  command 16 0
+  0
+  command 16 0
+  0
+  command 16 0
+  0
+button 7: dialog code 2000
+  command 17 0
+  0
+  command 17 0
+  0
+  command 17 0
+  0
+  command 17 0
+  0
+radios 0 0 1
+down 4
+off it 0
+one line
+new: "Hello" 0-0, lines 1, modified 0, undo 0
+  command 20 1024
+  command 20 768
+  command 20 1024
+  command 20 768
+  command 20 1024
+  command 20 768
+typed: "abcHello" 3-3, lines 1, modified 1, undo 1
+selected: "abcHello" 1-3, lines 1, modified 1, undo 1
+  command 20 1024
+  command 20 768
+typed over: "aXHello" 2-2, lines 1, modified 1, undo 1
+end: "aXHello" 7-7, lines 1, modified 1, undo 1
+  command 20 1024
+  command 20 768
+  command 20 1024
+  command 20 768
+two back: "aXHel" 5-5, lines 1, modified 1, undo 1
+  command 20 1024
+  command 20 768
+delete: "XHel" 0-0, lines 1, modified 1, undo 1
+undo 1
+undone: "aXHel" 1-1, lines 1, modified 1, undo 1
+replaced: "one two" 7-7, lines 1, modified 1, undo 1
+limit: "one two12" 9-9, lines 1, modified 1, undo 1
+limit is 9
+read only: "one two12" 9-9, lines 1, modified 1, undo 1
+  command 20 1024
+  command 20 768
+set: "new text" 0-0, lines 1, modified 0, undo 0
+return: "new text" 0-0, lines 1, modified 0, undo 0
+password: "new text" 0-0, lines 1, modified 0, undo 0
+code 89
+many lines
+new: "first<d><a>second line<d><a><d><a>fourth" 0-0, lines 4, modified 0, undo 0
+line 0 at 0 long 5 text 5
+line 1 at 7 long 11 text 11
+line 2 at 20 long 0 text 0
+line 3 at 22 long 6 text 6
+line 4 at -1 long 5 text 0
+line of 10: 1, of 20: 2
+  command 21 1024
+  command 21 768
+split: "first<d><a>se<d><a>cond line<d><a><d><a>fourth" 11-11, lines 5, modified 1, undo 1
+  command 21 1024
+  command 21 768
+joined: "first<d><a>second line<d><a><d><a>fourth" 9-9, lines 4, modified 1, undo 1
+down, down, home: "first<d><a>second line<d><a><d><a>fourth" 22-22, lines 4, modified 1, undo 1
+up: "first<d><a>second line<d><a><d><a>fourth" 20-20, lines 4, modified 1, undo 1
+left: "first<d><a>second line<d><a><d><a>fourth" 18-18, lines 4, modified 1, undo 1
+  command 21 1024
+  command 21 768
+delete: "first<d><a>second line<d><a>fourth" 18-18, lines 3, modified 1, undo 1
+  command 21 1024
+  command 21 768
+cut: "<d><a>second line<d><a>fourth" 0-0, lines 3, modified 1, undo 1
+  command 21 1024
+  command 21 768
+paste: "<d><a>secfirstond line<d><a>fourth" 10-10, lines 3, modified 1, undo 1
+code 8d
+static: code 100
+next tab 15 15 15 15
+next tab 11 15 17 11
+next in group 14 15 13 15
+int -12 1
+the end

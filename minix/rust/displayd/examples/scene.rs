@@ -26,7 +26,7 @@ fn main() {
     let mut frame = vec![0u32; (W * H) as usize];
     let c = desk.connect(meecho_sys::socket::Peer { pid: 2, uid: 100 }).unwrap();
     let ask = |desk: &mut Desk<Plain>, r, color| {
-        desk.request(c, Some(r), 0, |len| Some(Plain(vec![color; len / 4]))).expect("a good request")
+        desk.request(c, Some(r), 0, |len, _| Some(Plain(vec![color; len / 4]))).expect("a good request")
     };
     ask(&mut desk, Request::Hello { magic: proto::MAGIC, major: 1, minor: 1 }, 0);
     for (id, w, h, alpha) in [(1, 900, 560, 255), (2, 900, 560, 255), (3, 620, 400, 190)] {

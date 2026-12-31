@@ -95,7 +95,7 @@ impl Screen {
         self.shell.hear(&e, t);
         for p in &mut self.shown {
             let shell = &mut self.shell;
-            p.pane.take(e, &mut |ui: &mut Ui| shell.ui(p.part, ui));
+            p.pane.take(&mut self.d, e, &mut |ui: &mut Ui| shell.ui(p.part, ui))?;
             if let (Part::Note(id), true) = (p.part, p.pane.is_hot()) {
                 self.shell.notes.hold(id, t);
             }

@@ -2,6 +2,7 @@
 //! pointer and the focus.  Input and requests go in; damage, pixels and
 //! events for the clients come out.
 
+use crate::clip::Clip;
 use crate::keys::{usage, KeySet, Keyboard};
 use crate::layout::{Saved, MAX_SAVED};
 use crate::motion::Spring;
@@ -172,6 +173,7 @@ pub struct Desk<M> {
 
     focus: Option<Name>,
     keyboard: Keyboard,
+    clip: Clip,
     /// The keys whose press the focus has seen: their release is its too.
     delivered: KeySet,
     /// The order of the windows, top first, when Alt-Tab began, and which of
@@ -232,6 +234,7 @@ impl<M: Memory> Desk<M> {
             zone_opacity: 0,
             focus: None,
             keyboard: Keyboard::default(),
+            clip: Clip::default(),
             delivered: KeySet::default(),
             cycle: None,
             shell: None,
@@ -439,15 +442,15 @@ impl<M: Memory> Desk<M> {
         }
     }
 
-    /// Do what a client asks.  `import` makes the memory of a new buffer, of
-    /// so many bytes, from what came along with the request.  A fault is told
-    /// to the client, and the caller hangs up.
+    /// Do what a client asks.  `import` makes memory of so many bytes from what
+    /// came along with the request; true: it is to be written to, else only to
+    /// be read.  A fault is told to the client, and the caller hangs up.
     pub fn request(
         &mut self,
         client: ClientId,
         r: Option<Request>,
         now: u64,
-        import: impl FnOnce(usize) -> Option<M>,
+        import: impl FnOnce(usize, bool) -> Option<M>,
     ) -> Result<(), Fault> {
         self.obey(client, r, now, import).map_err(|(fault, object)| {
             self.tell(client, Event::Error { fault: fault as u32, object });
@@ -460,7 +463,7 @@ impl<M: Memory> Desk<M> {
         client: ClientId,
         r: Option<Request>,
         now: u64,
-        import: impl FnOnce(usize) -> Option<M>,
+        import: impl FnOnce(usize, bool) -> Option<M>,
     ) -> Result<(), (Fault, u32)> {
         let Some(c) = self.clients.get_mut(client).and_then(Option::as_mut) else { return Ok(()) };
         let r = r.ok_or((Fault::Request, 0))?;
@@ -527,7 +530,7 @@ impl<M: Memory> Desk<M> {
                 {
                     return Err((Fault::Limit, id));
                 }
-                let memory = import(len).ok_or((Fault::Buffer, id))?;
+                let memory = import(len, false).ok_or((Fault::Buffer, id))?;
                 let buffer = Rc::new(Buffer {
                     id,
                     width: width as i32,
@@ -592,6 +595,44 @@ impl<M: Memory> Desk<M> {
                 }
                 self.shell = Some(client);
                 self.shell_changes();
+            }
+            // What has come along is taken in any case: it is not to be there
+            // for the next request.
+            Request::Copy { surface, len } => {
+                let len = len as usize;
+                if !(1..=proto::CLIP_MAX).contains(&len) {
+                    return Err((Fault::Buffer, surface));
+                }
+                let memory = import(len, false).ok_or((Fault::Buffer, surface))?;
+                window(surface)?;
+                if self.focus == Some((client, surface)) && self.clip.may_copy((client, surface), now) {
+                    let mut text = vec![0; len];
+                    // SAFETY: import() has given at least `len` bytes, and the
+                    // copy is ours alone: its owner may write there still.
+                    unsafe { memory.pixels().cast::<u8>().copy_to_nonoverlapping(text.as_mut_ptr(), len) };
+                    if self.clip.set(text) {
+                        self.tell_clip();
+                    }
+                }
+            }
+            Request::Paste { surface, serial, size } => {
+                let size = size as usize;
+                if !(1..=proto::CLIP_MAX).contains(&size) {
+                    return Err((Fault::Buffer, surface));
+                }
+                let memory = import(size, true).ok_or((Fault::Buffer, surface))?;
+                window(surface)?;
+                let mut len = 0;
+                if self.focus == Some((client, surface)) && self.clip.may_paste((client, surface), now) {
+                    let text = self.clip.text();
+                    if text.len() <= size {
+                        len = text.len();
+                        // SAFETY: import() has given `size` bytes to write to.
+                        unsafe { memory.pixels().cast::<u8>().cast_mut().copy_from_nonoverlapping(text.as_ptr(), len) };
+                    }
+                }
+                let version = if len == 0 { 0 } else { self.clip.version() };
+                self.tell(client, Event::Pasted { serial, len: len as u32, version });
             }
             Request::Tell { at, len, text } => {
                 if gather(&mut c.telling, at as usize, len as usize, &text).map_err(|f| (f, 0))? {
@@ -1178,6 +1219,9 @@ impl<M: Memory> Desk<M> {
         }
         if let (Grab::Client, Some((client, surface))) = (self.grab, self.pointer) {
             let (x, y) = self.pointer_on(client, surface);
+            if pressed {
+                self.note_press((client, surface), time);
+            }
             self.tell(client, Event::Button { surface, time, button, pressed, x, y });
             self.ask_client(client, time);
         }
@@ -1396,8 +1440,10 @@ impl<M: Memory> Desk<M> {
         self.focus = to;
         self.rearranged = true;
         self.delivered = KeySet::default();
+        self.clip.forget_press();
         if let Some((client, surface)) = to {
             self.tell(client, Event::Focus { surface, time, gained: true, mods });
+            self.tell_clip();
         }
     }
 
@@ -1427,12 +1473,44 @@ impl<M: Memory> Desk<M> {
         if let Some((client, surface)) = self.focus {
             let mine = if pressed { self.delivered.insert(key) } else { self.delivered.remove(key) };
             if mine {
+                // Ctrl alone asks for nothing yet.
+                if pressed && !(usage::LEFT_CTRL..=usage::RIGHT_GUI).contains(&key) {
+                    self.note_press((client, surface), time);
+                }
                 let key = KEY_PAGE | key as u32;
                 self.tell(client, Event::Key { surface, time, key, pressed, mods });
                 self.ask_client(client, time);
             }
         }
         Command::None
+    }
+
+    /// The user has pressed something for the client: what it does with the
+    /// clipboard now is the user's wish, if it has the keyboard as well.
+    fn note_press(&mut self, name: Name, time: u64) {
+        if self.focus == Some(name) {
+            self.clip.pressed(name, time);
+        }
+    }
+
+    /// Tell the one with the keyboard which text there is.
+    fn tell_clip(&mut self) {
+        let version = self.clip.version();
+        let Some((client, _)) = self.focus else { return };
+        if let Some(c) = self.client(client).filter(|c| c.minor >= 4) {
+            c.out.push(Event::Clip { version });
+        }
+    }
+
+    /// The text in the clipboard, if it has changed since the last call.
+    pub fn new_clip(&mut self) -> Option<&[u8]> {
+        self.clip.news()
+    }
+
+    /// What it was before the server fell.
+    pub fn expect_clip(&mut self, text: Vec<u8>) {
+        self.clip.set(text);
+        self.clip.news();
     }
 
     fn tell_shell(&mut self, e: Event) {
@@ -1775,12 +1853,19 @@ impl<M: Memory> Desk<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
-    struct Plain(Vec<u32>);
+    /// Shared, for the test to look into what was written there.
+    #[derive(Clone)]
+    struct Plain(Rc<Vec<Cell<u32>>>);
     impl Memory for Plain {
         fn pixels(&self) -> *const u32 {
-            self.0.as_ptr()
+            self.0.as_ptr().cast()
         }
+    }
+
+    fn plain(word: u32, len: usize) -> Plain {
+        Plain(Rc::new(vec![Cell::new(word); len.div_ceil(4)]))
     }
 
     const W: i32 = 640;
@@ -1811,7 +1896,7 @@ mod tests {
         }
 
         fn ask(&mut self, c: ClientId, r: Request) -> Result<(), Fault> {
-            self.desk.request(c, Some(r), 5, |len| Some(Plain(vec![0xff00_0000 | len as u32; len / 4])))
+            self.desk.request(c, Some(r), 5, |len, _| Some(plain(0xff00_0000 | len as u32, len)))
         }
 
         /// A greeted client with a surface 1 of one colour, and its buffer 1.
@@ -2662,8 +2747,8 @@ mod tests {
         assert_eq!(s.ask(c, buffer(10, 10, 40, FORMAT_XRGB8888)), Ok(()));
         assert_eq!(s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 0, resize: 0 }), Ok(()));
         assert_eq!(s.ask(c, Request::DestroyBuffer { buffer: 1 }), Err(Fault::Object), "in use");
-        assert_eq!(s.desk.request(c, None, 0, |_| None), Err(Fault::Request));
-        let lost = s.desk.request(c, Some(buffer(1, 1, 4, 0)), 0, |_| None);
+        assert_eq!(s.desk.request(c, None, 0, |_, _| None), Err(Fault::Request));
+        let lost = s.desk.request(c, Some(buffer(1, 1, 4, 0)), 0, |_, _| None);
         assert_eq!(lost, Err(Fault::Object));
         s.show();
         s.desk.disconnect(c, 0);
@@ -2856,7 +2941,7 @@ mod tests {
         let c = s.guest(OTHER);
         // A real zeroed mapping, never painted, with most of each row padding.
         let full = buffer_request(1, 1, (MAX_BYTES / 65536) as u32, 65536);
-        s.desk.request(c, Some(full), 5, |len| Some(Plain(vec![0; len / 4]))).unwrap();
+        s.desk.request(c, Some(full), 5, |len, _| Some(plain(0, len))).unwrap();
         let other = s.guest(OTHER);
         s.refuse(other, buffer_request(1, 1, 1, 4), Fault::Limit, good);
         s.ask(c, Request::DestroyBuffer { buffer: 1 }).unwrap();
@@ -2869,7 +2954,7 @@ mod tests {
         s.refuse(other, full, Fault::Limit, good);
         s.settle();
         let other = s.guest(OTHER);
-        assert_eq!(s.desk.request(other, Some(full), 5, |_| None), Err(Fault::Buffer));
+        assert_eq!(s.desk.request(other, Some(full), 5, |_, _| None), Err(Fault::Buffer));
         s.still_works(good);
     }
 
@@ -2892,6 +2977,150 @@ mod tests {
             s.ask(c, Request::CreateSurface { surface: 1, width: 1, height: 1 }).unwrap();
             s.refuse(c, r, fault, good);
         }
+    }
+
+    impl Stand {
+        fn copy(&mut self, c: ClientId, text: &[u8], now: u64) -> Result<(), Fault> {
+            let m = plain(0, text.len());
+            for (i, b) in text.iter().enumerate() {
+                let w = &m.0[i / 4];
+                w.set(w.get() | (*b as u32) << (i % 4 * 8));
+            }
+            let mut taken = false;
+            let r = Request::Copy { surface: 1, len: text.len() as u32 };
+            let r = self.desk.request(c, Some(r), now, |_, write| {
+                assert!(!write);
+                taken = true;
+                Some(m)
+            });
+            assert!(taken || r.is_err(), "what came along is left for the next request");
+            r
+        }
+
+        /// The text, or None: nothing was to be had.
+        fn paste(&mut self, c: ClientId, size: u32, now: u64) -> Option<String> {
+            self.events(c);
+            let m = plain(0, size as usize);
+            let r = Request::Paste { surface: 1, serial: 5, size };
+            let given = m.clone();
+            self.desk.request(c, Some(r), now, |_, write| write.then_some(given)).unwrap();
+            let bytes: Vec<u8> = m.0.iter().flat_map(|w| w.get().to_le_bytes()).collect();
+            match self.events(c)[..] {
+                [Event::Pasted { serial: 5, len: 0, version: 0 }] => {
+                    assert!(bytes.iter().all(|b| *b == 0), "told of nothing and given it");
+                    None
+                }
+                [Event::Pasted { serial: 5, len, version }] if version != 0 => {
+                    let (text, rest) = bytes.split_at(len as usize);
+                    assert!(rest.iter().all(|b| *b == 0));
+                    Some(String::from_utf8(text.to_vec()).unwrap())
+                }
+                ref e => panic!("{e:?}"),
+            }
+        }
+
+        fn type_at(&mut self, key: u16, now: u64) {
+            self.desk.key(now, key, true);
+            self.desk.key(now, key, false);
+        }
+    }
+
+    const V: u16 = 0x19;
+
+    #[test]
+    fn a_copy_is_pasted_elsewhere() {
+        let mut s = Stand::new();
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        s.type_at(V, 1_000);
+        s.events(a);
+        s.copy(a, "жук".as_bytes(), 2_000).unwrap();
+        assert_eq!(s.events(a), [Event::Clip { version: 1 }]);
+        assert_eq!(s.desk.new_clip(), Some("жук".as_bytes()));
+        assert_eq!(s.desk.new_clip(), None);
+        s.desk.disconnect(a, 3_000);
+        let b = s.window(200, 100, FORMAT_XRGB8888);
+        assert!(s.events(b).contains(&Event::Clip { version: 1 }), "told with the focus");
+        s.type_at(V, 4_000);
+        assert_eq!(s.paste(b, 4, 5_000), None, "no room for it");
+        s.type_at(V, 6_000);
+        assert_eq!(s.paste(b, 100, 7_000).as_deref(), Some("жук"));
+    }
+
+    #[test]
+    fn the_clipboard_answers_only_to_the_user() {
+        let mut s = Stand::new();
+        s.desk.expect_clip(b"secret".to_vec());
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        let b = s.window(200, 100, FORMAT_XRGB8888);
+        assert_eq!(s.top(), b);
+        // The keyboard alone is not enough, and Ctrl alone is no wish.
+        assert_eq!(s.paste(b, 100, 1_000), None);
+        s.type_at(usage::LEFT_CTRL, 1_000);
+        assert_eq!(s.paste(b, 100, 1_000), None);
+        // The press is for the one, not for the other.
+        s.type_at(V, 2_000);
+        assert_eq!(s.paste(a, 100, 2_000), None);
+        s.copy(a, b"forged", 2_000).unwrap();
+        // It is good once, and not for ever.
+        assert_eq!(s.paste(b, 100, 2_000).as_deref(), Some("secret"));
+        assert_eq!(s.paste(b, 100, 2_000), None);
+        s.type_at(V, 3_000);
+        assert_eq!(s.paste(b, 100, 3_000 + 3_000_000), None);
+        // It does not come back with the keyboard.
+        s.type_at(V, 7_000_000);
+        s.now = 7_000_000;
+        s.desk.choose((a, 1), s.now);
+        s.desk.choose((b, 1), s.now);
+        assert_eq!(s.paste(b, 100, 7_000_000), None);
+        // Keys with Super are the server's, whoever has the keyboard.
+        s.desk.key(8_000_000, usage::LEFT_GUI, true);
+        s.type_at(usage::UP, 8_000_000);
+        s.desk.key(8_000_000, usage::LEFT_GUI, false);
+        assert_eq!(s.paste(b, 100, 8_000_000), None);
+        // One copy for one press.
+        s.type_at(V, 9_000_000);
+        s.copy(b, b"one", 9_000_000).unwrap();
+        s.copy(b, b"two", 9_000_000).unwrap();
+        assert_eq!(s.paste(b, 100, 9_000_000).as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_click_is_a_wish_too() {
+        let mut s = Stand::new();
+        s.desk.expect_clip(b"text".to_vec());
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        let r = s.at(a);
+        s.now = 1_000;
+        // On the bar it is about the window.
+        s.go(r.x + 50, r.y - 10);
+        s.press(button::LEFT, true);
+        s.press(button::LEFT, false);
+        assert_eq!(s.paste(a, 100, s.now), None);
+        s.go(r.x + 50, r.y + 50);
+        s.press(button::LEFT, true);
+        s.press(button::LEFT, false);
+        assert_eq!(s.paste(a, 100, s.now).as_deref(), Some("text"));
+    }
+
+    #[test]
+    fn bad_clips() {
+        let mut s = Stand::new();
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        s.type_at(V, 1_000);
+        s.copy(a, b"\xff\xfe", 1_000).unwrap();
+        assert_eq!(s.desk.new_clip(), None, "it is no text");
+        let max = proto::CLIP_MAX as u32;
+        for r in [
+            Request::Copy { surface: 1, len: 0 },
+            Request::Copy { surface: 1, len: max + 1 },
+            Request::Paste { surface: 1, serial: 1, size: 0 },
+            Request::Paste { surface: 1, serial: 1, size: max + 1 },
+        ] {
+            assert_eq!(s.ask(a, r), Err(Fault::Buffer));
+        }
+        assert_eq!(s.ask(a, Request::Copy { surface: 2, len: 5 }), Err(Fault::Object));
+        let r = Request::Paste { surface: 1, serial: 1, size: 9 };
+        assert_eq!(s.desk.request(a, Some(r), 5, |_, _| None), Err(Fault::Buffer));
     }
 
     #[test]

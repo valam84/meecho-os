@@ -30,7 +30,7 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    pub fn as_ptr(&self) -> *const u8 {
+    pub fn as_ptr(&self) -> *mut u8 {
         self.at
     }
 }
@@ -59,13 +59,22 @@ impl Shared {
     /// if it is smaller, or could become so: touching pages that have gone
     /// would kill us.
     pub fn import(fd: OwnedFd, len: usize) -> io::Result<Mapping> {
+        Self::import_as(fd, len, PROT_READ)
+    }
+
+    /// The same, to write to: `Mapping::as_ptr` may be written through.
+    pub fn import_writable(fd: OwnedFd, len: usize) -> io::Result<Mapping> {
+        Self::import_as(fd, len, PROT_READ | PROT_WRITE)
+    }
+
+    fn import_as(fd: OwnedFd, len: usize, prot: c_int) -> io::Result<Mapping> {
         // SAFETY: the request takes nothing.
         let seals = check(unsafe { fcntl(fd.as_raw_fd(), F_GET_SEALS, 0) })?;
         let file = File::from(fd);
         if seals & SEAL_SHRINK == 0 || len == 0 || file.metadata()?.len() < len as u64 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(Self::map(OwnedFd::from(file), len, PROT_READ)?.mapping)
+        Ok(Self::map(OwnedFd::from(file), len, prot)?.mapping)
     }
 
     /// Our own object, come back from another of our processes.

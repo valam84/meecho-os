@@ -51,7 +51,13 @@ struct rtl {
 	enum rtl_state state;
 	unsigned ticks, age;
 	uint8_t ssid[32], pmk[32];
-	size_t ssid_len;
+	size_t ssid_len;	/* zero: listen only, never transmit */
+	/* The step rtl_start was at when it gave up, and what it read there:
+	 * a card that is refused has to say why, there is no debugger. */
+	const char *step;
+	unsigned detail;
+	int uncalibrated;	/* listening with the factory defaults */
+	unsigned frames;	/* complete frames without a CRC error */
 	int secure;
 	struct wpa_sm sm;
 	struct rtl_key pair, group[RTL_GROUPS];

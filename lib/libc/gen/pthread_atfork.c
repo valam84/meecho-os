@@ -40,6 +40,7 @@ __RCSID("$NetBSD: pthread_atfork.c,v 1.10 2015/01/20 18:31:25 christos Exp $");
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/queue.h>
+#include "extern.h"
 #include "reentrant.h"
 
 #ifdef __weak_alias
@@ -157,7 +158,14 @@ fork(void)
 	SIMPLEQ_FOREACH(iter, &prepareq, next)
 		(*iter->fn)();
 
+	/*
+	 * Another thread may be inside malloc(), and in the child there is
+	 * nobody to finish it.  Last to be locked, as the handlers above are
+	 * free to allocate.
+	 */
+	_malloc_prefork();
 	ret = __fork();
+	_malloc_postfork();
 
 	if (ret != 0) {
 		/*

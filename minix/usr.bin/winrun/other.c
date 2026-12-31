@@ -337,7 +337,7 @@ static const char *
 folder(int which)
 {
 	const char *home = get_env("USERPROFILE");
-	static char buf[1024];
+	static __thread char buf[1024];
 
 	switch (which & 0xff) {
 	case 0x05: case 0x28:			/* documents, the profile */

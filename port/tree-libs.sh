@@ -2,7 +2,7 @@
 # Build and install the C run-time and libc into DESTDIR:
 # the stage 1 goal. Run after tree-includes.sh.
 #
-#	bash tree-libs.sh [dir ...]	default: lib/csu lib/libc
+#	bash tree-libs.sh [dir ...]	default: lib/csu lib/libc lib/libpthread
 #	MACHINE=amd64 bash tree-libs.sh		default: evbarm64-el
 #
 # Each directory gets "obj" first: without an object directory nbmake
@@ -14,7 +14,7 @@ MAKE=$HOME/tools-${MACHINE%%-*}/bin/nbmake-$MACHINE
 JOBS=${JOBS:-24}
 LOG=$HOME/build-libs.log
 DIRS=("$@")
-[ ${#DIRS[@]} -eq 0 ] && DIRS=(lib/csu lib/libc)
+[ ${#DIRS[@]} -eq 0 ] && DIRS=(lib/csu lib/libc lib/libpthread)
 cd "$M"
 : > "$LOG"
 # The exit status is the build's, not the last grep's: callers check $?,

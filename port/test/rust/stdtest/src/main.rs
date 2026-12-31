@@ -198,15 +198,72 @@ fn sync() -> Res {
     let (tx, rx) = mpsc::channel();
     tx.send(1).unwrap();
     same!(rx.recv(), Ok(1));
-    // Until the kernel has threads this is an error, not a crash.
-    match thread::Builder::new().spawn(|| 5) {
-        Ok(h) => same!(h.join().unwrap(), 5),
-        Err(x) => println!("      no threads: {x}"),
-    }
     Ok(())
 }
 
 thread_local!(static T: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) });
+
+fn threads() -> Res {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
+    same!(thread::spawn(|| 5).join().unwrap(), 5);
+    let named = thread::Builder::new().name("work".into()).stack_size(1 << 20);
+    let h = named.spawn(|| thread::current().name().map(String::from)).map_err(e)?;
+    same!(h.join().unwrap().as_deref(), Some("work"));
+
+    // One sleeps in the system, another goes on.
+    let (mut a, b) = UnixStream::pair().map_err(e)?;
+    let h = thread::spawn(move || BufReader::new(b).lines().next().unwrap().unwrap());
+    thread::sleep(Duration::from_millis(50));
+    a.write_all(b"awake\n").map_err(e)?;
+    same!(h.join().unwrap(), "awake");
+
+    // Everything a program of several threads leans on, at once: the heap,
+    // a lock, a counter, a barrier, thread-local storage.
+    let (sum, hits) = (Mutex::new(0u64), AtomicUsize::new(0));
+    let gate = Barrier::new(8);
+    thread::scope(|s| {
+        for t in 0..8u64 {
+            let (sum, hits, gate) = (&sum, &hits, &gate);
+            s.spawn(move || {
+                T.with_borrow_mut(|v| v.push(t as u8));
+                gate.wait();
+                for i in 0..500u64 {
+                    let v: Vec<u64> = (0..i % 50).collect();
+                    *sum.lock().unwrap() += v.iter().sum::<u64>();
+                    hits.fetch_add(1, Ordering::Relaxed);
+                }
+                assert_eq!(T.with_borrow(|v| v.clone()), [t as u8]);
+            });
+        }
+    });
+    let one: u64 = (0..500u64).map(|i| (0..i % 50).sum::<u64>()).sum();
+    same!((*sum.lock().unwrap(), hits.into_inner()), (8 * one, 4000));
+
+    let (tx, rx) = mpsc::sync_channel(4);
+    let hs: Vec<_> = (0..4)
+        .map(|_| {
+            let tx = tx.clone();
+            thread::spawn(move || (0..200u32).for_each(|i| tx.send(i).unwrap()))
+        })
+        .collect();
+    drop(tx);
+    same!(rx.iter().map(u64::from).sum::<u64>(), 4 * 19900);
+    hs.into_iter().for_each(|h| h.join().unwrap());
+
+    let p = Arc::new((Mutex::new(false), Condvar::new()));
+    let q = p.clone();
+    let h = thread::spawn(move || {
+        *q.0.lock().unwrap() = true;
+        q.1.notify_one();
+        thread::park();
+    });
+    drop(p.1.wait_while(p.0.lock().unwrap(), |on| !*on).unwrap());
+    h.thread().unpark();
+    h.join().unwrap();
+    println!("      {} processors", thread::available_parallelism().map_err(e)?);
+    Ok(())
+}
 
 fn tls() -> Res {
     T.with_borrow_mut(|v| v.push(9));
@@ -227,7 +284,7 @@ fn main() {
     if env::args().nth(1).as_deref() == Some("panic") {
         panic!("on purpose");
     }
-    let all: [(&str, fn() -> Res); 10] = [
+    let all: [(&str, fn() -> Res); 11] = [
         ("arguments and environment", args_env),
         ("memory", alloc),
         ("floating point", float),
@@ -237,6 +294,7 @@ fn main() {
         ("clocks", time),
         ("locks and channels", sync),
         ("thread-local storage", tls),
+        ("threads", threads),
         ("panic", panics),
     ];
     let mut bad = 0;

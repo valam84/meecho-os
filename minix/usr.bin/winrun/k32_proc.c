@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <ctype.h>
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -400,7 +401,11 @@ spawn(const char *path, const char *line, char *const *argv,
 		return -1;
 	restore_console();
 	flush_all();
-	if ((pid = fork()) == 0) {
+	lock();			/* the child will look at the handles */
+	pid = fork();
+	if (pid != 0)
+		unlock(NULL);
+	if (pid == 0) {
 		int moved[3];
 
 		signal(SIGPIPE, SIG_DFL);
@@ -575,9 +580,8 @@ CreateProcessW(const wc *app, wc *line, void *psa, void *tsa,
 	return r;
 }
 
-/* Has the process ended?  With block set, wait until it has. */
-BOOL
-reap(struct object *o, int block)
+static BOOL
+do_reap(struct object *o, int block)
 {
 	int status;
 	pid_t r;
@@ -606,6 +610,27 @@ reap(struct object *o, int block)
 		    128u + WTERMSIG(status);
 	}
 	return 1;
+}
+
+/*
+ * Has the process ended?  With block set, wait until it has: only when there
+ * is no other thread.
+ */
+BOOL
+reap(struct object *o, int block)
+{
+	static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+	BOOL r;
+
+	if (block && running > 1) {
+		while (!reap(o, 0))
+			usleep(5000);
+		return 1;
+	}
+	pthread_mutex_lock(&one);
+	r = do_reap(o, block);
+	pthread_mutex_unlock(&one);
+	return r;
 }
 
 static W BOOL
@@ -659,9 +684,7 @@ OpenProcess(u32 access, BOOL inherit, u32 pid)
 
 static W void ExitProcess(u32 code) { leave(code); }
 static W HANDLE GetCurrentProcess(void) { return INVALID; }
-static W HANDLE GetCurrentThread(void) { return (HANDLE)-2; }
 static W u32 GetCurrentProcessId(void) { return getpid(); }
-static W u32 GetCurrentThreadId(void) { return FIELD(u32, teb, 0x48); }
 
 static W u32
 GetProcessId(HANDLE h)
@@ -671,6 +694,16 @@ GetProcessId(HANDLE h)
 	if (h == INVALID)
 		return getpid();
 	return (o = object_of(h, H_PROCESS)) != NULL ? o->pid : 0;
+}
+
+int
+processors(void)
+{
+	static int n;
+
+	if (n == 0 && ((n = sysconf(_SC_NPROCESSORS_ONLN)) < 1 || n > 63))
+		n = 1;
+	return n;
 }
 
 static u64
@@ -694,15 +727,12 @@ GetProcessTimes(HANDLE h, u64 *made, u64 *ended, u64 *kernel, u64 *user)
 static W BOOL
 GetProcessAffinityMask(HANDLE h, u64 *mine, u64 *all)
 {
-	*mine = *all = 1;
+	*mine = *all = (1ULL << processors()) - 1;
 	return 1;
 }
 static W BOOL SetProcessAffinityMask(HANDLE h, u64 mask) { return 1; }
 static W BOOL SetPriorityClass(HANDLE h, u32 c) { return 1; }
 static W u32 GetPriorityClass(HANDLE h) { return 0x20; }
-static W BOOL SetThreadPriority(HANDLE h, int p) { return 1; }
-static W int GetThreadPriority(HANDLE h) { return 0; }
-static W u32 ResumeThread(HANDLE h) { return 1; }
 
 static void
 startup_info(u8 *si)
@@ -844,8 +874,8 @@ GetSystemInfo(u8 *si)
 	FIELD(u32, si, 4) = PAGE;
 	FIELD(u64, si, 8) = 0x10000;
 	FIELD(u64, si, 16) = 0xefffffff;
-	FIELD(u64, si, 24) = 1;
-	FIELD(u32, si, 32) = 1;
+	FIELD(u64, si, 24) = (1ULL << processors()) - 1;
+	FIELD(u32, si, 32) = processors();
 	FIELD(u32, si, 36) = 8664;
 	FIELD(u32, si, 40) = 0x10000;
 	FIELD(u16, si, 44) = 6;
@@ -930,12 +960,11 @@ const struct export proc_exports[] = {
 	F(ExpandEnvironmentStringsA), F(ExpandEnvironmentStringsW),
 	F(CreateProcessA), F(CreateProcessW), F(GetExitCodeProcess),
 	F(TerminateProcess), F(OpenProcess), F(ExitProcess),
-	F(GetCurrentProcess), F(GetCurrentThread), F(GetCurrentProcessId),
-	F(GetCurrentThreadId), F(GetProcessId), F(GetProcessTimes),
+	F(GetCurrentProcess), F(GetCurrentProcessId),
+	F(GetProcessId), F(GetProcessTimes),
 	F(GetProcessAffinityMask), F(SetProcessAffinityMask),
-	{ "SetThreadAffinityMask", SetProcessAffinityMask },
-	F(SetPriorityClass), F(GetPriorityClass), F(SetThreadPriority),
-	F(GetThreadPriority), F(ResumeThread), F(GetStartupInfoA),
+	F(SetPriorityClass), F(GetPriorityClass),
+	F(GetStartupInfoA),
 	F(GetStartupInfoW), F(GetModuleHandleA), F(GetModuleHandleW),
 	F(GetModuleHandleExW), F(LoadLibraryA), F(LoadLibraryW),
 	F(LoadLibraryExA), F(LoadLibraryExW), F(FreeLibrary),

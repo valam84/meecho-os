@@ -29,6 +29,8 @@ static char **initenv;
 static W int
 c_atexit(vfn f)
 {
+	LOCKED;
+
 	if (n_at_exit == room_at_exit) {
 		room_at_exit = room_at_exit * 2 + 32;
 		if ((at_exit = realloc(at_exit,
@@ -82,6 +84,7 @@ initialize_onexit_table(vfn **t)
 static W int
 register_onexit_function(vfn **t, vfn f)
 {
+	LOCKED;
 	size_t n = t[1] - t[0], room = t[2] - t[0];
 
 	if (n == room) {
@@ -336,7 +339,8 @@ P2(char *, strstr, const char *, const char *)
 P2(char *, strpbrk, const char *, const char *)
 P2(u64, strspn, const char *, const char *)
 P2(u64, strcspn, const char *, const char *)
-P2(char *, strtok, char *, const char *)
+static W char *c_strtok(char *s, const char *d)
+{ static __thread char *rest; return strtok_r(s, d, &rest); }
 P3(char *, strtok_r, char *, const char *, char **)
 P1(double, atof, const char *)
 P1(int, atoi, const char *)
@@ -435,7 +439,7 @@ c_memcpy_s(void *d, u64 room, const void *s, u64 n)
 static W char *
 c_strerror(int e)
 {
-	static char buf[96];
+	static __thread char buf[96];
 	int i;
 
 	/* The caller's numbers are Windows'. */
@@ -545,14 +549,14 @@ static W char *c_ui64toa(u64 v, char *d, int base)
 { return to_text(v, d, base, 0); }
 
 /* The generator every Microsoft C has had: programs know its numbers. */
-static u32 seed = 1;
+static __thread u32 seed = 1;
 static W void c_srand(u32 s) { seed = s; }
 static W int c_rand(void)
 { seed = seed * 214013 + 2531011; return seed >> 16 & 0x7fff; }
 static W int c_rand_s(u32 *v) { *v = arc4random(); return 0; }
 
 typedef W int (*compare)(const void *, const void *);
-static compare order;
+static __thread compare order;
 static int by_order(const void *a, const void *b) { return order(a, b); }
 
 static W void
@@ -946,15 +950,15 @@ c_time64(i64 *out)
 	return t;
 }
 
-static int the_tm[9];
+static __thread int the_tm[9];
 static W int *c_gmtime64(const i64 *t)
-{ time_t v = *t; return put_tm(the_tm, v < 0 ? NULL : gmtime(&v)); }
+{ time_t v = *t; struct tm tm; return put_tm(the_tm, v < 0 ? NULL : gmtime_r(&v, &tm)); }
 static W int *c_localtime64(const i64 *t)
-{ time_t v = *t; return put_tm(the_tm, v < 0 ? NULL : localtime(&v)); }
+{ time_t v = *t; struct tm tm; return put_tm(the_tm, v < 0 ? NULL : localtime_r(&v, &tm)); }
 static W int c_gmtime64_s(int *out, const i64 *t)
-{ time_t v = *t; return put_tm(out, v < 0 ? NULL : gmtime(&v)) ? 0 : 22; }
+{ time_t v = *t; struct tm tm; return put_tm(out, v < 0 ? NULL : gmtime_r(&v, &tm)) ? 0 : 22; }
 static W int c_localtime64_s(int *out, const i64 *t)
-{ time_t v = *t; return put_tm(out, v < 0 ? NULL : localtime(&v)) ? 0 : 22; }
+{ time_t v = *t; struct tm tm; return put_tm(out, v < 0 ? NULL : localtime_r(&v, &tm)) ? 0 : 22; }
 
 static i64
 make_time(int *in, int utc)
@@ -979,13 +983,14 @@ c_strftime(char *buf, u64 room, const char *f, const int *in)
 	return strftime(buf, room, f, &tm);
 }
 
+static __thread char time_text[64];
 static W char *
 c_asctime(const int *in)
 {
 	struct tm tm;
 
 	get_tm(&tm, in);
-	return asctime(&tm);
+	return asctime_r(&tm, time_text);
 }
 
 static W char *
@@ -993,7 +998,7 @@ c_ctime64(const i64 *t)
 {
 	time_t v = *t;
 
-	return ctime(&v);
+	return ctime_r(&v, time_text);
 }
 static W int c_clock(void)
 { return (i64)clock() * 1000 / CLOCKS_PER_SEC; }
@@ -1033,11 +1038,10 @@ c_ftime64(u8 *out)
 static W double c_difftime64(i64 a, i64 b) { return (double)(a - b); }
 static W int c_getpid(void) { return getpid(); }
 
-static W i64
-no_thread(void *f, u32 stack, void *arg)
-{
-	unsupported("_beginthread: programs with several threads do not run yet");
-}
+/* The run-time's numbered locks; those of zeroes are free. */
+static u8 locks[64][40];
+static W void c_lock(u32 n) { EnterCriticalSection(locks[n % 64]); }
+static W void c_unlock(u32 n) { LeaveCriticalSection(locks[n % 64]); }
 
 #define U(name)		{ "_" #name, c_##name }
 #define B(name)		U(name), C(name)
@@ -1065,8 +1069,8 @@ const struct export crt_exports[] = {
 	{ "__argc", &argc_ }, { "__argv", &argv_ }, { "_environ", &win_env },
 	{ "__initenv", &initenv }, { "_acmdln", &command_line },
 	{ "__set_app_type", nothing }, { "_set_app_type", nothing },
-	{ "__setusermatherr", nothing }, { "_lock", nothing },
-	{ "_unlock", nothing }, { "__lconv_init", zero },
+	{ "__setusermatherr", nothing }, U(lock),
+	U(unlock), { "__lconv_init", zero },
 	{ "_set_invalid_parameter_handler", zero },
 	{ "_set_new_mode", zero }, { "_set_new_handler", zero },
 	{ "_set_error_mode", zero }, { "_set_abort_behavior", zero },
@@ -1118,7 +1122,6 @@ const struct export crt_exports[] = {
 	U(difftime64), { "__timezone", p_timezone },
 	{ "__daylight", p_daylight }, { "__tzname", p_tzname },
 	{ "_timezone", &tz_seconds }, { "_daylight", &tz_daylight },
-	{ "_tzname", tz_names }, B(getpid), { "_beginthread", no_thread },
-	{ "_beginthreadex", no_thread },
+	{ "_tzname", tz_names }, B(getpid),
 	END
 };

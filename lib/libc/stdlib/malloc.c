@@ -122,6 +122,13 @@ static mutex_t thread_lock = MUTEX_INITIALIZER;
 #define _MALLOC_UNLOCK()	if (__isthreaded) mutex_unlock(&thread_lock);
 #endif /* __NetBSD__ */
 
+#if defined(__minix) && defined(_REENTRANT)
+#include <reentrant.h>
+static mutex_t thread_lock = MUTEX_INITIALIZER;
+#define _MALLOC_LOCK()	if (__isthreaded) mutex_lock(&thread_lock);
+#define _MALLOC_UNLOCK()	if (__isthreaded) mutex_unlock(&thread_lock);
+#endif
+
 #if defined(__sparc__) && defined(sun)
 #   define malloc_minsize		16U
 #   define MAP_ANON			(0)

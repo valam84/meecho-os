@@ -43,6 +43,11 @@ CPPFLAGS+=	-D_LIBC -DLIBC_SCCS -DSYSLIBC_SCCS -D_REENTRANT
 CPPFLAGS+=	-D_DIAGNOSTIC
 .else
 CPPFLAGS+=	-D_LIBC
+.if ${MACHINE_ARCH} == "x86_64" || !empty(MACHINE_ARCH:Maarch64*)
+# These have threads (lib/libpthread).  Without them the locks are calls of
+# functions that do nothing, thread-stub/.
+CPPFLAGS+=	-D_REENTRANT
+.endif
 .if defined(MLIBDIR)
 CPPFLAGS+=	-DMLIBDIR=\"${MLIBDIR}\"
 .endif

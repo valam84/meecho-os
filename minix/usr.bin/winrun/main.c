@@ -1,7 +1,6 @@
 /* Start-up: the thread and process blocks, the stack, the entry point. */
 #include "winrun.h"
 #include <sys/mman.h>
-#include <machine/sysarch.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -10,7 +9,8 @@
 #include <unistd.h>
 
 int trace;
-u8 teb[0x2000] __aligned(4096), peb[0x1000] __aligned(4096);
+u8 peb[0x1000] __aligned(4096);
+static u8 first_block[0x2000] __aligned(4096);
 static const char *program_name;
 
 static void __dead __printflike(3, 0)
@@ -58,14 +58,18 @@ trace_call(const char *fmt, ...)
 
 /*
  * ExitProcess.  A status here has eight bits and Windows' has 32: a failure
- * whose low eight bits are zero must not come out as success.
+ * whose low eight bits are zero must not come out as success.  Other threads
+ * go on until the very end; one that wants to leave too has come too late.
  */
 void
 leave(u32 status)
 {
-	static int leaving;
+	static u32 leaving;
+	u32 first = __sync_val_compare_and_swap(&leaving, 0, my_id);
 
-	if (!leaving++)
+	while (first != 0 && first != my_id)
+		pause();
+	if (first == 0)
 		notify_modules(0);
 	flush_all();
 	flush_views();
@@ -88,22 +92,14 @@ static void
 set_blocks(u8 *stack, u64 size)
 {
 	static u8 params[0x500], ldr[0x60];
-	void *self = teb;
 	int i;
 
-	FIELD(u8 *, teb, 0x08) = stack + size;
-	FIELD(u8 *, teb, 0x10) = stack;
-	FIELD(u8 *, teb, 0x30) = teb;
-	FIELD(u64, teb, 0x40) = getpid();
-	FIELD(u64, teb, 0x48) = getpid();
-	FIELD(u8 **, teb, 0x58) = tls_slots;
-	FIELD(u8 *, teb, 0x60) = peb;
-	FIELD(u8 *, teb, 0x1478) = stack;
+	fill_block(me, stack, size);
 
 	FIELD(u8 *, peb, 0x18) = ldr;
 	FIELD(u8 *, peb, 0x20) = params;
 	FIELD(u64, peb, 0x30) = (u64)&the_heap;
-	FIELD(u32, peb, 0xb8) = 1;		/* processors */
+	FIELD(u32, peb, 0xb8) = processors();
 	FIELD(u32, peb, 0x118) = 10;		/* Windows 10 */
 	FIELD(u16, peb, 0x120) = 19045;
 	FIELD(u32, peb, 0x124) = 2;
@@ -116,8 +112,7 @@ set_blocks(u8 *stack, u64 size)
 	for (i = 0; i < 3; i++)
 		FIELD(HANDLE, params, 0x20 + 8 * i) = handle_of_fd(i);
 
-	if (sysarch(X86_64_SET_GSBASE, &self) != 0)
-		die("this kernel keeps no GS base for a process");
+	use_block();
 }
 
 int
@@ -126,6 +121,7 @@ main(int argc, char **argv, char **envp)
 	u64 stack_size;
 	u8 *stack, *params, *o;
 
+	first_thread(first_block);
 	while (argc > 1 && strcmp(argv[1], "-t") == 0)
 		argc--, argv++, trace = 1;
 	if (getenv("WINRUN_TRACE") != NULL)

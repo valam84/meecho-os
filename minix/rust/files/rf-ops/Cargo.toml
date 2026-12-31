@@ -1,0 +1,12 @@
+# The copy engine of rustyfiles (ops.rs of its rf-linux); from external/mit.
+[package]
+name = "rf-ops"
+version = "1.3.6-beta.2"
+license = "MIT"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rf-core = { path = "../rf-core" }
+anyhow = "1"
+libc = "0.2"

@@ -390,6 +390,16 @@ fi
 # Mount the ProcFS instance that was loaded from the ramdisk, on the root FS.
 mount -e -n -t procfs none /proc || echo "WARNING: couldn't mount procfs"
 
+# Pseudo terminals for the terminal windows of the desktop (minix/rust/term).
+# On a disk root its own rc starts them (releasetools/rc.disk), with the same
+# label, by which pty finds the file system; gid is that of group tty.
+if [ -n "$ramroot" ] && [ X`sysenv arch` = Xx86_64 ]
+then
+	minix-service up /service/pty -dev /dev/ptyp0 -args "gid=4" || :
+	mount -t ptyfs -o rslabel=ptyfs none /dev/pts >/dev/null ||
+		echo "WARNING: no pseudo terminals"
+fi
+
 # Start the NetBSD rc infrastructure
 if [ -z "$ramroot" ]; then
 	exec sh /etc/rc "$@"

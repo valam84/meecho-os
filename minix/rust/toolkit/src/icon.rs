@@ -29,6 +29,9 @@ pub enum Icon {
     ArrowUp,
     ArrowDown,
     ChevronRight,
+    Bell,
+    Power,
+    Window,
 }
 
 /// Half of a line's width.
@@ -103,6 +106,17 @@ impl Icon {
             Icon::ArrowUp => polygon(x, y, &[(4.5, 10.0), (11.5, 10.0), (8.0, 6.0)]),
             Icon::ArrowDown => Icon::ArrowUp.distance(x, 16.0 - y),
             Icon::ChevronRight => lines(x, y, &[(6.2, 4.0), (10.2, 8.0), (6.2, 12.0)]),
+            Icon::Bell => outline(x, y, &[
+                (3.0, 11.6), (4.4, 9.6), (4.4, 6.4), (6.0, 3.9), (8.0, 3.2),
+                (10.0, 3.9), (11.6, 6.4), (11.6, 9.6), (13.0, 11.6),
+            ])
+            .min(lines(x, y, &[(6.8, 13.7), (9.2, 13.7)])),
+            Icon::Power => {
+                let gap = polygon(x, y, &[(5.4, 0.0), (10.6, 0.0), (8.0, 8.5)]);
+                ring(x, y, 8.0, 8.6, 5.0).max(-gap).min(lines(x, y, &[(8.0, 2.4), (8.0, 7.6)]))
+            }
+            Icon::Window => (round_rect(x, y, 8.0, 8.0, 6.0, 5.0, 1.2).abs() - PEN)
+                .min(lines(x, y, &[(2.4, 6.0), (13.6, 6.0)])),
         }
     }
 

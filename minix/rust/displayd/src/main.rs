@@ -13,6 +13,7 @@ mod keeper;
 use displayd::desk::{ClientId, Command, Desk, Memory};
 use displayd::paint;
 use displayd::pointer::Mouse;
+use displayd::rest::Nap;
 use meecho_display_proto::{self as proto, mods, Request, SIZE};
 use meecho_raster::{Canvas, Scale};
 use meecho_sys::fb::{self, Screen};
@@ -49,6 +50,8 @@ const GAP: u64 = 8_000;
 const BEAT: u64 = PACE;
 /// How soon a device that is not there is looked for again.
 const RETRY: u64 = 1_000_000;
+/// How often a dark screen looks at the clock.
+const LOOK: u64 = 2_000_000;
 
 struct Options {
     screen: PathBuf,
@@ -242,6 +245,7 @@ struct Server {
     composing: Cost,
     presenting: Cost,
     latency: Cost,
+    nap: Nap,
 }
 
 impl Server {
@@ -288,6 +292,7 @@ impl Server {
             composing: Cost::default(),
             presenting: Cost::default(),
             latency: Cost::default(),
+            nap: Nap::new(),
         })
     }
 
@@ -302,6 +307,9 @@ impl Server {
             if !self.desk.has_shell() && self.check_shell.is_some_and(|at| t >= at) {
                 self.desk.expect_shell(self.leash.shell()?);
                 self.check_shell = Some(t + RETRY);
+            }
+            if self.nap.is_over(t) {
+                self.desk.wake(t);
             }
             self.keyboard.look(t);
             self.mouse.look(t);
@@ -353,11 +361,14 @@ impl Server {
                 frame_at,
                 self.shown.as_ref().map(|_| self.beat),
                 self.desk.deadline(),
+                // Or a sleep would go by unseen, and the lid open on nothing.
+                self.desk.is_dark().then_some(t + LOOK),
                 self.check_shell.filter(|_| !self.desk.has_shell()),
                 lost(&self.keyboard),
                 lost(&self.mouse),
             ];
             let due = due.into_iter().flatten().min();
+            self.nap.expect(t, due);
             wait(&mut fds, due.map(|d| Duration::from_micros(d.saturating_sub(now()))))?;
 
             if fds.last().is_some_and(PollFd::readable) && !self.leash.answer() {

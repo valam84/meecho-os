@@ -14,6 +14,9 @@ esac
 bash "$HERE/sysroot.sh" >&2
 cmd=$1; shift
 export PATH=$XT/bin:$PATH RUSTC_BOOTSTRAP=1
+# For crates with C in them.
+export CC_x86_64_unknown_meecho=x86_64-elf64-minix-gcc
+export AR_x86_64_unknown_meecho=x86_64-elf64-minix-ar
 export CARGO_TARGET_X86_64_UNKNOWN_MEECHO_RUSTFLAGS="--sysroot $OUT/sysroot \
 -L native=$OUT/sysroot/lib/rustlib/x86_64-unknown-meecho/lib \
 ${MEECHO_RUSTFLAGS:-}"

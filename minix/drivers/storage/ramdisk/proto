@@ -136,6 +136,9 @@ d--755 0 0
 			desktop ---755 0 0 etc/desktop
 			desktest ---755 0 0 etc/desktest
 #endif
+#if RAMDISK_FILES == 1
+			files ---755 0 0 files
+#endif
 #endif
 		$
 #if defined(__aarch64__) || defined(__x86_64__)

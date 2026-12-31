@@ -428,7 +428,7 @@ draw_text(struct dc *d, const wc *s, int n, RECT *box, u32 how)
 				return fail(ERROR_INVALID_HANDLE); \
 			use_font(d->s.font)
 
-static W HANDLE
+W HANDLE
 CreateFontIndirectW(const LOGFONTW *lf)
 {
 	struct font *f = calloc(1, sizeof(*f));

@@ -95,11 +95,14 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   Окну нужен `desktop`. Клиент `display.c` говорит с `displayd` по протоколу
   1.3, без общего буфера обмена и смены масштаба. Замок `winrun` отпускать
   перед вызовом оконной процедуры. Стенд — `windows/qemu-window.py`.
+  Ресурсы диалога, списки, меню, прокрутку и значки проверяет
+  `windows/run.py --only widgets` (нужен `x86_64-w64-mingw32-windres`).
+  Проверка мышью — `windows/qemu-window.py --widgets`.
   **Программы и шрифты ramdisk — копии.** После правки собрать каталог
   `~/tools-amd64/bin/nbmake-amd64 -C minix/usr.bin/winrun dependall install`,
   затем `MACHINE=amd64 bash releasetools/amd64_ramimage.sh -b`.
   Разбор — «x86_64: консольные программы Windows, `winrun`», «`winrun`:
-  потоки» и «`winrun`: окна».
+  потоки», «`winrun`: окна» и «`winrun`: диалоги и элементы управления».
 - **Экран — кадр прошивки (GOP или VBE), который передал GRUB**; своей
   видеокарты система не трогает. Ядро рисует на нём с первой строки
   (`kernel/fbcon.c`, общий с AArch64; где кадр — `fbcon_mb.c` и

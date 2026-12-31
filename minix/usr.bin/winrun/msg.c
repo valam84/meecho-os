@@ -780,7 +780,7 @@ mouse_message(struct queue *q, struct window *root, const struct input *in)
 			leave_window(q, NULL);
 			return;
 		}
-		w = at_point(root, p, &part);
+		w = at_point(root, (POINT){ p.x, p.y - root->menu_height }, &part);
 		leave_window(q, w);
 		if (w == NULL)
 			return;
@@ -796,7 +796,18 @@ mouse_message(struct queue *q, struct window *root, const struct input *in)
 		tell(w, 0x20, (u64)w->t.h, PACK(part, msg));
 	} else
 		leave_window(q, w);
-	if (part != 1 || window_of(w->t.h) == NULL)
+	if (window_of(w->t.h) == NULL)
+		return;
+	if (part == 5 && msg == 0x201) {
+		menu_click(w, p.x);
+		return;
+	}
+	if (part == 6 || part == 7 || w->tracking) {
+		o = origin(w);
+		if (bar_mouse(w, msg, p.x - o.x, p.y - o.y))
+			return;
+	}
+	if (part != 1)
 		return;
 	lock();
 	o = origin(w);

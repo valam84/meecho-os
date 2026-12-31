@@ -30,7 +30,9 @@ To run a program that shows windows, start
 .Cm desktop
 and run the program from its terminal.
 Each top-level window has its own surface on the display server.
-Buttons, labels and edit controls are drawn inside it.
+Buttons, labels, edit controls, lists and scroll bars are drawn inside it.
+Programs may use modal and modeless dialogs from standard and extended
+dialog resources, attach menus and draw icons from their resources.
 Without a display server, a message box writes to standard error.
 .Pp
 The options are as follows:
@@ -55,6 +57,10 @@ that is not there; the message names it.
 Structured exception handling and Windows sockets are unavailable.
 The clipboard is local to the process.
 Window sizes are in pixels and do not follow desktop scale changes.
-Resource dialogs, menus, list boxes, combo boxes, scroll bars and
-application icon drawing are not implemented.
+List boxes support single selection.
+Combo boxes support the non-editable drop-down list style.
+Drop-downs and popup menus are confined to their parent window.
+Menu resources must use the standard format.
+Icon resources must contain uncompressed 24-bit or 32-bit DIBs.
+PNG icons are unavailable.
 Set-user-ID bits of a Windows program have no effect.

@@ -38,7 +38,7 @@ RECT	rgn_box(const struct region *);
 
 /* Things with a handle.  The numbers of the first ones are Windows'. */
 enum { G_PEN = 1, G_BRUSH, G_DC, G_FONT = 6, G_BITMAP, G_REGION,
-    G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER };
+    G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER, G_MENU, G_CURSOR };
 struct thing {
 	int type;
 	int stock;		/* DeleteObject() leaves it alone */
@@ -208,6 +208,8 @@ struct window {
 	u8 *extra;
 	struct region upd;	/* to be painted, in the client area */
 	int bars[2][4];		/* the lowest, the highest, a page, now */
+	int menu_height, tracking, drag, track_pos;
+	int overlay;		/* popup above other client drawing */
 	int quiet;		/* WM_SETREDRAW: is not to be drawn */
 	int erase, nc;		/* the background and the border too */
 	int dying, shown_once;
@@ -338,5 +340,36 @@ extern const struct export gdi32_exports[], font_exports[], msg_exports[],
 u32	sys_color(int);			/* as the interface has it */
 struct brush *sys_brush(int);
 struct brush *brush_of(HANDLE);		/* also a colour's number, plus one */
+
+extern const struct export dialog_exports[], menu_exports[],
+    scroll_exports[], icon_exports[];
+W HANDLE BeginPaint(HANDLE, u8 *);
+W BOOL EndPaint(HANDLE, const u8 *);
+W HANDLE CreateFontIndirectW(const LOGFONTW *);
+W i64	dialog_proc(HANDLE, u32, u64, i64);
+W i64	scroll_proc(HANDLE, u32, u64, i64);
+W HANDLE LoadMenuW(HANDLE, const wc *);
+W BOOL	DestroyMenu(HANDLE);
+W BOOL	ShowScrollBar(HANDLE, int, BOOL);
+W int	SetScrollInfo(HANDLE, int, const int *, BOOL);
+W BOOL	DrawIconEx(HANDLE, int, int, HANDLE, int, int, u32, HANDLE, u32);
+HANDLE	load_icon(HANDLE, const wc *, int, int, u32);
+void	draw_bars(struct window *, struct dc *);
+int	bar_mouse(struct window *, u32, int, int);
+void	draw_menu(struct window *, struct dc *);
+void	menu_click(struct window *, int);
+void	make_menu_class(void);
+#define BAR_SIZE 17
+#define MENU_HEIGHT 24
+
+/* Variable-length fields of Windows resources. Stop at the end of this
+ * resource even when another one immediately follows it. */
+struct reader { const u8 *p, *end; int bad; };
+const u8 *take(struct reader *, u32);
+u16	read_word(struct reader *);
+u32	read_dword(struct reader *);
+const wc *field_name(struct reader *);
+wc	*resource_wide(const char *);
+void	resource_drop(wc *);
 
 #endif

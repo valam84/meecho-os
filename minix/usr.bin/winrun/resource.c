@@ -9,7 +9,7 @@
 
 /* Where the module's resources begin, or NULL. */
 static u8 *
-root_dir(HANDLE m, u8 **base)
+root_dir(HANDLE m, u8 **base, u32 *limit)
 {
 	struct module *x;
 	u8 *pe;
@@ -22,19 +22,25 @@ root_dir(HANDLE m, u8 **base)
 	pe = x->base + FIELD(u32, x->base, 0x3c);
 	if (FIELD(u32, pe, 0x84) < 3 || (at = FIELD(u32, pe, 0x98)) == 0)
 		return NULL;
+	if (at > x->size || (*limit = FIELD(u32, pe, 0x9c)) < 16 ||
+	    *limit > x->size - at)
+		return NULL;
 	return x->base + at;
 }
 
 /* Below a directory: the entry with that name, or with that number. */
 static u8 *
-entry(u8 *root, u8 *dir, const wc *name)
+entry(u8 *root, u32 limit, u8 *dir, const wc *name)
 {
 	int n = FIELD(u16, dir, 12) + FIELD(u16, dir, 14), i, k, len;
 	u8 *e = dir + 16;
 	wc *s;
+	u32 off;
 
+	if (n * 8U > limit - (e - root))
+		return NULL;
 	for (i = 0; i < n; i++, e += 8) {
-		u32 v = FIELD(u32, e, 0), to = FIELD(u32, e, 4);
+		u32 v = FIELD(u32, e, 0);
 
 		if (name == NULL)
 			break;
@@ -45,15 +51,22 @@ entry(u8 *root, u8 *dir, const wc *name)
 		}
 		if (!(v & 0x80000000))
 			continue;
-		s = (wc *)(root + (v & 0x7fffffff));
+		off = v & 0x7fffffff;
+		if (off > limit - 2)
+			return NULL;
+		s = (wc *)(root + off);
 		len = *s++;
+		if (2U * len > limit - off - 2)
+			return NULL;
 		for (k = 0; k < len && upper16(s[k]) == upper16(name[k]); k++)
 			;
-		(void)to;
 		if (k == len && name[k] == 0)
 			break;
 	}
-	return i < n ? root + (FIELD(u32, e, 4) & 0x7fffffff) : NULL;
+	if (i == n)
+		return NULL;
+	off = FIELD(u32, e, 4) & 0x7fffffff;
+	return off <= limit - 16 ? root + off : NULL;
 }
 
 /* "#12" is the number 12. */
@@ -72,14 +85,21 @@ number_name(const wc *n)
 static u8 *
 data_entry(HANDLE m, const wc *type, const wc *name, u8 **base)
 {
-	u8 *root = root_dir(m, base), *d;
+	u32 limit;
+	u8 *root = root_dir(m, base, &limit), *d;
+	struct module *image;
 
 	if (root == NULL)
 		return NULL;
-	if ((d = entry(root, root, number_name(type))) == NULL ||
-	    (d = entry(root, d, number_name(name))) == NULL)
+	if ((d = entry(root, limit, root, number_name(type))) == NULL ||
+	    (d = entry(root, limit, d, number_name(name))) == NULL)
 		return NULL;
-	return entry(root, d, NULL);		/* any language */
+	d = entry(root, limit, d, NULL);		/* any language */
+	image = module_at(*base);
+	if (!d || !image || FIELD(u32, d, 0) > image->size ||
+	    FIELD(u32, d, 4) > image->size - FIELD(u32, d, 0))
+		return NULL;
+	return d;
 }
 
 void *
@@ -97,23 +117,24 @@ find_resource(HANDLE m, const wc *type, const wc *name, u32 *size)
 static W HANDLE
 FindResourceW(HANDLE m, const wc *name, const wc *type)
 {
-	u8 *base, *root = root_dir(m, &base), *d;
+	u32 limit;
+	u8 *base, *root = root_dir(m, &base, &limit), *d;
 
 	if (root == NULL)
 		return fail(1812), NULL;	/* ..RESOURCE_DATA_NOT_FOUND */
-	if (entry(root, root, number_name(type)) == NULL)
+	if (entry(root, limit, root, number_name(type)) == NULL)
 		return fail(1813), NULL;
 	if ((d = data_entry(m, type, name, &base)) == NULL)
 		return fail(1814), NULL;
 	return d;
 }
-static wc *
-wide(const char *s)
+wc *
+resource_wide(const char *s)
 {
 	return (u64)s < 0x10000 ? (wc *)__UNCONST(s) : dup16(s);
 }
-static void
-drop(wc *s)
+void
+resource_drop(wc *s)
 {
 	if ((u64)s >= 0x10000)
 		free(s);
@@ -121,11 +142,11 @@ drop(wc *s)
 static W HANDLE
 FindResourceA(HANDLE m, const char *name, const char *type)
 {
-	wc *n = wide(name), *t = wide(type);
+	wc *n = resource_wide(name), *t = resource_wide(type);
 	HANDLE h = FindResourceW(m, n, t);
 
-	drop(n);
-	drop(t);
+	resource_drop(n);
+	resource_drop(t);
 	return h;
 }
 static W HANDLE FindResourceExW(HANDLE m, const wc *type, const wc *name, u16 l)
@@ -134,8 +155,9 @@ static W HANDLE
 LoadResource(HANDLE m, HANDLE r)
 {
 	u8 *base;
+	u32 limit;
 
-	if (r == NULL || root_dir(m, &base) == NULL)
+	if (r == NULL || root_dir(m, &base, &limit) == NULL)
 		return NULL;
 	return base + FIELD(u32, r, 0);
 }
@@ -237,15 +259,17 @@ LoadBitmapW(HANDLE m, const wc *name)
 static W HANDLE
 LoadBitmapA(HANDLE m, const char *name)
 {
-	wc *n = wide(name);
+	wc *n = resource_wide(name);
 	HANDLE h = LoadBitmapW(m, n);
 
-	drop(n);
+	resource_drop(n);
 	return h;
 }
 static W HANDLE
 LoadImageW(HANDLE m, const wc *name, u32 type, int w, int h, u32 how)
 {
+	if (type == 1 && !(how & 0x10))
+		return load_icon(m, name, w, h, how);
 	if (type == 0 && !(how & 0x10))
 		return LoadBitmapW(m, name);
 	if (type == 0)
@@ -255,10 +279,10 @@ LoadImageW(HANDLE m, const wc *name, u32 type, int w, int h, u32 how)
 static W HANDLE
 LoadImageA(HANDLE m, const char *name, u32 type, int w, int h, u32 how)
 {
-	wc *n = wide(name);
+	wc *n = resource_wide(name);
 	HANDLE r = LoadImageW(m, n, type, w, h, how);
 
-	drop(n);
+	resource_drop(n);
 	return r;
 }
 
@@ -273,10 +297,10 @@ LoadAcceleratorsW(HANDLE m, const wc *name)
 static W HANDLE
 LoadAcceleratorsA(HANDLE m, const char *name)
 {
-	wc *n = wide(name);
+	wc *n = resource_wide(name);
 	HANDLE h = LoadAcceleratorsW(m, n);
 
-	drop(n);
+	resource_drop(n);
 	return h;
 }
 
@@ -288,3 +312,46 @@ const struct export resource_exports[] = {
 	F(LoadAcceleratorsW),
 	END
 };
+
+const u8 *
+take(struct reader *r, u32 n)
+{
+	const u8 *p = r->p;
+
+	if (r->bad || n > (u64)(r->end - p)) {
+		r->bad = 1;
+		return NULL;
+	}
+	r->p += n;
+	return p;
+}
+
+u16
+read_word(struct reader *r)
+{
+	const u8 *p = take(r, 2);
+	return p ? FIELD(u16, p, 0) : 0;
+}
+
+u32
+read_dword(struct reader *r)
+{
+	const u8 *p = take(r, 4);
+	return p ? FIELD(u32, p, 0) : 0;
+}
+
+/* Empty, an ordinal, or a zero-terminated string. */
+const wc *
+field_name(struct reader *r)
+{
+	const wc *s = (const wc *)r->p;
+	u16 v = read_word(r);
+
+	if (v == 0xffff)
+		return (wc *)(u64)read_word(r);
+	if (!v)
+		return NULL;
+	while (read_word(r))
+		;
+	return r->bad ? NULL : s;
+}

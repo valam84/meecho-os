@@ -5,7 +5,7 @@ The program is started under the display server and used with the mouse and
 the keyboard; what it printed says that the messages came, and the picture
 that they are seen.
 
-	qemu-window.py [-s shots-dir] [-k] [case]		as qemu-display.py
+	qemu-window.py [--widgets] [-s shots-dir] [-k] [case]		as qemu-display.py
 """
 import argparse
 import importlib.util
@@ -26,14 +26,21 @@ suite = display.suite
 W, H = 640, 360
 
 
-def make_disk():
+def make_disk(widgets):
 	os.makedirs(display.WORK, exist_ok=True)
-	exe = display.WORK + "window.exe"
+	name = "widgets" if widgets else "window"
+	exe = display.WORK + name + ".exe"
+	flags = ["-municode", "-mwindows"]
+	if widgets:
+		obj = display.WORK + "widgets.o"
+		subprocess.check_call(["x86_64-w64-mingw32-windres",
+		    HERE + "widgets.rc", "-O", "coff", "-o", obj])
+		flags = [obj]
 	subprocess.check_call(["x86_64-w64-mingw32-gcc", "-O2", "-Wall",
-	    "-municode", "-mwindows", "-o", exe, HERE + "window.c", "-lgdi32"])
+	    "-o", exe, HERE + name + ".c", *flags, "-lgdi32"])
 	base = suite.base_proto
 	suite.base_proto = lambda: suite.insert(base(), "usr/bin",
-	    suite.entry(3, "window.exe", exe))
+	    suite.entry(3, name + ".exe", exe))
 	display.make_disk()
 
 
@@ -103,9 +110,65 @@ def steps(m):
 	yield "it ended as it should\n" + m.text()
 
 
+def widget_steps(m):
+	"""Same actions and result as widgets.exe live under Wine."""
+	m.wait(r"^login: ?$", 120)
+	m.type("root\n")
+	m.wait(r"^# ?$")
+	w, h, _ = m.picture()
+	x0 = (w - 420) // 2 - 96
+	y0 = (h - 300 - 34) // 2 - 96 + 34
+
+	def click(x, y):
+		m.move(-3000, -3000)
+		m.move(x0 + x, y0 + y)
+		time.sleep(1.5)
+		m.mon("mouse_button 1")
+		time.sleep(.1)
+		m.mon("mouse_button 0")
+		time.sleep(.5)
+
+	m.type("displayd 2>/tmp/d& sleep 2; widgets.exe live >/tmp/w 2>&1; "
+	    "echo rc=$? >>/tmp/w\n")
+	m.until("no dialog icon", lambda: m.color(x0 + 355, y0 + 65) ==
+	    "ff0000", 30)
+	m.until("combo list visible before opening", lambda:
+	    m.color(x0 + 280, y0 + 110) == "f0f0f0")
+	m.shot("dialog")
+	yield "a modal resource dialog and its icon"
+	click(50, 88)			# second list item
+	click(315, 70)			# open drop-down
+	m.until("combo list did not open", lambda:
+	    m.color(x0 + 280, y0 + 110) == "ffffff")
+	m.shot("dropdown")
+	click(230, 110)			# second combo item
+	click(332, 177)			# SCROLLBAR
+	click(411, 274)			# vertical
+	click(395, 291)			# horizontal
+	click(25, 12)
+	# The menu overlaps both a label and a list. Ensure it actually
+	# covers the controls even if the command would be delivered anyway.
+	m.until("popup painted under its siblings", lambda:
+	    m.color(x0 + 75, y0 + 61) == "cccccc")
+	m.shot("menu")
+	click(45, 36)			# File > Open
+	m.shot("chosen")
+	click(285, 233)			# OK
+	time.sleep(2)
+	m.key("ctrl-alt-backspace")
+	m.wait(r"^# ?$")
+	m.type("grep 'winrun: no font' /tmp/w; echo font=$?\n")
+	if "font=1" not in m.wait(r"^font=[0-9]+$").splitlines():
+		raise RuntimeError("winrun: no font or unreadable /tmp/w")
+	m.type("cat /tmp/w\n")
+	m.wait(r"^rc=63$")		# one bit for each notification
+	yield "list, combo, scroll control, both window bars and a menu command"
+
+
 def main():
 	a = argparse.ArgumentParser()
 	a.add_argument("-s")
+	a.add_argument("--widgets", action="store_true")
 	a.add_argument("-k", action="store_true")
 	a.add_argument("case", nargs="?", default="bios")
 	a = a.parse_args()
@@ -114,10 +177,10 @@ def main():
 		a.s = os.path.abspath(a.s)  # make_image changes the current directory
 		os.makedirs(a.s, exist_ok=True)
 	if not a.k:
-		make_disk()
+		make_disk(a.widgets)
 	m = display.Desk(a.case, a.s)
 	try:
-		for name in steps(m):
+		for name in (widget_steps if a.widgets else steps)(m):
 			print("ok    %s" % name, flush=True)
 	except RuntimeError as e:
 		print("FAIL  %s" % e, flush=True)

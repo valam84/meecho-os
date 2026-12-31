@@ -31,6 +31,7 @@ static const struct export *const crt_tables[] = { stdio_exports, crt_exports,
 static const struct export *const advapi32_tables[] = { advapi32_exports, NULL };
 static const struct export *const user32_tables[] = { window_exports,
     msg_exports, control_exports, font_exports, resource_exports,
+    dialog_exports, menu_exports, scroll_exports, icon_exports,
     user32_exports, NULL };
 static const struct export *const gdi32_tables[] = { gdi32_exports,
     font_exports, NULL };

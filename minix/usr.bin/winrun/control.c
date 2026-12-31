@@ -458,7 +458,12 @@ paint_static(struct window *w, HANDLE dc)
 	wc *s = text_copy(w);
 	static const u32 shade[] = { 0x696969, 0xa0a0a0, 0xffffff };
 
-	if (kind >= 4 && kind <= 6)
+	if (kind == 3) {
+		fill_brush(c.d, &r, back);
+		if (w->control)
+			DrawIconEx(c.d->t.h, 0, 0, w->control, 0, 0, 0,
+			    NULL, 3);
+	} else if (kind >= 4 && kind <= 6)
 		fill(c.d, &r, shade[kind - 4]);
 	else if (kind >= 7 && kind <= 9)
 		frame(c.d, &r, shade[kind - 7]);
@@ -512,6 +517,21 @@ static_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 	if (w == NULL)
 		return 0;
 	switch (msg) {
+	case 1:
+		if ((w->style & 31) == 3 && FIELD(wc *, lp, 56))
+			w->control = load_icon(w->module, FIELD(wc *, lp, 56),
+			    32, 32, 0x8000);
+		return 0;
+	case 0x170: case 0x171:		/* STM_SETICON, STM_GETICON */
+		if ((w->style & 31) == 3) {
+			HANDLE old = w->control;
+			if (msg == 0x170) {
+				w->control = (HANDLE)wp;
+				invalidate(w, NULL, 0, 0);
+			}
+			return (i64)old;
+		}
+		return 0;
 	case 0x0f: case 0x318:
 		paint_static(w, (HANDLE)wp);
 		return 0;
@@ -531,6 +551,8 @@ static_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		return 0;
 	case 0x31: return w->user_font;
 	case 0x172:				/* STM_SETIMAGE */
+		if (wp == 1)
+			return static_proc(h, 0x170, lp, 0);
 		was = w->picture;
 		w->picture = thing_of((HANDLE)lp, G_BITMAP);
 		if (w->picture != NULL && !(w->style & 0x240))
@@ -539,6 +561,8 @@ static_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		invalidate(w, NULL, 0, 0);
 		return was != NULL ? (i64)was->t.h : 0;
 	case 0x173:
+		if (wp == 1)
+			return (i64)w->control;
 		return w->picture != NULL ? (i64)w->picture->t.h : 0;
 	case 0x201:
 		NOTIFY(w, 0);
@@ -1297,12 +1321,372 @@ edit_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 	return default_proc(h, msg, wp, lp);
 }
 
+/* ---- LISTBOX and the non-editable COMBOBOX ---- */
+
+struct item { wc *text; i64 data; };
+struct choices {
+	struct item *items;
+	int count, sel, top, row;
+	int combo, open, height, saved, vertical;
+};
+
+static void
+clear_items(struct choices *l)
+{
+	while (l->count)
+		free(l->items[--l->count].text);
+	free(l->items);
+	l->items = NULL;
+	l->sel = -1;
+	l->top = 0;
+}
+
+static int
+find_item(struct choices *l, int from, const wc *s, int exact)
+{
+	int i, j, k;
+
+	if (!s || from < -1 || from >= l->count)
+		return -1;
+	for (i = 1; i <= l->count; i++) {
+		const wc *p;
+		j = (from + i) % l->count;
+		p = l->items[j].text;
+		for (k = 0; s[k] && upper16(s[k]) == upper16(p[k]); k++)
+			;
+		if (!s[k] && (!exact || !p[k]))
+			return j;
+	}
+	return -1;
+}
+
+static int
+insert_item(struct choices *l, int i, const wc *s, int sort)
+{
+	struct item *v;
+	wc *p;
+	size_t size;
+
+	if (!s || i < -1 || i > l->count)
+		return -1;
+	if (i == -1)
+		i = l->count;
+	if (sort)
+		while (i && cmpi16(l->items[i - 1].text, s) > 0)
+			i--;
+	size = (len16(s) + 1) * 2;
+	if (!(p = malloc(size)))
+		return -2;
+	if (!(v = realloc(l->items, (l->count + 1UL) * sizeof(*v)))) {
+		free(p);
+		return -2;
+	}
+	memcpy(p, s, size);
+	memmove(v + i + 1, v + i, (l->count - i) * sizeof(*v));
+	v[i] = (struct item){ p, 0 };
+	l->items = v;
+	l->count++;
+	if (l->sel >= i)
+		l->sel++;
+	return i;
+}
+
+static int
+rows(struct window *w, struct choices *l)
+{
+	return MAX(1, (client(w).bottom - (l->combo ? l->row + 4 : 0)) / l->row);
+}
+
+static void
+choices_changed(struct window *w, struct choices *l, int follow)
+{
+	int page = rows(w, l);
+
+	if (follow && l->sel >= 0)
+		l->top = MIN(l->sel, MAX(l->top, l->sel - page + 1));
+	l->top = MAX(0, MIN(l->top, l->count - page));
+	if (l->combo) {
+		const wc *s = l->sel < 0 ? u"" : l->items[l->sel].text;
+		default_proc(w->t.h, 0x0c, 0, (i64)s);
+	} else if (l->vertical) {
+		int info[] = { 28, 7, 0, MAX(0, l->count - 1), page, l->top, 0 };
+		SetScrollInfo(w->t.h, 1, info, 1);
+	}
+	invalidate(w, NULL, 0, 0);
+}
+
+static void
+paint_choices(struct window *w, HANDLE dc)
+{
+	struct canvas c;
+	struct choices *l = w->control;
+	RECT r = client(w), q;
+	HANDLE h = w->t.h;
+	struct brush *b = start(w, &c, font_from(w->user_font), 0x134, dc);
+	int i, y = 0;
+
+	if (window_of(h) != w)
+		return;
+	fill_brush(c.d, &r, b);
+	if (l->combo) {
+		y = l->row + 4;
+		q = (RECT){ 0, 0, r.right, y };
+		frame(c.d, &q, focused() == w ? ACCENT : 0x888888);
+		q = (RECT){ r.right - 20, 1, r.right - 1, y - 1 };
+		for (i = 0; i < 4; i++)
+			line(c.d, r.right - 14 + i, y / 2 - 2 + i,
+			    r.right - 6 - i, y / 2 - 2 + i, 0x444444);
+		q.left = 4;
+		q.right -= 20;
+		if (l->sel >= 0)
+			draw_text(c.d, l->items[l->sel].text, -1, &q,
+			    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+	}
+	for (i = l->top; (!l->combo || l->open) && i < l->count &&
+	    y < r.bottom; i++, y += l->row) {
+		q = (RECT){ 0, y, r.right, y + l->row };
+		if (i == l->sel)
+			fill(c.d, &q, ACCENT);
+		c.d->s.text = i == l->sel ? 0xffffff : 0;
+		q.left += 3;
+		draw_text(c.d, l->items[i].text, -1, &q,
+		    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+	}
+	finish(w, &c);
+}
+
+static void
+dropdown(struct window *w, int open, int accept)
+{
+	struct choices *l = w->control;
+	HANDLE h = w->t.h;
+
+	if (!l->combo || open == l->open)
+		return;
+	w->overlay = l->open = open;
+	if (open)
+		l->saved = l->sel;
+	else if (!accept)
+		l->sel = l->saved < l->count ? l->saved : -1;
+	set_pos(w, NULL, 0, 0, w->r.right - w->r.left,
+	    open ? l->height : l->row + 4, 0x12);
+	if (window_of(h) != w)
+		return;
+	choices_changed(w, l, 1);
+	if (!open)
+		NOTIFY(w, (accept ? 9 : 10));
+	if (window_of(h) == w)
+		NOTIFY(w, (open ? 7 : 8));
+}
+
+/* Map the corresponding CB_ messages onto the LB_ operations. */
+static u32
+list_message(u32 msg)
+{
+	switch (msg) {
+	case 0x143: return 0x180;	/* ADDSTRING */
+	case 0x144: return 0x182;	/* DELETESTRING */
+	case 0x146: return 0x18b;	/* GETCOUNT */
+	case 0x147: return 0x188;	/* GETCURSEL */
+	case 0x148: return 0x189;	/* GETLBTEXT */
+	case 0x149: return 0x18a;	/* GETLBTEXTLEN */
+	case 0x14a: return 0x181;	/* INSERTSTRING */
+	case 0x14b: return 0x184;	/* RESETCONTENT */
+	case 0x14c: return 0x18f;	/* FINDSTRING */
+	case 0x14d: return 0x18c;	/* SELECTSTRING */
+	case 0x14e: return 0x186;	/* SETCURSEL */
+	case 0x150: return 0x199;	/* GETITEMDATA */
+	case 0x151: return 0x19a;	/* SETITEMDATA */
+	case 0x153: return 0x1a1;	/* GETITEMHEIGHT */
+	case 0x158: return 0x1a2;	/* FINDSTRINGEXACT */
+	case 0x15b: return 0x18e;	/* GETTOPINDEX */
+	case 0x15c: return 0x197;	/* SETTOPINDEX */
+	default: return msg;
+	}
+}
+
+static W i64
+choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h);
+	struct choices *l = w->control;
+	int combo, i = (int)wp, n, y, result = 0;
+
+	if (msg == 1) {
+		l = w->control = calloc(1, sizeof(*l));
+		if (!l)
+			return -1;
+		l->combo = !cmpi16(w->class->name, u"ComboBox");
+		if (l->combo && (w->style & 3) != 3)
+			unsupported("CreateWindow: editable COMBOBOX");
+		if (w->style & (l->combo ? 0x30 : 0x2838))
+			unsupported("CreateWindow: owner-drawn or multiple choice list");
+		l->sel = -1;
+		l->row = 18;
+		l->height = MAX(w->r.bottom - w->r.top, 42);
+		l->vertical = w->style & WS_VSCROLL;
+		if (l->combo) {
+			w->style &= ~(WS_VSCROLL | WS_HSCROLL);
+			w->r.bottom = w->r.top + l->row + 4;
+		}
+		return 0;
+	}
+	if (!l)
+		return default_proc(h, msg, wp, lp);
+	combo = l->combo;
+	if (combo)
+		msg = list_message(msg);
+	switch (msg) {
+	case 0x46:	/* The requested height includes the closed-up list. */
+		if (combo && !l->open && !(FIELD(u32, lp, 32) & 1)) {
+			int height = FIELD(int, lp, 28);
+			if (height > l->row + 4)
+				l->height = height;
+			FIELD(int, lp, 28) = l->row + 4;
+		}
+		return default_proc(h, msg, wp, lp);
+	case 0x82:
+		clear_items(l);
+		free(l);
+		w->control = NULL;
+		return 0;
+	case 0x0f: case 0x318: paint_choices(w, (HANDLE)wp); return 0;
+	case 0x14: return 1;
+	case 0x87: return l->open ? 5 : 1;
+	case 0x30:
+		w->user_font = wp;
+		break;
+	case 0x31: return w->user_font;
+	case 7: case 8:
+		if (combo && msg == 8) {
+			if (l->open)
+				dropdown(w, 0, 0);
+			else
+				NOTIFY(w, 10);
+			if (window_of(h) != w)
+				return 0;
+		}
+		invalidate(w, NULL, 0, 0);
+		if (combo || (w->style & 1))
+			NOTIFY(w, (combo ? msg - 4 : msg - 3));
+		return 0;
+	case 0x180: case 0x181:
+		result = insert_item(l, msg == 0x180 ? -1 : i, (wc *)lp,
+		    msg == 0x180 && (w->style & (combo ? 0x100 : 2)));
+		break;
+	case 0x182:
+		if (i < 0 || i >= l->count)
+			return -1;
+		free(l->items[i].text);
+		memmove(l->items + i, l->items + i + 1,
+		    (l->count - i - 1) * sizeof(*l->items));
+		if (i <= l->sel)
+			l->sel = i == l->sel ? -1 : l->sel - 1;
+		result = --l->count;
+		break;
+	case 0x184: clear_items(l); break;
+	case 0x188: return l->sel;
+	case 0x18b: return l->count;
+	case 0x18e: return l->top;
+	case 0x197:
+		if (i < 0 || i >= l->count)
+			return -1;
+		l->top = i;
+		break;
+	case 0x189: case 0x18a: case 0x199: case 0x19a:
+		if (i < 0 || i >= l->count)
+			return -1;
+		if (msg == 0x199)
+			return l->items[i].data;
+		if (msg == 0x19a) {
+			l->items[i].data = lp;
+			return 0;
+		}
+		n = len16(l->items[i].text);
+		if (msg == 0x189)
+			memcpy((void *)lp, l->items[i].text, (n + 1) * 2);
+		return n;
+	case 0x1a1: return l->row;
+	case 0x18f: case 0x1a2: case 0x18c:
+		i = find_item(l, i, (wc *)lp, msg == 0x1a2);
+		if (msg != 0x18c || i < 0)
+			return i;
+		/* FALLTHROUGH */
+	case 0x186:
+		if (i < -1 || i >= l->count)
+			return -1;
+		result = l->sel = i;
+		break;
+	case 0x14f: dropdown(w, wp != 0, 0); return 1;
+	case 0x157: return l->open;
+	case 0x115:
+		switch ((u16)wp) {
+		case 0: l->top--; break;
+		case 1: l->top++; break;
+		case 2: l->top -= rows(w, l); break;
+		case 3: l->top += rows(w, l); break;
+		case 4: case 5: l->top = w->track_pos; break;
+		default: return 0;
+		}
+		break;
+	case 0x20a:
+		l->top -= (short)(wp >> 16) / 40;
+		break;
+	case 0x201:
+		set_focus(w);
+		if (window_of(h) != w)
+			return 0;
+		y = (short)(lp >> 16) - (combo ? l->row + 4 : 0);
+		if (y < 0) {
+			dropdown(w, !l->open, 0);
+			return 0;
+		}
+		i = l->top + y / l->row;
+		if (i >= l->count)
+			return 0;
+		goto choose;
+	case 0x203:
+		if (combo || (w->style & 1))
+			NOTIFY(w, 2);
+		return 0;
+	case 0x100:
+		switch (wp) {
+		case 0x26: i = l->sel - 1; break;
+		case 0x28: i = l->sel + 1; break;
+		case 0x24: i = 0; break;
+		case 0x23: i = l->count - 1; break;
+		case 0x21: i = l->sel - rows(w, l); break;
+		case 0x22: i = l->sel + rows(w, l); break;
+		case 0x73: dropdown(w, !l->open, 1); return 0;
+		case 13: case 27: dropdown(w, 0, wp == 13); return 0;
+		default: return default_proc(h, msg, wp, lp);
+		}
+		if (!l->count)
+			return 0;
+		i = MAX(0, MIN(i, l->count - 1));
+choose:
+		l->sel = i;
+		choices_changed(w, l, 1);
+		if (combo && !l->open)
+			NOTIFY(w, 9);
+		else if (combo && msg == 0x201)
+			dropdown(w, 0, 1);
+		if (window_of(h) == w && (combo || (w->style & 1)))
+			NOTIFY(w, 1);
+		return 0;
+	default: return default_proc(h, msg, wp, lp);
+	}
+	choices_changed(w, l, msg == 0x186 || msg == 0x18c);
+	return result;
+}
+
 /* ---- all of them ---- */
 
 wndproc
 control_proc(wndproc f)
 {
 	return f == button_proc || f == static_proc || f == edit_proc ||
+	    f == choices_proc || f == scroll_proc || f == dialog_proc ||
 	    f == default_proc ? f : NULL;
 }
 
@@ -1318,7 +1702,12 @@ make_controls(void)
 	end_paint = known("EndPaint");
 	our_class(u"Button", 0x4008, button_proc, NULL, 0);
 	our_class(u"Static", 0x4008, static_proc, NULL, 0);
+	our_class(u"ListBox", 0x4008, choices_proc, NULL, 0);
+	our_class(u"ComboBox", 0x4008, choices_proc, NULL, 0);
 	our_class(u"Edit", 0x4008, edit_proc, NULL, 0);
+	our_class(u"#32770", 8, dialog_proc, (HANDLE)16, 32);
+	our_class(u"ScrollBar", 0x4008, scroll_proc, NULL, 0);
+	make_menu_class();
 }
 
 /* ---- the message box ---- */
@@ -1426,7 +1815,7 @@ MessageBoxW(HANDLE owner, const wc *text, const wc *title, u32 type)
 	make_controls();
 	lock();
 	if (!made)
-		our_class(u"#32770", 8, box_proc, NULL, 0);
+		our_class(u"MessageBox", 8, box_proc, NULL, 0);
 	made = 1;
 	d = new_dc();
 	d->s.font = f;
@@ -1441,7 +1830,7 @@ MessageBoxW(HANDLE owner, const wc *text, const wc *title, u32 type)
 	cx = MAX(indent + wide_ + 32, MAX(n * 98 + 24, 160));
 	cy = MAX(high, icon ? 32 : 16) + 48 + 50;
 	x = (screen_w - cx) / 2;
-	h = create(0, u"#32770", title, WS_POPUP | WS_CLIPCHILDREN | 0xc80000,
+	h = create(0, u"MessageBox", title, WS_POPUP | WS_CLIPCHILDREN | 0xc80000,
 	    x, (screen_h - cy) / 3, cx, cy, owner, (HANDLE)(u64)icon, NULL,
 	    NULL);
 	if ((w = window_of(h)) == NULL)

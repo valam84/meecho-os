@@ -86,14 +86,18 @@ origin(const struct window *w)
 		p.x += w->r.left + w->edge;
 		p.y += w->r.top + w->edge;
 	}
+	if (w)
+		p.y += w->menu_height;
 	return p;
 }
 
 RECT
 client(const struct window *w)
 {
-	return (RECT){ 0, 0, MAX(0, w->r.right - w->r.left - 2 * w->edge),
-	    MAX(0, w->r.bottom - w->r.top - 2 * w->edge) };
+	return (RECT){ 0, 0, MAX(0, w->r.right - w->r.left - 2 * w->edge -
+	    ((w->style & WS_VSCROLL) ? BAR_SIZE : 0)),
+	    MAX(0, w->r.bottom - w->r.top - 2 * w->edge - w->menu_height -
+	    ((w->style & WS_HSCROLL) ? BAR_SIZE : 0)) };
 }
 
 /* Where its client area begins on the screen. */
@@ -132,19 +136,21 @@ visible_part(struct dc *d)
 		r = (RECT){ 0, 0, w->r.right - w->r.left,
 		    w->r.bottom - w->r.top };
 	d->ox = o.x - (d->whole ? w->edge : 0);
-	d->oy = o.y - (d->whole ? w->edge : 0);
+	d->oy = o.y - (d->whole ? w->edge + w->menu_height : 0);
 	if (!shown(w) || w->quiet)
 		return;
 	shift(&r, d->ox, d->oy);
 	rgn_rect(v, &r);
-	if ((w->style & WS_CLIPCHILDREN) || d->whole)
-		for (s = w->child; s != NULL; s = s->next) {
-			if (!(s->style & WS_VISIBLE))
-				continue;
-			r = s->r;
-			shift(&r, o.x, o.y);
-			rgn_cut(v, &r);
-		}
+	/* A drop-down would be a separate window on Windows. Here it
+	 * must also cover siblings that normally paint across each other. */
+	for (s = w->child; s != NULL; s = s->next) {
+		if (!(s->style & WS_VISIBLE) ||
+		    (!(w->style & WS_CLIPCHILDREN) && !d->whole && !s->overlay))
+			continue;
+		r = s->r;
+		shift(&r, o.x, o.y);
+		rgn_cut(v, &r);
+	}
 	for (; (up = w->parent) != desktop; w = up) {
 		struct region c = NO_REGION;
 
@@ -158,10 +164,9 @@ visible_part(struct dc *d)
 		rgn_rect(&c, &r);
 		rgn_and(v, &c);
 		rgn_free(&c);
-		if (!(w->style & WS_CLIPSIBLINGS))
-			continue;
 		for (s = up->child; s != w; s = s->next)
-			if (s->style & WS_VISIBLE) {
+			if ((s->style & WS_VISIBLE) &&
+			    ((w->style & WS_CLIPSIBLINGS) || s->overlay)) {
 				r = s->r;
 				shift(&r, o.x, o.y);
 				rgn_cut(v, &r);
@@ -192,6 +197,8 @@ invalidate(struct window *w, const RECT *r, int erase, int children)
 	}
 	if (!shown(w) || !cross(&part, r != NULL ? r : &all, &all))
 		return;
+	if (w->menu_height || (w->style & (WS_VSCROLL | WS_HSCROLL)))
+		w->nc = 1;
 	rgn_add(&w->upd, &part);
 	if (w->upd.n > 40) {		/* more trouble than it is worth */
 		part = rgn_box(&w->upd);
@@ -284,7 +291,7 @@ erase_now(struct window *w, struct dc *d)
 		w->erase = !tell(w, 0x14, (u64)d->t.h, 0);
 }
 
-static W HANDLE
+W HANDLE
 BeginPaint(HANDLE h, u8 *ps)
 {
 	struct window *w = window_of(h);
@@ -314,7 +321,7 @@ BeginPaint(HANDLE h, u8 *ps)
 	return d->t.h;
 }
 
-static W BOOL
+W BOOL
 EndPaint(HANDLE h, const u8 *ps)
 {
 	struct window *w = window_of(h);
@@ -379,11 +386,13 @@ draw_edge(struct window *w)
 	RECT r = { 0, 0, w->r.right - w->r.left, w->r.bottom - w->r.top };
 	LOCKED;
 
-	if (w->edge == 0)
-		return;
 	d = dc_for(w, 1);
-	frame(d, &r, w->style & WS_DISABLED ? 0xcccccc :
-	    focused() == w ? 0x0078d7 : 0x7a7a7a);
+	if (w->edge)
+		frame(d, &r, w->style & WS_DISABLED ? 0xcccccc :
+		    focused() == w ? 0x0078d7 : 0x7a7a7a);
+	draw_bars(w, d);
+	if (w->menu_height)
+		draw_menu(w, d);
 	free_dc(d);
 }
 
@@ -424,6 +433,12 @@ default_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 	if (w == NULL)
 		return 0;
 	switch (msg) {
+	case 0x215:					/* WM_CAPTURECHANGED */
+		if (w->tracking) {
+			w->tracking = 0;
+			invalidate(w, NULL, 0, 0);
+		}
+		return 0;
 	case 0x81:					/* WM_NCCREATE */
 		new_text(w, (u64)FIELD(wc *, lp, 56) < 0x10000 ? NULL :
 		    FIELD(wc *, lp, 56));
@@ -502,6 +517,12 @@ default_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 
 		p.x -= o.x;
 		p.y -= o.y;
+		if (p.y < 0 && w->menu_height)
+			return 5;
+		if (p.x >= r.right && (w->style & WS_VSCROLL))
+			return 7;
+		if (p.y >= r.bottom && (w->style & WS_HSCROLL))
+			return 6;
 		return p.x >= 0 && p.y >= 0 && p.x < r.right &&
 		    p.y < r.bottom ? 1 : 18;
 	}
@@ -773,6 +794,8 @@ end_tree(struct window *w)
 		end_tree(w->child);
 	tell(w, 0x82, 0, 0);
 	LOCKED;
+	if (w->menu_height)
+		DestroyMenu((HANDLE)w->id);
 	window_gone(w);
 	w->dying = 1;
 	close_surface(w);
@@ -832,6 +855,10 @@ destroy(struct window *w)
 		return;
 	w->dying = 2;
 	forget_active(w);
+	/* A hidden dialog may still have given focus to its first tab
+	 * stop. WM_KILLFOCUS must arrive while the parent can be notified. */
+	if (focused() && (focused() == w || root_of(focused()) == w))
+		set_focus(NULL);
 	tell_all(w, 0x02);
 	if (window_of(h) == w)
 		end_tree(w);
@@ -1066,6 +1093,13 @@ create(u32 ex, const wc *class, const wc *name, u32 style, int x, int y,
 	w->style = style & ~WS_VISIBLE;
 	w->exstyle = ex;
 	w->module = module;
+	if (!(style & WS_CHILD)) {
+		if (!menu && c->menu)
+			menu = LoadMenuW(c->module, c->menu);
+		if (thing_of(menu, G_MENU))
+			w->menu_height = MENU_HEIGHT;
+	}
+	w->bars[0][1] = w->bars[1][1] = 100;
 	w->id = (u64)menu;
 	if ((style & WS_CHILD) && ((ex & WS_EX_CLIENTEDGE) ||
 	    (style & WS_BORDER)))
@@ -1337,6 +1371,8 @@ MapWindowPoints(HANDLE from, HANDLE to, POINT *p, u32 n)
 static W BOOL
 AdjustWindowRectEx(RECT *r, u32 style, BOOL menu, u32 ex)
 {
+	if (menu)
+		r->top -= MENU_HEIGHT;
 	if ((style & WS_CHILD) && ((style & WS_BORDER) ||
 	    (ex & WS_EX_CLIENTEDGE)))
 		*r = (RECT){ r->left - 1, r->top - 1, r->right + 1,
@@ -2863,99 +2899,18 @@ IsDialogMessageW(HANDLE h, MSG *m)
 	return dialog_key(w, m);
 }
 
-/* ---- scroll bars: what the program says of them is kept, not drawn ---- */
-
-static int *
-bar_of(struct window *w, int which)
-{
-	return w->bars[which == 1];
-}
-static W int
-SetScrollInfo(HANDLE h, int which, const int *i, BOOL draw)
-{
-	int *b, most;
-	WINDOW(h);
-
-	b = bar_of(w, which);
-	if (i[1] & 1)
-		b[0] = i[2], b[1] = i[3];
-	if (i[1] & 2)
-		b[2] = i[4];
-	if (i[1] & 4)
-		b[3] = i[5];
-	most = MAX(b[0], b[1] - MAX(0, b[2] - 1));
-	return b[3] = MAX(b[0], MIN(b[3], most));
-}
-static W BOOL
-GetScrollInfo(HANDLE h, int which, int *i)
-{
-	int *b;
-	WINDOW(h);
-
-	b = bar_of(w, which);
-	if (i[1] & 1)
-		i[2] = b[0], i[3] = b[1];
-	if (i[1] & 2)
-		i[4] = b[2];
-	if (i[1] & 4)
-		i[5] = b[3];
-	if (i[1] & 16)
-		i[6] = b[3];
-	return 1;
-}
-static W int
-SetScrollPos(HANDLE h, int which, int v, BOOL draw)
-{
-	int was, i[7] = { 28, 4, 0, 0, 0, v, 0 };
-	WINDOW(h);
-
-	was = bar_of(w, which)[3];
-	SetScrollInfo(h, which, i, draw);
-	return was;
-}
-static W int GetScrollPos(HANDLE h, int which)
-{ WINDOW(h); return bar_of(w, which)[3]; }
-static W BOOL
-SetScrollRange(HANDLE h, int which, int lo, int hi, BOOL draw)
-{
-	int i[7] = { 28, 1, lo, hi, 0, 0, 0 };
-
-	SetScrollInfo(h, which, i, draw);
-	return 1;
-}
-static W BOOL
-GetScrollRange(HANDLE h, int which, int *lo, int *hi)
-{
-	WINDOW(h);
-
-	*lo = bar_of(w, which)[0];
-	*hi = bar_of(w, which)[1];
-	return 1;
-}
-
-/* ---- stock pictures ---- */
-
-/* The pointer is drawn by the server, and always the same: a handle will do. */
+/* The server draws a single arrow. */
 static HANDLE
-stock_picture(int cursor)
+stock_picture(void)
 {
-	static struct thing icon, arrow;
-	struct thing *t = cursor ? &arrow : &icon;
+	static struct thing arrow;
 	LOCKED;
 
-	if (t->h == NULL) {
-		name_thing(t, G_ICON);
-		t->stock = 1;
+	if (!arrow.h) {
+		name_thing(&arrow, G_CURSOR);
+		arrow.stock = 1;
 	}
-	return t->h;
-}
-/* Stock application icon and arrow used by RegisterClass. */
-static W HANDLE
-LoadIconW(HANDLE m, const wc *n)
-{
-	if (m != NULL || (u64)n != 32512)
-		unsupported("LoadIcon: only IDI_APPLICATION is available");
-	return stock_picture(0);
+	return arrow.h;
 }
 
 static W HANDLE
@@ -2963,10 +2918,10 @@ LoadCursorW(HANDLE m, const wc *n)
 {
 	if (m != NULL || (u64)n != 32512)
 		unsupported("LoadCursor: only IDC_ARROW is available");
-	return stock_picture(1);
+	return stock_picture();
 }
 
-static W HANDLE GetCursor(void) { return stock_picture(1); }
+static W HANDLE GetCursor(void) { return stock_picture(); }
 
 static W BOOL
 GetWindowPlacement(HANDLE h, u8 *p)
@@ -3051,9 +3006,7 @@ const struct export window_exports[] = {
 	F(DestroyAcceleratorTable), F(TranslateAcceleratorW),
 	{ "TranslateAcceleratorA", TranslateAcceleratorW },
 	F(GetNextDlgTabItem), F(GetNextDlgGroupItem), F(IsDialogMessageW),
-	{ "IsDialogMessageA", IsDialogMessageW }, F(SetScrollInfo),
-	F(GetScrollInfo), F(SetScrollPos), F(GetScrollPos), F(SetScrollRange),
-	F(GetScrollRange), F(LoadIconW), { "LoadIconA", LoadIconW },
+	{ "IsDialogMessageA", IsDialogMessageW },
 	F(LoadCursorW), { "LoadCursorA", LoadCursorW }, F(GetCursor),
 	F(GetWindowPlacement), F(SetWindowPlacement),
 	END

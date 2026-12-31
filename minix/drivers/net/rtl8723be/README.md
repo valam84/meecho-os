@@ -81,14 +81,30 @@ component. The calibration restores temporary settings before applying the
 correction matrix. A failed calibration or mailbox timeout stops startup.
 One exception: when the measurements do not agree and the service only
 listens (no `join=1`), it goes on with the factory defaults and says so.
+The way to the antenna named by the eFuse is measured first, the other one
+when that fails.
 
 The eFuse BT option byte supplies the calibration path and antenna polarity.
 An erased byte prevents startup. The driver configures both TRx masks,
-informs the firmware of antenna inversion, disables power-save TDMA and
-configures hardware packet traffic arbitration (PTA). Shutdown returns the
-grant to Bluetooth even if the firmware mailbox stalls. The policy is
-static. Firmware reports are kept out of the station path. There is no
+informs the firmware of antenna inversion, disables power-save TDMA and then
+takes the antenna for Wi-Fi alone (`rtl_antenna()`): the switch in a fixed
+position, the Bluetooth grant forced low. Shutdown returns the grant to
+Bluetooth even if the firmware mailbox stalls. The policy is static. Firmware reports are kept out of the station path. There is no
 Bluetooth host stack or profile-specific scheduling in this service.
+
+The eFuse may name the wrong antenna, so the first two rounds of the scan
+listen once on each, and the one that heard more frames stays. Nothing is
+joined before that. After each of these rounds the service prints what it
+would be asked next:
+
+* `antenna main: N frames; air: cck OK bad false, ofdm OK bad false, dropped`:
+  the MAC's own counters. Frames in the air and none in the ring is a DMA
+  fault; only false alarms is a receiver out of tune; all zeroes is a deaf one.
+* `ring F/R`: descriptors completed, and those from the firmware; `events`:
+  every interrupt cause seen; `bb`: the baseband's false alarm counters
+  (0xcf0, 0xda0, 0xa60); `switch`: 0x948 and 0x764; `rf`: 0x18 and 0xb0.
+* `calibration main: stage S, X Y STATUS`, when it failed: the last shot on
+  that way (stage 1 TX, 2 RX reference, 3 RX).
 
 ## Verification and limits
 
@@ -112,8 +128,11 @@ failures, rekey and timeouts.
 The object check uses GCC, Perl and make on x86_64 with tree headers.
 
 The model does not execute the 8051, deliver real MSI, exercise the MINIX
-runtime or measure RF emissions. Hardware validation is still needed for
-power sequencing, antenna routing, calibration, DMA timing and interoperability.
+runtime or measure RF emissions. The first run on a card
+(2026-12-31, HP 22C6) passed power-on, eFuse, firmware and mailboxes; IQK did
+not agree and nothing was heard. The antenna grant, the synthesizer bits of
+RF 0x18 and the order of bus mastering were corrected after it and wait for
+the next run. Hardware validation is still needed for antenna routing, calibration, DMA timing and interoperability.
 Test on an isolated bench with local regulatory approval. Check simultaneous
 Wi-Fi and Bluetooth traffic on each board variant, including scan, association,
 sustained data, shutdown and restart.

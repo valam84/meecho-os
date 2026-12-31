@@ -70,6 +70,8 @@
 					 */
 #define		RL_CR_RES1	0x02	/* Reserved */
 #define		RL_CR_BUFE	0x01	/* Receive Buffer Empty */
+#define	RL_MISC		0xF0	/* Miscellaneous, PCI Express chips only */
+#define		RL_MISC_RXDV_GATED	0x00080000 /* Receiver cut off */
 #define	RL_TPPOLL	0x38	/* Transmit Priority Polling Register */
 #define		RL_TPPOLL_HPQ	0x80	/* High Priority Queue Polling */
 #define		RL_TPPOLL_NPQ	0x40	/* Normal Priority Queue Polling */
@@ -115,6 +117,7 @@
 #define			RL_TCR_HWVER_RTL8169SB	0x10000000 /* RTL8169sb/8110sb */
 #define			RL_TCR_HWVER_RTL8110SCd	0x18000000 /* RTL8169sc/8110sc */
 #define			RL_TCR_HWVER_RTL8105E	0x40800000 /* RTL8105E */
+#define			RL_TCR_HWVER_RTL8168G	0x4C000000 /* RTL8168G */
 #define		RL_TCR_RES1	0x00380000 /* Reserved */
 #define		RL_TCR_LBK_M	0x00060000 /* Loopback Test */
 #define			RL_TCR_LBK_NORMAL	0x00000000 /* Normal */

@@ -69,7 +69,11 @@ then	netdrv="`sysenv netdrv`"
 else	netdrv=virtio_net
 fi
 
-if [ -x "/service/$netdrv" ]
+# A PC says what cards it has, and netstart starts what they need.
+if [ -x /sbin/netstart ]
+then
+	/sbin/netstart
+elif [ -x "/service/$netdrv" ]
 then
 	minix-service up "/service/$netdrv" -label "${netdrv}_0" -args instance=0 || echo "WARNING: no network driver"
 	minix-service up /service/lwip -dev /dev/bpf || echo "WARNING: no network stack"
@@ -113,24 +117,24 @@ then
 			echo "Leased on $netif:"
 			ifconfig "$netif" | grep 'inet '
 		fi
-
-		# The secret behind TCP initial sequence numbers.  Without
-		# one the stack numbers its connections from a known start,
-		# which is what makes them guessable from off the machine.
-		# An attempt, not a requirement: the only entropy source on
-		# this port is interrupt timing, a machine this quiet has
-		# almost none, and /dev/random is usually still unseeded
-		# here.  Waiting for it would hold up every boot.
-		isnlen=`sysctl -n net.inet.tcp.isn_secret |
-		    awk '{print length/2}'`
-		isn=`dd if=/dev/random bs=$isnlen count=1 2>/dev/null |
-		    hexdump -v -e '/1 "%02x"'`
-		if [ -n "$isn" ]
-		then	sysctl -qw net.inet.tcp.isn_secret=$isn
-		fi
 	else
 		echo "WARNING: no network interface"
 	fi
+fi
+
+# The secret behind TCP initial sequence numbers.  Without
+# one the stack numbers its connections from a known start,
+# which is what makes them guessable from off the machine.
+# An attempt, not a requirement: the only entropy source on
+# this port is interrupt timing, a machine this quiet has
+# almost none, and /dev/random is usually still unseeded
+# here.  Waiting for it would hold up every boot.
+isnlen=`sysctl -n net.inet.tcp.isn_secret 2>/dev/null |
+    awk '{print length/2}'`
+isn=`dd if=/dev/random bs=$isnlen count=1 2>/dev/null |
+    hexdump -v -e '/1 "%02x"'`
+if [ -n "$isnlen" ] && [ -n "$isn" ]
+then	sysctl -qw net.inet.tcp.isn_secret=$isn
 fi
 
 # The CA store for TLS clients (libfetch, and so pkg_add and ftp).  The

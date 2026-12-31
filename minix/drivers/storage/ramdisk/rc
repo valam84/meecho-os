@@ -398,6 +398,9 @@ then
 	minix-service up /service/pty -dev /dev/ptyp0 -args "gid=4" || :
 	mount -t ptyfs -o rslabel=ptyfs none /dev/pts >/dev/null ||
 		echo "WARNING: no pseudo terminals"
+
+	# The network cards, by what /proc/pci says is there.
+	netstart || :
 fi
 
 # Start the NetBSD rc infrastructure

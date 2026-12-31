@@ -114,6 +114,7 @@ d--755 0 0
 		ptyfs ---755 0 0 ptyfs
 #endif
 		xhci ---755 0 0 xhci
+		ohci ---755 0 0 ohci
 		usb_hub ---755 0 0 usb_hub
 		usb_kbd ---755 0 0 usb_kbd
 		usb_mouse ---755 0 0 usb_mouse

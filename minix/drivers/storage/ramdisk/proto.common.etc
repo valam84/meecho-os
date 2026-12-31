@@ -37,6 +37,7 @@
 			radeon_fb ---644 0 0 etc/system.conf.d/radeon_fb
 			uds ---644 0 0 etc/system.conf.d/uds
 			xhci ---644 0 0 etc/system.conf.d/xhci
+			ohci ---644 0 0 etc/system.conf.d/ohci
 			usb_hub ---644 0 0 etc/system.conf.d/usb_hub
 			usb_kbd ---644 0 0 etc/system.conf.d/usb_kbd
 			usb_mouse ---644 0 0 etc/system.conf.d/usb_mouse

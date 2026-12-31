@@ -997,8 +997,6 @@ xhci_urb_transfer_event(const struct xhci_trb *ev)
 void
 xhci_urb_tick(void)
 {
-	uint32_t iman, usbsts;
-
 	if (!out.busy)
 		return;
 
@@ -1021,24 +1019,14 @@ xhci_urb_tick(void)
 		 */
 		log_warn(&xhci_log, "the transfer had finished and nobody "
 		    "was told: the event was on the ring, the interrupt was "
-		    "not (%lu interrupt(s), %lu alarm(s), ERDP 0x%08x)\n",
-		    xhci_n_irq, xhci_n_alarm,
-		    xhci_rd(xhci.regs, xhci.rtsoff + XHCI_IR(0) +
-		    XHCI_IR_ERDP));
+		    "not\n");
+		xhci_say_state();
 		return;
 	}
 
-	iman = xhci_rd(xhci.regs, xhci.rtsoff + XHCI_IR(0) + XHCI_IR_IMAN);
-	usbsts = xhci_rd(xhci.regs, xhci.caplength + XHCI_USBSTS);
-
 	log_warn(&xhci_log, "a %u-byte transfer for %d did not complete "
-	    "in time; IMAN 0x%08x (pending %d, enabled %d), USBSTS "
-	    "0x%08x (event %d), ERDP 0x%08x, driver at %u cycle %u, "
-	    "%lu interrupt(s), %lu alarm(s)\n", out.length, out.client,
-	    iman, !!(iman & XHCI_IMAN_IP), !!(iman & XHCI_IMAN_IE),
-	    usbsts, !!(usbsts & XHCI_USBSTS_EINT),
-	    xhci_rd(xhci.regs, xhci.rtsoff + XHCI_IR(0) + XHCI_IR_ERDP),
-	    xhci.event_deq, xhci.event_cycle, xhci_n_irq, xhci_n_alarm);
+	    "in time\n", out.length, out.client);
+	xhci_say_state();
 
 	finish(0, EIO);
 }

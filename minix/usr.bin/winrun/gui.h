@@ -136,6 +136,7 @@ void	fill(struct dc *, const RECT *, u32);	/* in pixels of the DC */
 void	fill_brush(struct dc *, const RECT *, struct brush *);
 void	frame(struct dc *, const RECT *, u32);
 void	invert(struct dc *, const RECT *);
+void	paint_path(struct dc *, const POINT *, int, u32, int, int);
 void	line(struct dc *, int, int, int, int, u32);
 int	touch_dc(struct dc *);	/* before drawing; 0: nothing to draw on */
 void	clip_dc(struct dc *, const RECT *);
@@ -212,7 +213,7 @@ struct window {
 	int overlay;		/* popup above other client drawing */
 	int quiet;		/* WM_SETREDRAW: is not to be drawn */
 	int erase, nc;		/* the background and the border too */
-	int dying, shown_once;
+	int dying, shown_once, hidden_by_owner;
 	struct prop *props;
 	struct subclass *subclasses;
 	wndproc base_proc;
@@ -280,6 +281,7 @@ void	put_caret(struct window *, int, int);
 BOOL	post(struct window *, u32, u64, i64);
 i64	call_proc(wndproc, int, HANDLE, u32, u64, i64, int);
 void	window_gone(struct window *);
+i64	run_hook(int, int, u64, i64);
 void	set_focus(struct window *);
 struct window *focused(void);
 struct window *active(void);

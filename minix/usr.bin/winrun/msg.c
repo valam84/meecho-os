@@ -59,6 +59,119 @@ static u8 keys[256];		/* 0x80 down, 1 on */
 static u32 mods_now, buttons;
 static POINT pointer;		/* on the screen */
 
+/* Process-local hook chains. A sequence number rather than a pointer to the
+ * next node lets a callback remove itself or any later callback. */
+typedef W i64 (*hookproc)(int, u64, i64);
+struct hook {
+	struct hook *next;
+	u64 sequence;
+	u32 thread;
+	int kind;
+	hookproc proc;
+};
+static struct hook *hooks;
+static u64 sequence;
+struct hook_call { int kind; u64 before; };
+static __thread struct hook_call *current_call;
+
+static W HANDLE
+SetWindowsHookExW(int kind, hookproc proc, HANDLE module, u32 id)
+{
+	struct thread *t;
+	struct hook *a;
+	LOCKED;
+
+	if (kind != -1 && kind != 2 && kind != 3 && kind != 4 &&
+	    kind != 5 && kind != 7)
+		return fail(1426), NULL;
+	if (!proc)
+		return fail(1427), NULL;
+	if (!id)
+		return fail(ERROR_ACCESS_DENIED), NULL;
+	for (t = threads; t && t->id != id; t = t->next)
+		continue;
+	if (!t)
+		return fail(1444), NULL;
+	(void)my_queue();
+	if (!(a = malloc(sizeof(*a))))
+		return fail(ERROR_NOT_ENOUGH_MEMORY), NULL;
+	*a = (struct hook){ hooks, ++sequence, id, kind, proc };
+	hooks = a;
+	return (HANDLE)(a->sequence * 4 + 1);
+}
+
+static W BOOL
+UnhookWindowsHookEx(HANDLE h)
+{
+	struct hook *a, **p;
+	LOCKED;
+
+	for (p = &hooks; (a = *p); p = &a->next)
+		if ((u64)h == a->sequence * 4 + 1) {
+			*p = a->next;
+			free(a);
+			return 1;
+		}
+	return fail(1404);
+}
+
+i64
+run_hook(int kind, int code, u64 wp, i64 lp)
+{
+	struct hook_call call, *old = current_call;
+	struct hook *a;
+	hookproc proc = NULL;
+	i64 result;
+	u64 before = kind == -2 && old ? old->before : ~0ULL;
+
+	if (kind == -2) {
+		if (!old)
+			return 0;
+		kind = old->kind;
+	}
+	lock();
+	for (a = hooks; a; a = a->next)
+		if (a->thread == my_id && a->kind == kind && a->sequence < before) {
+			call = (struct hook_call){ kind, a->sequence };
+			proc = a->proc;
+			break;
+		}
+	unlock(NULL);
+	if (!proc)
+		return 0;
+	current_call = &call;
+	result = proc(code, wp, lp);
+	current_call = old;
+	return result;
+}
+
+static W i64
+CallNextHookEx(HANDLE h, int code, u64 wp, i64 lp)
+{
+	return run_hook(-2, code, wp, lp);
+}
+
+static W BOOL
+CallMsgFilterW(MSG *m, int code)
+{
+	return run_hook(-1, code, 0, (i64)m) != 0;
+}
+
+static void
+drop_hooks(void)
+{
+	struct hook **p, *a;
+	LOCKED;
+
+	for (p = &hooks; (a = *p); ) {
+		if (a->thread == my_id) {
+			*p = a->next;
+			free(a);
+		} else
+			p = &a->next;
+	}
+}
+
 u32
 ticks(void)
 {
@@ -242,6 +355,11 @@ call_proc(wndproc f, int wide, HANDLE h, u32 msg, u64 w, i64 l, int from_wide)
 i64
 call_window(struct window *w, u32 msg, u64 wp, i64 lp)
 {
+	struct { i64 lp; u64 wp; u32 message; HANDLE h; } c = { lp, wp, msg, w->t.h };
+
+	run_hook(4, 0, 1, (i64)&c);
+	if (window_of(c.h) != w)
+		return 0;
 	if (trace && msg != 0x20 && msg != 0x84 && msg != 0x200)
 		TRACE("%p <- %#x (%#llx, %#llx)", w->t.h, msg,
 		    (unsigned long long)wp, (unsigned long long)lp);
@@ -629,14 +747,18 @@ set_focus(struct window *w)
 {
 	struct queue *q = my_queue();
 	struct window *was = q->focus;
+	HANDLE new = w ? w->t.h : NULL, old = was ? was->t.h : NULL;
 
 	if (was == w || (w != NULL && w->q != q))
+		return;
+	if (run_hook(5, 9, (u64)new, (i64)old) || q->focus != was ||
+	    (w && window_of(new) != w))
 		return;
 	q->focus = w;
 	if (was != NULL)
 		tell(was, 8, w != NULL ? (u64)w->t.h : 0, 0);
 	if (q->focus == w && w != NULL)
-		tell(w, 7, was != NULL ? (u64)was->t.h : 0, 0);
+		tell(w, 7, (u64)old, 0);
 }
 
 void
@@ -1015,6 +1137,7 @@ next_message(MSG *m, struct window *w, u32 lo, u32 hi, u32 how)
 	answer_sent(q);
 	if (pick(q, &q->posted, m, w, threads_, lo, hi, how))
 		return 1;
+again:
 	while (!pick(q, &q->hard, m, w, threads_, lo, hi, how)) {
 		lock();
 		if ((in = q->input) != NULL)
@@ -1032,6 +1155,17 @@ next_message(MSG *m, struct window *w, u32 lo, u32 hi, u32 how)
 		if (q->posted != NULL &&
 		    pick(q, &q->posted, m, w, threads_, lo, hi, how))
 			return 1;
+	}
+	if (m->message == 0x100 || m->message == 0x101 ||
+	    m->message == 0x104 || m->message == 0x105) {
+		if (run_hook(2, how & 1 ? 0 : 3, m->wParam, m->lParam) && (how & 1))
+			goto again;
+	} else if (m->message >= 0x200 && m->message <= 0x20e) {
+		struct { POINT pt; HANDLE h; u32 hit; u64 extra; } mouse = {
+		    m->pt, m->hwnd, 1, 0 };
+
+		if (run_hook(7, how & 1 ? 0 : 3, m->message, (i64)&mouse) && (how & 1))
+			goto again;
 	}
 	return 1;
 no_input:
@@ -1192,6 +1326,7 @@ queue_ended(void)
 	struct window *w;
 	struct sent *s;
 
+	drop_hooks();
 	if (q == NULL)
 		return;
 	for (;;) {
@@ -1359,6 +1494,7 @@ get(MSG *m, HANDLE h, u32 lo, u32 hi)
 		WaitForMultipleObjects(1, &q->bell, 0, ms);
 		q->sleeps = 0;
 	}
+	run_hook(3, 0, 1, (i64)m);
 	return m->message != WM_QUIT;
 }
 
@@ -1412,7 +1548,10 @@ PeekMessageW(MSG *m, HANDLE h, u32 lo, u32 hi, u32 how)
 {
 	struct window *w = h == INVALID ? (void *)-1 : window_of(h);
 
-	return next_message(m, w, lo, hi, how);
+	if (!next_message(m, w, lo, hi, how))
+		return 0;
+	run_hook(3, 0, how & 1, (i64)m);
+	return 1;
 }
 static W BOOL
 PeekMessageA(MSG *m, HANDLE h, u32 lo, u32 hi, u32 how)
@@ -1788,7 +1927,8 @@ static W int GetKeyboardLayoutList(int n, HANDLE *l)
 static W BOOL GetCursorPos(POINT *p) { *p = pointer; return 1; }
 
 const struct export msg_exports[] = {
-	F(GetMessageA), F(GetMessageW), F(PeekMessageA), F(PeekMessageW),
+	F(SetWindowsHookExW), F(UnhookWindowsHookEx), F(CallNextHookEx),
+	F(CallMsgFilterW), F(GetMessageA), F(GetMessageW), F(PeekMessageA), F(PeekMessageW),
 	F(TranslateMessage), F(DispatchMessageA), F(DispatchMessageW),
 	F(SendMessageA), F(SendMessageW), F(PostMessageW),
 	{ "PostMessageA", PostMessageW }, F(SendNotifyMessageW),

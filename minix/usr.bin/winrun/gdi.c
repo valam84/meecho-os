@@ -675,6 +675,25 @@ polygons(struct dc *d, const POINT *p, const int *count, int n)
 		polyline(d, q, count[i], 1);
 }
 
+/* GDI+ supplies its own pen or brush. Leave the selected objects intact. */
+void
+paint_path(struct dc *d, const POINT *pts, int n, u32 color, int width, int winding)
+{
+	struct dc_state save = d->s;
+	struct pen pen = { .style = width ? 0 : 5, .width = width, .color = color };
+	struct brush brush = { .color = color };
+
+	d->s.rop = 13;
+	d->s.pen = &pen;
+	d->s.brush = &brush;
+	d->s.poly = winding ? 2 : 1;
+	if (width)
+		polyline(d, pts, n, 0);
+	else
+		polygons(d, pts, &n, 1);
+	d->s = save;
+}
+
 /*
  * A rectangle with corners of an ellipse w by h: at the row y, how far the
  * edge is from the side.  With w and h the rectangle's own it is an ellipse.

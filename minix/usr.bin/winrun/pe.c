@@ -22,8 +22,8 @@ static int tls_used;
 static struct module *ready[256];	/* in the order they may be started */
 static int n_ready;
 
-extern const struct export atom_exports[];
-static const struct export *const kernel_tables[] = { file_exports, path_exports, atom_exports,
+extern const struct export atom_exports[], actctx_exports[];
+static const struct export *const kernel_tables[] = { file_exports, path_exports, atom_exports, actctx_exports,
     proc_exports, con_exports, sync_exports, lock_exports, thread_exports,
     mem_exports, nls_exports, resource_exports,
     ntdll_exports, NULL };
@@ -50,6 +50,16 @@ static const struct export *const comdlg_tables[] = { comdlg_exports, NULL };
 static const struct export *const version_tables[] = { version_exports, NULL };
 extern const struct export theme_exports[];
 static const struct export *const theme_tables[] = { theme_exports, NULL };
+extern const struct export bcrypt_exports[], trust_exports[], dwm_exports[];
+static const struct export *const bcrypt_tables[] = { bcrypt_exports, NULL };
+static const struct export *const trust_tables[] = { trust_exports, NULL };
+static const struct export *const dwm_tables[] = { dwm_exports, NULL };
+extern const struct export imm_exports[];
+static const struct export *const imm_tables[] = { imm_exports, NULL };
+extern const struct export plus_exports[];
+static const struct export *const plus_tables[] = { plus_exports, NULL };
+extern const struct export dbg_exports[];
+static const struct export *const dbg_tables[] = { dbg_exports, NULL };
 static const struct export *const no_tables[] = { NULL };
 
 /* A name that ends in '*' stands for all that begin so. */
@@ -69,23 +79,23 @@ static const struct {
 	/* Known, and empty so far: a program may start and not call them. */
 	{ "ws2_32.dll", ws2_32_tables },	{ "wsock32.dll", ws2_32_tables },
 	{ "ole32.dll", ole32_tables },		{ "gdi32.dll", gdi32_tables },
-	{ "bcrypt.dll", no_tables },		{ "crypt32.dll", no_tables },
+	{ "bcrypt.dll", bcrypt_tables },		{ "crypt32.dll", no_tables },
 	{ "version.dll", version_tables },		{ "psapi.dll", no_tables },
 	{ "iphlpapi.dll", no_tables },		{ "winmm.dll", no_tables },
-	{ "dbghelp.dll", no_tables },		{ "secur32.dll", no_tables },
+	{ "dbghelp.dll", dbg_tables },		{ "secur32.dll", no_tables },
 	{ "comctl32.dll", comctl32_tables },		{ "comdlg32.dll", comdlg_tables },
 	{ "mpr.dll", no_tables },		{ "netapi32.dll", no_tables },
 	{ "setupapi.dll", no_tables },		{ "winspool.drv", no_tables },
-	{ "imm32.dll", no_tables },
+	{ "imm32.dll", imm_tables },
 	{ "uxtheme.dll", theme_tables },
-	{ "dwmapi.dll", no_tables },
+	{ "dwmapi.dll", dwm_tables },
 	{ "cryptui.dll", no_tables },
 	{ "ncrypt.dll", no_tables },
 	{ "credui.dll", no_tables },
-	{ "wintrust.dll", no_tables },
+	{ "wintrust.dll", trust_tables },
 	{ "cabinet.dll", no_tables },
 	{ "winsta.dll", no_tables },
-	{ "gdiplus.dll", no_tables },
+	{ "gdiplus.dll", plus_tables },
 	{ "sensapi.dll", no_tables },
 	{ "wininet.dll", no_tables },
 	{ "oleacc.dll", no_tables },

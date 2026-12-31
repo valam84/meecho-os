@@ -73,7 +73,19 @@ the status is not.
 exits 126 if the file cannot be loaded, and 127 if the program calls a function
 that is not there; the message names it.
 .Sh BUGS
-COM initialization records the threading model only.
+Only in-process hooks for specific threads are supported.
+COM apartments and message filters are local to a thread.
+No type library reader, activation context redirection or desktop compositor
+is available.
+.Fn WinVerifyTrust
+returns TRUST_E_PROVIDER_UNKNOWN.
+Applications decide whether to continue without verifying a signature.
+The hash provider supports MD5 and the SHA-1, SHA-256, SHA-384 and SHA-512
+digest algorithms.
+GDI+ supports PNG streams, solid opaque brushes and pens, and paths with
+one figure.
+Drawing uses integer coordinates without antialiasing.
+MDI support is limited to child creation, selection and closing.
 Attaching to another process's console is unavailable.
 Structured exception handling and Windows sockets are unavailable.
 The clipboard is local to the process.

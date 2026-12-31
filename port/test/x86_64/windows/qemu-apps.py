@@ -59,10 +59,12 @@ def run(m, app):
 	arg = " /N" if app.name.lower() == "uninstall.exe" else ""
 	if app.name.lower() == "7zfm.exe":
 		arg = " /usr/bin/sample.zip"
-	editor = app.name.lower() == "akelpad.exe"
+	editor = app.name.lower() in ("akelpad.exe", "notepad++.exe", "scite.exe")
 	if editor:
 		m.type("echo original >/tmp/edit.txt\n")
 		arg = " edit.txt"
+		if app.name.lower() == "notepad++.exe":
+			arg = " -nosession -multiInst edit.txt"
 	m.type("cd /tmp; displayd 2>/tmp/d & sleep 6; /usr/bin/" + app.name + arg +
 	    " >/tmp/app 2>&1; echo status=$? >>/tmp/app\n")
 	time.sleep(4)

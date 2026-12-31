@@ -517,8 +517,14 @@ list_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 	return result;
 }
 
+struct tab_item {
+	wc *text;
+	int image;
+	u32 state;
+	i64 param;
+};
 struct tabs {
-	wc **labels;
+	struct tab_item *items;
 	int count, current;
 	HANDLE images;
 };
@@ -544,9 +550,9 @@ tab_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 	switch (msg) {
 	case 0x82: case 0x1309:
 		while (t->count)
-			free(t->labels[--t->count]);
-		free(t->labels);
-		t->labels = NULL;
+			free(t->items[--t->count].text);
+		free(t->items);
+		t->items = NULL;
 		t->current = -1;
 		if (msg == 0x82) {
 			free(t);
@@ -565,38 +571,56 @@ tab_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		if (i < 0 || !lp)
 			return -1;
 		i = MIN(i, t->count);
-		t->labels = realloc(t->labels, (t->count + 1UL) * sizeof(wc *));
-		if (!t->labels)
+		t->items = realloc(t->items, (t->count + 1UL) * sizeof(*t->items));
+		if (!t->items)
 			die("out of memory");
-		memmove(t->labels + i + 1, t->labels + i, (t->count - i) * sizeof(wc *));
-		t->labels[i] = FIELD(u32, lp, 0) & 1 ?
-		    label(FIELD(void *, lp, 16), msg == 0x133e) : NULL;
+		memmove(t->items + i + 1, t->items + i, (t->count - i) * sizeof(*t->items));
+		t->items[i] = (struct tab_item){ .image = -1 };
 		if (!t->count++)
 			t->current = 0;
 		else if (t->current >= i)
 			t->current++;
 		result = i;
-		break;
+		goto update;
 	case 0x1308:
 		if (i < 0 || i >= t->count)
 			return 0;
-		free(t->labels[i]);
+		free(t->items[i].text);
 		t->count--;
-		memmove(t->labels + i, t->labels + i + 1, (t->count - i) * sizeof(wc *));
+		memmove(t->items + i, t->items + i + 1, (t->count - i) * sizeof(*t->items));
 		if (t->current >= i)
-			t->current--;
+			t->current = t->count ? MAX(0, t->current - 1) : -1;
 		break;
 	case 0x1305: case 0x133c: case 0x1306: case 0x133d:
-		if (i < 0 || i >= t->count || !(FIELD(u32, lp, 0) & 1))
+		if (i < 0 || i >= t->count || !lp)
 			return 0;
 		if (msg == 0x1305 || msg == 0x133c) {
-			copy_label(t->labels[i], FIELD(void *, lp, 16),
-			    FIELD(int, lp, 24), msg == 0x133c);
+			if (FIELD(u32, lp, 0) & 1)
+				copy_label(t->items[i].text, FIELD(void *, lp, 16),
+				    FIELD(int, lp, 24), msg == 0x133c);
+			if (FIELD(u32, lp, 0) & 2)
+				FIELD(int, lp, 28) = t->items[i].image;
+			if (FIELD(u32, lp, 0) & 8)
+				FIELD(i64, lp, 32) = t->items[i].param;
+			if (FIELD(u32, lp, 0) & 16)
+				FIELD(u32, lp, 4) = t->items[i].state & FIELD(u32, lp, 8);
 			return 1;
 		}
-		s = label(FIELD(void *, lp, 16), msg == 0x133d);
-		free(t->labels[i]);
-		t->labels[i] = s;
+	update:
+		if (FIELD(u32, lp, 0) & 1) {
+			s = label(FIELD(void *, lp, 16), msg == 0x133d || msg == 0x133e);
+			free(t->items[i].text);
+			t->items[i].text = s;
+		}
+		if (FIELD(u32, lp, 0) & 2)
+			t->items[i].image = FIELD(int, lp, 28);
+		if (FIELD(u32, lp, 0) & 8)
+			t->items[i].param = FIELD(i64, lp, 32);
+		if (FIELD(u32, lp, 0) & 16) {
+			u32 mask = FIELD(u32, lp, 8);
+			t->items[i].state = (t->items[i].state & ~mask) |
+			    (FIELD(u32, lp, 4) & mask);
+		}
 		break;
 	case 0x130a:
 		if (i < 0 || i >= t->count)
@@ -634,8 +658,8 @@ tab_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		for (i = 0; i < t->count; i++) {
 			RECT r = { i * 110, 0, i * 110 + 109, 25 };
 			fill(d, &r, i == t->current ? 0xffffff : 0xdddddd);
-			if (t->labels[i])
-				draw_text(d, t->labels[i], -1, &r, DT_CENTER |
+			if (t->items[i].text)
+				draw_text(d, t->items[i].text, -1, &r, DT_CENTER |
 				    DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
 		EndPaint(h, ps);

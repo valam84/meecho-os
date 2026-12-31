@@ -158,7 +158,17 @@ RemoveWindowSubclass(HANDLE h, subproc f, u64 id)
 	return 1;
 }
 
+static W u32
+LoadIconWithScaleDown(HANDLE module, const wc *name, int w, int h, HANDLE *out)
+{
+	if (!out || !name || w < 1 || h < 1)
+		return 0x80070057;
+	*out = load_icon(module, name, w, h, 0);
+	return *out ? 0 : 0x80070716;	/* ERROR_RESOURCE_NAME_NOT_FOUND */
+}
+
 const struct export comctl32_exports[] = {
+	F(LoadIconWithScaleDown), { "#381", LoadIconWithScaleDown },
 	F(InitCommonControls), F(InitCommonControlsEx),
 	F(SetWindowSubclass), F(GetWindowSubclass), F(RemoveWindowSubclass),
 	F(DefSubclassProc),

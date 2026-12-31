@@ -69,8 +69,7 @@ AppendMenuW(HANDLE h, u32 flags, u64 id, const wc *s)
 
 	if (!(m = thing_of(h, G_MENU)))
 		return 0;
-	if (flags & (4 | 0x100))
-		unsupported("AppendMenu: bitmap or owner-drawn item");
+
 	if (flags & POPUP) {
 		if (!(sub = thing_of((HANDLE)id, G_MENU)) || sub->parent)
 			return 0;
@@ -78,9 +77,10 @@ AppendMenuW(HANDLE h, u32 flags, u64 id, const wc *s)
 			if (p == sub || ++depth > 64)
 				return 0;
 		sub->parent = h;
-	} else if (!s)
+	} else if (!s && !(flags & (4 | 0x100)))
 		flags |= SEP;
-	if (!s)
+	const wc *value = s;
+	if (!s || (flags & (4 | 0x100)))
 		s = u"";
 	size = (len16(s) + 1) * 2;
 	v = realloc(m->items, (m->n + 1UL) * sizeof(*v));
@@ -88,7 +88,10 @@ AppendMenuW(HANDLE h, u32 flags, u64 id, const wc *s)
 		die("out of memory");
 	memcpy(copy, s, size);
 	m->items = v;
-	v[m->n++] = (struct entry){ .flags = flags, .id = id, .sub = sub ? sub->t.h : NULL, .text = copy };
+	v[m->n++] = (struct entry){ .flags = flags, .id = id,
+	    .sub = sub ? sub->t.h : NULL, .text = copy,
+	    .data = flags & 0x100 ? (u64)value : 0,
+	    .image = flags & 4 ? (HANDLE)(u64)value : NULL };
 	return 1;
 }
 
@@ -96,7 +99,7 @@ static W BOOL
 AppendMenuA(HANDLE h, u32 flags, u64 id, const char *s)
 {
 	wc *p = s && !(flags & (4 | 0x100)) ? dup16(s) : NULL;
-	BOOL ok = AppendMenuW(h, flags, id, p);
+	BOOL ok = AppendMenuW(h, flags, id, flags & (4 | 0x100) ? (const wc *)s : p);
 	free(p);
 	return ok;
 }
@@ -377,7 +380,44 @@ width(struct entry *e)
 {
 	struct font *f = stock_font(17);
 	use_font(f);
+	if (e->flags & 0x100)
+		return 96;
+	if (e->image)
+		return MENU_HEIGHT;
 	return 18 + text_width(f, e->text, len16(e->text));
+}
+
+/* DRAWITEMSTRUCT for ODT_MENU. The caller holds the GUI lock only
+ * for the nonclient bar. Check the objects again after a callback. */
+static int
+draw_entry(struct window *w, struct menu *m, struct entry *e, struct dc *d,
+    RECT r, int bar)
+{
+	if (e->flags & 0x100) {
+		HANDLE h = w->t.h, menu = m->t.h;
+		struct {
+			u32 type, ctl, id, action, state;
+			HANDLE menu, dc;
+			RECT area;
+			u64 data;
+		} draw = { 1, 0, e->id, 1, (e->flags & DISABLED ? 4 : 0) |
+		    (e->flags & CHECKED ? 8 : 0), menu, d->t.h, r, e->data };
+		if (bar)
+			unlock(NULL);
+		tell(w, 0x2b, 0, (i64)&draw);
+		if (bar)
+			lock();
+		return window_of(h) == w && thing_of(menu, G_MENU) == m;
+	}
+	if (e->image) {
+		struct bitmap *b = thing_of(e->image, G_BITMAP);
+		if (b)
+			copy_bitmap(d, r.left, r.top, b);
+	}
+	if (*e->text)
+		draw_text(d, e->text, -1, &r, DT_SINGLELINE | DT_VCENTER |
+		    (bar ? DT_CENTER : 0));
+	return 1;
 }
 
 void
@@ -394,7 +434,8 @@ draw_menu(struct window *w, struct dc *d)
 		struct entry *e = m->items + i;
 		d->s.text = e->flags & DISABLED ? 0x888888 : 0;
 		r.right = r.left + width(e);
-		draw_text(d, e->text, -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+		if (!draw_entry(w, m, e, d, r, 1))
+			break;
 		r.left = r.right;
 	}
 }
@@ -437,7 +478,8 @@ popup_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 				line(dc, 9, r.top + 15, 16, r.top + 8, 0x333333);
 			}
 			r.left = 22;
-			draw_text(dc, e->text, -1, &r, DT_SINGLELINE | DT_VCENTER);
+			if (!draw_entry(parent, m, e, dc, r, 0) || window_of(h) != w)
+				break;
 		}
 		EndPaint(h, ps);
 		return 0;
@@ -587,8 +629,7 @@ set_info(HANDLE h, u32 id, int pos, const struct menuitem *a, int insert)
 	if (!a || (a->size != 72 && a->size != 80))
 		return fail(ERROR_INVALID_PARAMETER);
 	mask = a->mask;
-	if ((mask & (16 | 256)) && (a->type & (4 | 256)))
-		return fail(ERROR_NOT_SUPPORTED);
+
 	m = lookup(h, id, pos ? BYPOS : 0, &at);
 	if (!m) {
 		if (!insert || !(m = thing_of(h, G_MENU)))
@@ -604,7 +645,8 @@ set_info(HANDLE h, u32 id, int pos, const struct menuitem *a, int insert)
 				return fail(ERROR_INVALID_PARAMETER);
 	}
 	if (insert || (mask & (16 | 64))) {
-		const wc *s = (mask & (16 | 64)) && a->text ? a->text : u"";
+		const wc *s = ((mask & 64) || ((mask & 16) && !(a->type & 260))) &&
+		    a->text ? a->text : u"";
 		size_t size = (len16(s) + 1) * 2;
 
 		if (!(copy = malloc(size)))
@@ -625,6 +667,10 @@ set_info(HANDLE h, u32 id, int pos, const struct menuitem *a, int insert)
 		free(e->text);
 		e->text = copy;
 	}
+	if ((mask & 16) && (a->type & 256))
+		e->data = (u64)a->text;
+	if ((mask & 16) && (a->type & 4))
+		e->image = (HANDLE)a->text;
 	if (mask & 1)
 		e->flags = (e->flags & ~0x108b) | (a->state & 0x108b);
 	if (mask & 2)

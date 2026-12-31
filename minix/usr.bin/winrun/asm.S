@@ -1,4 +1,4 @@
-/* The three things C cannot say. */
+/* Things C cannot say. */
 	.text
 
 /* u64 call_on_stack(void *entry (Windows ABI), void *argument, void *top) */
@@ -87,5 +87,44 @@ w_longjmp:
 	movq	0x10(%rcx), %rsp
 	jmp	*%rdx
 	.size	w_longjmp, . - w_longjmp
+
+/* Snapshot the caller's AMD64 CONTEXT. The Windows ABI requires
+ * the destination to be 16-byte aligned. No unwind is attempted. */
+	.globl	RtlCaptureContext
+	.type	RtlCaptureContext, @function
+RtlCaptureContext:
+	movq	%rax, 120(%rcx)
+	movq	%rcx, 128(%rcx)
+	movq	%rdx, 136(%rcx)
+	movq	%rbx, 144(%rcx)
+	leaq	8(%rsp), %rax
+	movq	%rax, 152(%rcx)
+	movq	%rbp, 160(%rcx)
+	movq	%rsi, 168(%rcx)
+	movq	%rdi, 176(%rcx)
+	movq	%r8, 184(%rcx)
+	movq	%r9, 192(%rcx)
+	movq	%r10, 200(%rcx)
+	movq	%r11, 208(%rcx)
+	movq	%r12, 216(%rcx)
+	movq	%r13, 224(%rcx)
+	movq	%r14, 232(%rcx)
+	movq	%r15, 240(%rcx)
+	movq	(%rsp), %rax
+	movq	%rax, 248(%rcx)
+	pushfq
+	popq	%rax
+	movl	%eax, 68(%rcx)
+	movw	%cs, 56(%rcx)
+	movw	%ds, 58(%rcx)
+	movw	%es, 60(%rcx)
+	movw	%fs, 62(%rcx)
+	movw	%gs, 64(%rcx)
+	movw	%ss, 66(%rcx)
+	stmxcsr	52(%rcx)
+	fxsave64 256(%rcx)
+	movl	$0x10000f, 48(%rcx)
+	ret
+	.size	RtlCaptureContext, . - RtlCaptureContext
 
 	.section .note.GNU-stack, "", @progbits

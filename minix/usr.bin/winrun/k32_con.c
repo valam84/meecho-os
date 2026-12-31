@@ -601,7 +601,18 @@ GenerateConsoleCtrlEvent(u32 event, u32 group)
 	    fail_errno();
 }
 
+/* The terminal is a byte stream. It has no readable screen buffer. */
+static W BOOL
+ReadConsoleOutputCharacterA(HANDLE h, char *text, u32 count, u32 xy, u32 *done)
+{
+	if (!done || (!text && count))
+		return fail(ERROR_INVALID_PARAMETER);
+	*done = 0;
+	return fail(fd_of(h) < 0 ? ERROR_INVALID_HANDLE : ERROR_NOT_SUPPORTED);
+}
+
 const struct export con_exports[] = {
+	F(ReadConsoleOutputCharacterA),
 	F(GetStdHandle), F(SetStdHandle), F(GetConsoleMode), F(SetConsoleMode),
 	F(WriteConsoleW), F(WriteConsoleA), F(ReadConsoleW), F(ReadConsoleA),
 	F(ReadConsoleInputW), { "ReadConsoleInputA", ReadConsoleInputW },

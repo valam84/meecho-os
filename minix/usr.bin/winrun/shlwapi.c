@@ -4,6 +4,7 @@
 #include <sys/param.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <string.h>
 
 static W wc *
 PathFindFileNameW(wc *s)
@@ -155,7 +156,110 @@ ColorHLSToRGB(u16 h, u16 l, u16 s)
 	    channel(h - 80, mid - delta, mid + delta) << 16;
 }
 
+static W BOOL
+PathCanonicalizeW(wc *out, const wc *path)
+{
+	wc tmp[261];
+	const wc *p, *end;
+	int pos = 0, floor, unc, parts = 0;
+
+	if (!out || !path || len16(path) >= 260)
+		return fail(ERROR_INVALID_PARAMETER);
+	p = path;
+	unc = PathIsNetworkPathW(path);
+	if (p[0] && p[1] == ':') {
+		tmp[pos++] = *p++;
+		tmp[pos++] = *p++;
+	}
+	if (*p == '\\')
+		tmp[pos++] = *p++;
+	if (unc)
+		tmp[pos++] = *p++;
+	floor = pos;
+	while (*p) {
+		for (end = p; *end && *end != '\\'; end++)
+			continue;
+		if (end - p == 2 && *p == '.' && p[1] == '.') {
+			while (pos > floor && tmp[pos-1] != '\\')
+				pos--;
+			if (pos > floor)
+				pos--;
+		} else if (end != p && !(end - p == 1 && *p == '.')) {
+			if (pos && tmp[pos-1] != '\\' && tmp[pos-1] != ':')
+				tmp[pos++] = '\\';
+			while (p != end)
+				tmp[pos++] = *p++;
+			if (unc && ++parts <= 2)
+				floor = pos;
+		}
+		p = *end ? end + 1 : end;
+	}
+	if (!pos || (pos == 2 && tmp[1] == ':') ||
+	    (p > path && p[-1] == '\\' && tmp[pos-1] != '\\'))
+		tmp[pos++] = '\\';
+	if (pos >= 260)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	tmp[pos] = 0;
+	memcpy(out, tmp, (pos + 1) * 2);
+	return 1;
+}
+
+/* There is no Windows shell file association database. */
+static W u32
+AssocQueryStringW(u32 flags, u32 which, const wc *assoc, const wc *extra,
+    wc *out, u32 *size)
+{
+	if (!assoc || !size || !which)
+		return 0x80070057;
+	return 0x80070483;	/* ERROR_NO_ASSOCIATION */
+}
+
+static W wc *
+PathCombineW(wc *out, const wc *dir, const wc *name)
+{
+	wc tmp[260];
+	size_t n = dir ? len16(dir) : 0;
+
+	if (!out || (!dir && !name))
+		return NULL;
+	if (!name)
+		name = u"";
+	if (!n || PathIsNetworkPathW(name) || (*name && name[1] == ':'))
+		return PathCanonicalizeW(out, name) ? out : NULL;
+	if (*name == '\\' && dir[1] == ':')
+		n = 2;
+	if (n >= NELEM(tmp))
+		return NULL;
+	memcpy(tmp, dir, n * 2);
+	if (tmp[n-1] != '\\' && *name && *name != '\\')
+		tmp[n++] = '\\';
+	if (n + len16(name) >= NELEM(tmp))
+		return NULL;
+	memcpy(tmp + n, name, (len16(name) + 1) * 2);
+	return PathCanonicalizeW(out, tmp) ? out : NULL;
+}
+
+static W BOOL
+PathAppendW(wc *path, const wc *name)
+{
+	if (!name || !path)
+		return 0;
+	if (!PathIsNetworkPathW(name))
+		while (*name == '\\')
+			name++;
+	return PathCombineW(path, path, name) != NULL;
+}
+
+static W int
+PathGetDriveNumberW(const wc *s)
+{
+	wc c = s && *s && s[1] == ':' ? upper16(*s) : 0;
+	return c >= 'A' && c <= 'Z' ? c - 'A' : -1;
+}
+
 const struct export shlwapi_exports[] = {
+	F(AssocQueryStringW), F(PathCombineW), F(PathAppendW), F(PathGetDriveNumberW),
+	F(PathCanonicalizeW),
 	F(PathFindFileNameW), F(PathRemoveFileSpecW), F(PathFindExtensionW),
 	F(PathRemoveExtensionW), F(PathFileExistsW), F(PathIsNetworkPathW),
 	F(PathMatchSpecW), F(ColorRGBToHLS), F(ColorHLSToRGB), END

@@ -65,7 +65,7 @@ impl Pane {
     /// For the surface of this name, which is made already.  With `alpha` it
     /// can be seen through: see `Ui::set_ground`.
     pub fn new(surface: u32, size: (i32, i32), alpha: bool) -> Pane {
-        // Explicitly placed surfaces (panel, popups) use screen pixels.
+        // Points are pixels.
         Self::at_scale(surface, size, alpha, Scale::Normal)
     }
 
@@ -103,6 +103,16 @@ impl Pane {
     pub fn resize(&mut self, size: (i32, i32)) {
         self.dirty |= size != self.size;
         self.size = size;
+    }
+
+    /// The desktop has another scale: draw all of it anew.  The size that goes
+    /// with it comes by itself.
+    pub fn set_scale(&mut self, scale: Scale) {
+        self.ui.set_scale(scale);
+        self.near = scale.px(NEAR);
+        let (w, h) = self.size;
+        self.pages.iter_mut().for_each(|p| p.stale.add(Rect::new(0, 0, w, h)));
+        self.dirty = true;
     }
 
     /// The pointer is on it.

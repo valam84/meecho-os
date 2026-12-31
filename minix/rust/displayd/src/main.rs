@@ -11,9 +11,10 @@
 mod keeper;
 
 use displayd::desk::{ClientId, Command, Desk, Memory};
+use displayd::paint;
 use displayd::pointer::Mouse;
 use meecho_display_proto::{self as proto, mods, Request, SIZE};
-use meecho_raster::Canvas;
+use meecho_raster::{Canvas, Scale};
 use meecho_sys::fb::{self, Screen};
 use meecho_sys::input::{self, Device, RawEvent};
 use meecho_sys::mem::{Mapping, Shared};
@@ -253,6 +254,10 @@ impl Server {
         let listener = UnixListener::bind(&o.socket).map_err(|e| named(&o.socket, e))?;
         std::fs::set_permissions(&o.socket, PermissionsExt::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
+        // Before the windows' places, which it is a part of.
+        if let Some(s) = Scale::from_percent(leash.scale()) {
+            paint::set_scale(s);
+        }
         let mut desk = Desk::new(screen.width as i32, screen.height as i32, screen.refresh);
         desk.expect(leash.windows(), now());
         desk.expect_clip(leash.clip());
@@ -304,6 +309,9 @@ impl Server {
             let frame_at = self.draw(t)?;
             if let Some(windows) = self.desk.layout() {
                 self.leash.save(&windows);
+            }
+            if let Some(s) = self.desk.new_scale() {
+                self.leash.save_scale(s.percent());
             }
             if let Some(text) = self.desk.new_clip() {
                 self.leash.save_clip(text);

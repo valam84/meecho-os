@@ -6,12 +6,12 @@ use crate::clip::Clip;
 use crate::keys::{usage, KeySet, Keyboard};
 use crate::layout::{Saved, MAX_SAVED};
 use crate::motion::Spring;
-use crate::paint::{self, Button, Can, Decor, Frame, Look};
+use crate::paint::{self, Button, Can, Decor, Frame, Label, Look};
 use crate::picture::{self, Picture, Shape};
 use crate::pointer::Action;
 use crate::queue::Queue;
 pub use crate::window::Memory;
-use crate::window::{Buffer, Commit, Fill, Window, MIN};
+use crate::window::{least, Buffer, Commit, Fill, Window};
 use meecho_display_proto::{
     self as proto, button, mods, state, Event, Fault, Request, Role, FORMAT_ARGB8888,
     FORMAT_XRGB8888, NOTCH, SUBPIXEL,
@@ -83,6 +83,20 @@ fn pieces(text: &[u8]) -> impl Iterator<Item = (u32, [u8; proto::TITLE_PIECE])> 
     })
 }
 
+/// Where a window goes in another scale: around the same middle, as large as it
+/// was in points, and all of it to be seen if there is room.
+fn rescaled(r: Rect, from: Scale, to: Scale, work: Rect) -> Rect {
+    let room = paint::room(work);
+    let size = |v: i32, room: i32, min: i32| to.px(from.points(v)).min(room).max(min);
+    let (w, h) = (size(r.w, room.0, least().0), size(r.h, room.1, least().1));
+    let within = |v: i32, low: i32, high: i32| v.min(high).max(low);
+    let left = work.x + paint::EDGE;
+    let top = work.y + paint::bar_height();
+    let x = within(r.x + (r.w - w) / 2, left, work.right() - paint::EDGE - w);
+    let y = within(r.y + (r.h - h) / 2, top, work.bottom() - paint::EDGE - h);
+    Rect::new(x, y, w, h)
+}
+
 /// A client's slot in `Desk::clients`.
 pub type ClientId = usize;
 
@@ -152,6 +166,8 @@ pub struct Desk<M> {
     saved_until: u64,
     /// Windows have moved since `layout` was last called.
     rearranged: bool,
+    /// The user has chosen since `new_scale` was last called.
+    rescaled: bool,
 
     x: i32,
     y: i32,
@@ -219,6 +235,7 @@ impl<M: Memory> Desk<M> {
             saved: Vec::new(),
             saved_until: 0,
             rearranged: false,
+            rescaled: false,
             x: width / 2,
             y: height / 2,
             cursor_shown: true,
@@ -478,6 +495,7 @@ impl<M: Memory> Desk<M> {
                 width: self.width as u32,
                 height: self.height as u32,
                 refresh: self.refresh,
+                scale: paint::scale().percent(),
             });
             return Ok(());
         }
@@ -577,7 +595,7 @@ impl<M: Memory> Desk<M> {
                 let i = window(id)?;
                 let side = |v: u32, none: i32| if v == 0 { none } else { v.min(MAX_SIDE) as i32 };
                 let w = &mut self.windows[i];
-                w.min = (side(min_width, 0).max(MIN.0), side(min_height, 0).max(MIN.1));
+                w.min = (side(min_width, 0).max(least().0), side(min_height, 0).max(least().1));
                 w.max = (side(max_width, i32::MAX), side(max_height, i32::MAX));
                 w.max = (w.max.0.max(w.min.0), w.max.1.max(w.min.1));
                 self.letter(i);
@@ -658,6 +676,10 @@ impl<M: Memory> Desk<M> {
                 }
             }
             Request::NextLayout => self.keyboard.next_layout(),
+            Request::SetScale { percent } => {
+                let scale = Scale::from_percent(percent).ok_or((Fault::Request, percent))?;
+                self.set_scale(scale, now);
+            }
             Request::Quit => self.quit = true,
         }
         Ok(())
@@ -701,7 +723,7 @@ impl<M: Memory> Desk<M> {
 
     fn create_window(&mut self, client: ClientId, id: u32, width: u32, height: u32) {
         let (w, h) = (width.min(MAX_SIDE) as i32, height.min(MAX_SIDE) as i32);
-        let (w, h) = (w.max(MIN.0), h.max(MIN.1));
+        let (w, h) = (w.max(least().0), h.max(least().1));
         // Around the middle, each a step further, so that all can be reached.
         let step = self.cascade % 8 * 48 - 96;
         self.cascade = (self.cascade + 1) % 8;
@@ -711,7 +733,7 @@ impl<M: Memory> Desk<M> {
         let scaled = self.shell != Some(client) && paint::scale() != Scale::Normal;
         let (w, h) = if scaled {
             let room = paint::room(work);
-            (w.min(room.0.max(MIN.0)), h.min(room.1.max(MIN.1)))
+            (w.min(room.0.max(least().0)), h.min(room.1.max(least().1)))
         } else {
             requested
         };
@@ -753,15 +775,15 @@ impl<M: Memory> Desk<M> {
 
     /// The part of the screen that panels leave to the windows.
     fn work(&self) -> Rect {
-        let mut r = self.screen();
+        let (mut top, mut bottom) = (0, self.height);
         for w in self.windows.iter().filter(|w| w.role == Some(Role::Panel) && w.there()) {
             if w.place.y <= 0 {
-                r.cut_top(w.place.bottom());
+                top = top.max(w.place.bottom());
             } else {
-                r.cut_bottom(self.height - w.place.y);
+                bottom = bottom.min(w.place.y);
             }
         }
-        r
+        Rect::new(0, top, self.width, (bottom - top).max(0))
     }
 
     /// The room for windows has changed: those that fill it still do.
@@ -780,6 +802,69 @@ impl<M: Memory> Desk<M> {
                 self.rearranged = true;
             }
         }
+    }
+
+    /// Everything in another scale.  The clients hear of it first and of their
+    /// new sizes then; the shell makes its surfaces anew by itself.
+    fn set_scale(&mut self, scale: Scale, now: u64) {
+        let old = paint::scale();
+        if scale == old {
+            return;
+        }
+        // Nothing that is under way has its size any more.
+        if self.zone != Fill::None {
+            self.aim_at(Fill::None, now);
+        }
+        if let Grab::Button(..) | Grab::Move { .. } | Grab::Size { .. } = self.grab {
+            self.grab = Grab::Ground;
+        }
+        (self.hot, self.click) = (None, None);
+        paint::set_scale(scale);
+        self.decor.rescale();
+        let shapes = [Shape::Arrow, Shape::Wide, Shape::High, Shape::Falling, Shape::Rising];
+        self.cursors = shapes.map(|s| picture::pointer(s, self.height));
+        for id in 0..self.clients.len() {
+            if self.clients[id].as_ref().is_some_and(|c| c.greeted && c.minor >= 5) {
+                self.tell(id, Event::Scale { percent: scale.percent() });
+            }
+        }
+        // The panel will be back in its new height in a moment.
+        let work = self.work();
+        let thick = |v: i32| scale.px(old.points(v));
+        let (top, bottom) = (thick(work.y), self.height - thick(self.height - work.bottom()));
+        let work = Rect::new(0, top, self.width, bottom - top);
+        for i in 0..self.windows.len() {
+            let w = &mut self.windows[i];
+            w.label = Label::default();
+            let knows = w.client.and_then(|c| self.clients[c].as_ref()).is_some_and(|c| c.minor >= 5);
+            if w.is_window() && knows {
+                let fit = |v: i32| if v == i32::MAX { v } else { scale.px(old.points(v)).min(MAX_SIDE as i32) };
+                w.min = (fit(w.min.0).max(least().0), fit(w.min.1).max(least().1));
+                w.max = (fit(w.max.0), fit(w.max.1));
+                let floats = if w.fill == Fill::None { w.place } else { w.restore };
+                let (from, was) = match w.before {
+                    Some((from, was, put)) if put == floats => (from, was),
+                    _ => (old, floats),
+                };
+                let to = if from == scale { was } else { rescaled(was, from, scale, work) };
+                w.before = Some((from, was, to));
+                w.restore = to;
+                if w.fill == Fill::None {
+                    w.send(to, now);
+                    self.ask_size(i);
+                }
+            }
+            self.letter(i);
+        }
+        self.refit(now);
+        (self.rearranged, self.rescaled) = (true, true);
+        self.damage_screen(self.screen());
+        self.look_under_pointer(now);
+    }
+
+    /// The scale, if the user has chosen one since the last call.
+    pub fn new_scale(&mut self) -> Option<Scale> {
+        std::mem::take(&mut self.rescaled).then(paint::scale)
     }
 
     /// Make a surface a part of the shell, or move one that is.
@@ -911,7 +996,7 @@ impl<M: Memory> Desk<M> {
         // Nobody else is about to change its size: it has the client's.
         let settled = !first && w.obeyed == w.serial && w.asked == (w.place.w, w.place.h);
         let fresh = first && w.returns.is_none();
-        let size = (size.0.max(MIN.0), size.1.max(MIN.1));
+        let size = (size.0.max(least().0), size.1.max(least().1));
         if w.fill == Fill::None && !held && size != w.asked && (fresh || settled) {
             w.asked = size;
             w.put(Rect::new(w.place.x, w.place.y, size.0, size.1));
@@ -1710,7 +1795,7 @@ impl<M: Memory> Desk<M> {
     pub fn expect(&mut self, saved: Vec<Saved>, now: u64) {
         let sane = |r: Rect| {
             let side = |v: i32, min: i32| v.clamp(min, MAX_SIDE as i32);
-            self.reachable(Rect::new(r.x, r.y, side(r.w, MIN.0), side(r.h, MIN.1)))
+            self.reachable(Rect::new(r.x, r.y, side(r.w, least().0), side(r.h, least().1)))
         };
         self.saved = saved
             .into_iter()
@@ -2653,7 +2738,7 @@ mod tests {
         let mut id = 100;
         let mut shell = None;
         for _ in 0..if cfg!(debug_assertions) { 900 } else { 9000 } {
-            match dice(17) {
+            match dice(18) {
                 14 => match shell {
                     None => shell = Some(s.shell()),
                     Some(c) if dice(4) == 0 => {
@@ -2674,6 +2759,12 @@ mod tests {
                         }
                     }
                 },
+                17 => {
+                    if let Some(c) = shell.filter(|_| dice(4) == 0) {
+                        let percent = Scale::ALL[dice(4) as usize].percent();
+                        s.ask(c, Request::SetScale { percent }).unwrap();
+                    }
+                }
                 15 if shell.is_some() => {
                     let c = shell.unwrap();
                     use proto::Action::*;
@@ -2685,7 +2776,7 @@ mod tests {
                 0 if clients.len() < 5 => {
                     let format = if dice(3) == 0 { FORMAT_ARGB8888 } else { FORMAT_XRGB8888 };
                     let c = s.connect(PID);
-                    s.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: dice(4).min(1) }).unwrap();
+                    s.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: [0, 1, 5, 5][dice(4) as usize] }).unwrap();
                     let (w, h) = (dice(700) + 1, dice(400) + 1);
                     s.ask(c, Request::CreateSurface { surface: 1, width: w, height: h }).unwrap();
                     s.buffer(c, 1, w, h, format);
@@ -2727,6 +2818,82 @@ mod tests {
             s.show_at(s.now + dice(30_000) as u64);
             while s.desk.take_doomed().is_some() {}
         }
+    }
+
+    #[test]
+    fn everything_follows_the_scale() {
+        let set = |s: &mut Stand, c, percent| {
+            s.ask(c, Request::SetScale { percent }).unwrap();
+            s.settle();
+        };
+        let told = |s: &mut Stand, c| {
+            let of = |e: &Event| match *e {
+                Event::Scale { percent } => Some(vec![percent as i32]),
+                Event::Resize { width, height, .. } => Some(vec![width as i32, height as i32]),
+                _ => None,
+            };
+            s.events(c).iter().filter_map(of).collect::<Vec<_>>()
+        };
+        let mut s = Stand::new();
+        let (a, b) = (s.window(200, 150, FORMAT_XRGB8888), s.window(301, 201, FORMAT_XRGB8888));
+        let old = s.connect(PID);
+        s.ask(old, Request::Hello { magic: proto::MAGIC, major: 1, minor: 4 }).unwrap();
+        s.ask(old, Request::CreateSurface { surface: 1, width: 180, height: 90 }).unwrap();
+        s.buffer(old, 1, 180, 90, FORMAT_XRGB8888);
+        s.ask(old, Request::Commit { surface: 1, buffer: 1, seq: 1, resize: 0 }).unwrap();
+        let shell = s.shell();
+        // Of a fixed size, and as large as the screen.
+        let fixed = Request::Limits { surface: 1, min_width: 200, min_height: 150, max_width: 200, max_height: 150 };
+        s.ask(a, fixed).unwrap();
+        let i = s.desk.find((b, 1)).unwrap();
+        let (first, free) = (s.at(a), s.at(b));
+        s.desk.set_fill(i, Fill::Screen, s.now);
+        s.obey(b, 2);
+        s.settle();
+        [a, b, old].into_iter().for_each(|c| drop(s.events(c)));
+
+        assert_eq!(s.desk.new_scale(), None);
+        set(&mut s, shell, 150);
+        assert_eq!(s.desk.new_scale(), Some(Scale::Larger));
+        // Not the same news twice.
+        set(&mut s, shell, 150);
+        assert_eq!(s.desk.new_scale(), None);
+        assert_eq!(told(&mut s, a), [vec![150], vec![300, 225]]);
+        assert_eq!(told(&mut s, old), Vec::<Vec<i32>>::new());
+        assert_eq!((s.at(old).w, s.at(old).h), (180, 90));
+        // The panel is still the old one, the bar is not.
+        assert_eq!(told(&mut s, b), [vec![150], vec![W, H - 40 - 51]]);
+        assert_eq!(s.at(b), Rect::new(0, 51, W, H - 40 - 51));
+        let to = s.at(a);
+        assert!((to.x + to.w / 2 - first.x - first.w / 2).abs() <= 1, "{first:?} {to:?}");
+        // The new panel: the old goes when it is there.
+        s.part(shell, 2, Role::Panel, Rect::new(0, H - 60, W, 60));
+        assert_eq!(s.at(b).bottom(), H - 60);
+        s.ask(shell, Request::DestroySurface { surface: 1 }).unwrap();
+        s.settle();
+        assert_eq!(s.at(b).bottom(), H - 60);
+
+        // Too large for the screen: as much as there is.  And back.
+        set(&mut s, shell, 200);
+        let r = s.at(a);
+        assert_eq!((r.w, r.h), (400, 300));
+        s.desk.set_fill(s.desk.find((b, 1)).unwrap(), Fill::None, s.now);
+        s.settle();
+        let r = s.at(b);
+        assert!(r.h < 402 && r.y >= 68 && r.bottom() < H - 60 && r.right() < W && r.x > 0, "{r:?}");
+        set(&mut s, shell, 125);
+        set(&mut s, shell, 100);
+        assert_eq!((s.at(a), s.at(b)), (first, free));
+        // What the user has done meanwhile counts.
+        set(&mut s, shell, 200);
+        let i = s.desk.find((a, 1)).unwrap();
+        let r = Rect::new(120, 90, 400, 300);
+        s.desk.move_to(i, r);
+        set(&mut s, shell, 100);
+        assert_eq!(s.at(a), Rect::new(220, 165, 200, 150));
+
+        assert_eq!(s.ask(a, Request::SetScale { percent: 150 }), Err(Fault::Shell));
+        assert_eq!(s.ask(shell, Request::SetScale { percent: 130 }), Err(Fault::Request));
     }
 
     #[test]
@@ -2843,6 +3010,7 @@ mod tests {
             Request::Place { surface: 1, role: Role::Menu, x: 0, y: 0 },
             Request::Place { surface: 2, role: Role::Panel, x: 0, y: 0 },
             Request::NextLayout,
+            Request::SetScale { percent: 150 },
             Request::Quit,
         ] {
             let c = s.guest(OTHER);

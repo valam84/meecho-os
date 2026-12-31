@@ -2,11 +2,11 @@
 
 use crate::apps::{self, Children};
 use crate::services::{News, Services};
-use crate::{notes, panel, Order, Part, Shell};
+use crate::{notes, panel, size, Order, Part, Shell};
 use meecho_display::{now, warn, Display, Event, Role};
 use meecho_sys::net::interfaces;
 use meecho_sys::time::local_time;
-use meecho_toolkit::{theme, Icon, Pane, Ui};
+use meecho_toolkit::{scale_of, theme, Icon, Pane, Scale, Ui};
 use std::io;
 use std::process::Command;
 use std::time::Duration;
@@ -30,6 +30,8 @@ pub struct Screen {
     children: Children,
     services: Services,
     shown: Vec<Shown>,
+    /// Of the scale before, until the new ones are there.
+    old: Vec<Shown>,
     next: u32,
     /// Knows how wide text is before there is a picture for it.
     ruler: Ui,
@@ -40,16 +42,24 @@ pub fn run() -> io::Result<()> {
     let mut d = Display::connect()?;
     d.be_shell()?;
     let s = d.screen();
-    let shell = Shell { apps: apps::installed(), time: local_time(), ..Shell::default() };
+    let size = (s.width as i32, s.height as i32);
+    let scale = scale_of(&d);
+    let shell = Shell { apps: apps::installed(), time: local_time(), screen: size, scale, ..Shell::default() };
+    // What was chosen for a larger screen; it is kept for that one.
+    let least = size::at_most(scale, size);
+    if least != scale {
+        d.set_scale(least.percent())?;
+    }
     let mut s = Screen {
         d,
-        size: (s.width as i32, s.height as i32),
+        size,
         shell,
         children: Children::default(),
         services: Services::default(),
         shown: Vec::new(),
+        old: Vec::new(),
         next: 0,
-        ruler: Ui::default(),
+        ruler: Ui::at_scale(Scale::Normal),
     };
     s.services.look();
     s.shell.network(interfaces());
@@ -73,6 +83,10 @@ pub fn run() -> io::Result<()> {
             let shell = &mut s.shell;
             p.pane.turn(&mut s.d, &mut |ui: &mut Ui| shell.ui(p.part, ui))?;
         }
+        // The new panel has come: the windows' room does not change twice.
+        for p in s.old.drain(..) {
+            p.pane.close(&mut s.d)?;
+        }
         s.obey()?;
     }
 }
@@ -84,6 +98,11 @@ impl Screen {
         match e {
             Event::Focus { surface, gained: false, .. } | Event::Close { surface } if Some(surface) == popup => {
                 self.shell.left(t);
+            }
+            Event::Scale { .. } => {
+                self.shell.scale = scale_of(&self.d);
+                self.shell.changed = true;
+                self.old.append(&mut self.shown);
             }
             Event::Window { pid, .. } => {
                 self.shell.signs.entry(pid).or_insert_with(|| apps::sign_of(pid));
@@ -139,18 +158,20 @@ impl Screen {
         if !std::mem::take(&mut self.shell.changed) && !self.shown.is_empty() {
             return Ok(());
         }
-        let mut wanted = vec![(Part::Panel, self.shell.place(Part::Panel, self.size))];
+        let (scale, screen) = (self.shell.scale, self.size);
+        let points = size::points(scale, screen);
+        let mut wanted = vec![(Part::Panel, self.shell.place(Part::Panel, points))];
         if let Some(o) = self.shell.open {
-            wanted.push((Part::Popup(o), self.shell.place(Part::Popup(o), self.size)));
+            wanted.push((Part::Popup(o), self.shell.place(Part::Popup(o), points)));
         }
         if self.shell.switch.as_ref().is_some_and(|s| s.windows.len() > 1) {
-            wanted.push((Part::Switcher, self.shell.place(Part::Switcher, self.size)));
+            wanted.push((Part::Switcher, self.shell.place(Part::Switcher, points)));
         }
         // The newest note is the lowest.
-        let mut floor = self.size.1 - panel::HEIGHT - 12;
+        let mut floor = points.1 - panel::HEIGHT - 12;
         let notes: Vec<notes::Note> = self.shell.notes.shown().cloned().collect();
         for n in notes.iter().rev() {
-            let mut r = self.shell.place(Part::Note(n.id), self.size);
+            let mut r = self.shell.place(Part::Note(n.id), points);
             r.h = Shell::note_height(&self.ruler, n);
             r.y = floor - r.h;
             floor = r.y - GAP;
@@ -166,6 +187,7 @@ impl Screen {
             }
         }
         for (part, r) in wanted {
+            let r = size::pixels(scale, r, points, screen);
             if let Some(p) = self.shown.iter_mut().find(|p| p.part == part) {
                 p.pane.stir();
                 if p.y != r.y {
@@ -177,7 +199,7 @@ impl Screen {
             self.next += 1;
             self.d.create_surface(self.next, r.w as u32, r.h as u32)?;
             self.d.place(self.next, role(part), r.x, r.y)?;
-            let pane = Pane::new(self.next, (r.w, r.h), true);
+            let pane = Pane::at_scale(self.next, (r.w, r.h), true, scale);
             self.shown.push(Shown { part, y: r.y, pane });
         }
         Ok(())
@@ -192,6 +214,11 @@ impl Screen {
                 }
                 Order::Layout => {
                     self.d.next_layout()?;
+                    continue;
+                }
+                Order::Scale(s) => {
+                    self.d.set_scale(s.percent())?;
+                    keep(s);
                     continue;
                 }
                 Order::Quit => {
@@ -213,6 +240,15 @@ impl Screen {
             }
         }
         Ok(())
+    }
+}
+
+/// For the next time: `desktop` reads it.
+fn keep(scale: Scale) {
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let path = std::path::Path::new(&home).join(".desktop-scale");
+    if let Err(e) = std::fs::write(&path, format!("{}\n", scale.percent())) {
+        warn!("shell: {}: {e}", path.display());
     }
 }
 

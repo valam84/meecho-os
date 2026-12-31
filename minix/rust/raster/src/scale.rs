@@ -13,6 +13,8 @@ pub enum Scale {
 }
 
 impl Scale {
+    pub const ALL: [Self; 4] = [Self::Normal, Self::Large, Self::Larger, Self::Double];
+
     /// Value of MEECHO_SCALE. Only the four supported percentages are valid.
     pub fn parse(value: &str) -> Self {
         match value {
@@ -21,6 +23,14 @@ impl Scale {
             "200" => Self::Double,
             _ => Self::Normal,
         }
+    }
+
+    pub fn percent(self) -> u32 {
+        self as u32 * 25
+    }
+
+    pub fn from_percent(percent: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.percent() == percent)
     }
 
     pub fn factor(self) -> f32 {
@@ -84,6 +94,7 @@ mod tests {
         }
         for (s, n) in [("125", 125), ("150", 150), ("200", 200)] {
             assert_eq!(Scale::parse(s).px(100), n);
+            assert_eq!(Scale::from_percent(n as u32), Some(Scale::parse(s)));
         }
     }
 }

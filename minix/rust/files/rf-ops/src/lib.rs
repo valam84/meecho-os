@@ -57,13 +57,22 @@ pub mod fileops {
     pub struct ByteProgress {
         done: AtomicU64,
         total: AtomicU64,
+        watch: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
     }
 
     impl ByteProgress {
+        /// Calls `f` with the bytes done and in all whenever they change: for
+        /// a program that has no other thread to look at them.
+        pub fn watched(f: impl Fn(u64, u64) + Send + Sync + 'static) -> Self {
+            Self { watch: Some(Box::new(f)), ..Self::default() }
+        }
         pub fn set(&self, done: u64, total: u64) {
             // total first: a reader that sees the new `done` never pairs it with an older, smaller total
             self.total.store(total, Ordering::Relaxed);
             self.done.store(done.min(total), Ordering::Relaxed);
+            if let Some(f) = &self.watch {
+                f(done.min(total), total);
+            }
         }
         pub fn get(&self) -> (u64, u64) {
             let done = self.done.load(Ordering::Relaxed);

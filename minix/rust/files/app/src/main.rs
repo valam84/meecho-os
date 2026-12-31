@@ -1,1 +1,11 @@
-fn main(){ let p=std::env::args().nth(1).unwrap(); for e in rf_archive::list(std::path::Path::new(&p)).unwrap(){println!("{} {}",e.path,e.size);} }
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    files::text::init();
+    match args.first().and_then(|a| a.to_str()) {
+        Some(files::worker::NAME) => files::worker::main(),
+        Some(a) if files::cli::is_command(a) => files::cli::main(&args),
+        _ => files::window::main(args.first()),
+    }
+}

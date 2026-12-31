@@ -9,5 +9,8 @@ publish.workspace = true
 rf-core = { path = "../rf-core" }
 rf-archive = { path = "../rf-archive" }
 rf-ops = { path = "../rf-ops" }
+meecho-toolkit = { path = "../../toolkit" }
 anyhow = "1"
 libc = "0.2"
+# Pictures, for the preview: decoders in Rust alone.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }

@@ -95,7 +95,7 @@ int check_fds(struct fproc *rfp, int nfds)
   assert(nfds >= 1);
 
   for (i = 0; i < OPEN_MAX; i++) {
-	if (rfp->fp_filp[i] == NULL) {
+	if (rfp->fp_filp[i] == NULL && !worker_fd_claimed(rfp->fp_sh, i)) {
 		if (--nfds == 0)
 			return OK;
 	}
@@ -111,7 +111,8 @@ int get_fd(struct fproc *rfp, int start, mode_t bits, int *k, struct filp **fpt)
 {
 /* Look for a free file descriptor and a free filp slot.  Fill in the mode word
  * in the latter, but don't claim either one yet, since the open() or creat()
- * may yet fail.
+ * may yet fail.  A caller that asks for a filp may block before it fills in the
+ * descriptor; until its call ends, get_fd() gives that one to nobody else.
  */
 
   register struct filp *f;
@@ -119,7 +120,7 @@ int get_fd(struct fproc *rfp, int start, mode_t bits, int *k, struct filp **fpt)
 
   /* Search the fproc fp_filp table for a free file descriptor. */
   for (i = start; i < OPEN_MAX; i++) {
-	if (rfp->fp_filp[i] == NULL) {
+	if (rfp->fp_filp[i] == NULL && !worker_fd_claimed(rfp->fp_sh, i)) {
 		/* A file descriptor has been located. */
 		*k = i;
 		break;
@@ -147,6 +148,7 @@ int get_fd(struct fproc *rfp, int start, mode_t bits, int *k, struct filp **fpt)
 		f->filp_softlock = NULL;
 		f->filp_ioctl_fp = NULL;
 		*fpt = f;
+		worker_claim_fd(rfp->fp_sh, i);
 		return(OK);
 	}
   }
@@ -184,6 +186,7 @@ get_filp2(
 /* See if 'fild' refers to a valid file descr.  If so, return its filp ptr. */
   struct filp *filp;
 
+again:
   filp = NULL;
   if (fild < 0 || fild >= OPEN_MAX)
 	err_code = EBADF;
@@ -192,8 +195,10 @@ get_filp2(
 	err_code = EIO; /* disallow all use except close(2) */
   else if ((filp = rfp->fp_filp[fild]) == NULL)
 	err_code = EBADF;
-  else if (locktype != VNODE_NONE)	/* Only lock the filp if requested */
-	lock_filp(filp, locktype);	/* All is fine */
+  else if (locktype != VNODE_NONE) {	/* Only lock the filp if requested */
+	/* If it was closed while we waited, see what the descriptor is now. */
+	if (!lock_filp_at(&rfp->fp_filp[fild], locktype)) goto again;
+  }
 
   return(filp);	/* may also be NULL */
 }
@@ -305,6 +310,87 @@ void invalidate_filp_by_endpt(endpoint_t proc_e)
 			invalidate_filp(f);
 	}
   }
+}
+
+/*===========================================================================*
+ *				lock_filp_at				     *
+ *===========================================================================*/
+int
+lock_filp_at(struct filp **filpp, tll_access_t locktype)
+{
+/* Lock the filp that is in the given place, for a caller that has no reference
+ * to it: while it waits, another thread of the process may close the file.
+ * Return TRUE with the filp locked and still in its place.  Return FALSE, with
+ * nothing locked, if it is no longer there.
+ *
+ * lock_filp() waits for the filp while it has the vnode.  That is not safe
+ * here: the one we would wait for may be closing the file, and in put_vnode()
+ * it waits for the vnode to have no other users.  So have either both locks or
+ * none.
+ */
+  struct worker_thread *org_self;
+  struct filp *filp;
+  struct vnode *vp;
+  tll_access_t vtype;
+
+  filp = *filpp;
+  assert(filp != NULL);
+
+  for (;;) {
+	vp = filp->filp_vno;
+	assert(vp != NULL);
+
+	/* The soft lock case; see lock_filp(). */
+	if (tll_locked_by_me(&vp->v_lock)) {
+		lock_filp(filp, locktype);
+		return(TRUE);
+	}
+
+	vtype = locktype;
+	if (S_ISFIFO(vp->v_mode) && vtype == VNODE_READ)
+		vtype = VNODE_WRITE;
+	lock_vnode(vp, vtype);
+
+	if (*filpp == filp && filp->filp_vno == vp &&
+	    mutex_trylock(&filp->filp_lock) == 0) {
+		assert(filp->filp_count > 0);
+		return(TRUE);
+	}
+
+	unlock_vnode(vp);
+	if (*filpp != filp) return(FALSE);
+	if (filp->filp_vno != vp) continue;	/* e.g. cdev_clone() */
+
+	/* Wait for the filp alone, and start over. */
+	org_self = worker_suspend();
+	if (mutex_lock(&filp->filp_lock) != 0)
+		panic("unable to obtain lock on filp");
+	worker_resume(org_self);
+	if (mutex_unlock(&filp->filp_lock) != 0)
+		panic("unable to release lock on filp");
+
+	if (*filpp != filp) return(FALSE);
+  }
+}
+
+/*===========================================================================*
+ *				hold_filp				     *
+ *===========================================================================*/
+void
+hold_filp(struct filp *filp)
+{
+/* The current call is going to use this file while the file is not locked: it
+ * suspends, or waits for a driver.  A process of one thread is then stopped as
+ * a whole and its descriptor is safe.  In a process with more threads, keep a
+ * reference, so that a close(2) by another thread lets go of the descriptor
+ * only.  The reference ends with the reply; see release_held().
+ */
+
+  if (fp->fp_held != NULL || !fp_has_threads(fp)) return;
+
+  assert(filp->filp_count > 0);
+  filp->filp_count++;
+  fp->fp_held = filp;
 }
 
 /*===========================================================================*
@@ -431,6 +517,10 @@ close_filp(struct filp * f, int may_suspend)
   vp = f->filp_vno;
 
   r = OK;
+
+  /* Another thread may be waiting in select(2) for this very file. */
+  if (f->filp_count == 1 && f->filp_selectors > 0)
+	select_close_filp(f);
 
   if (f->filp_count - 1 == 0 && f->filp_mode != FILP_CLOSED) {
 	/* Check to see if the file is special. */
@@ -602,8 +692,19 @@ int do_copyfd(void)
   if (rfilp->filp_ioctl_fp == rfp)
 	return(EBADF);
 
+  /* Nor may it be one of the caller's own sockets; see COPYFD_FROM below. If
+   * another thread of the user process is closing that socket, it has the filp
+   * locked and waits for the caller, which must not wait for the filp then.
+   */
+  if (what == COPYFD_FROM && (vp = rfilp->filp_vno) != NULL &&
+      S_ISSOCK(vp->v_mode) && (sp = get_smap_by_dev(vp->v_sdev, NULL)) != NULL &&
+      sp->smap_endpt == who_e)
+	return(EDEADLK);
+
   /* Now we can safely lock the filp, copy or close it, and unlock it again. */
-  lock_filp(rfilp, VNODE_READ);
+  rfilp = get_filp2((what == COPYFD_TO) ? fp : rfp, fd, VNODE_READ);
+  if (rfilp == NULL)
+	return(err_code);
 
   switch (what) {
   case COPYFD_FROM:
@@ -647,12 +748,8 @@ int do_copyfd(void)
 	/* FALLTHROUGH */
   case COPYFD_TO:
 	/* Find a free file descriptor slot in the local or remote process. */
-	for (fd = 0; fd < OPEN_MAX; fd++)
-		if (rfp->fp_filp[fd] == NULL)
-			break;
-
 	/* If found, fill the slot and return the slot number. */
-	if (fd < OPEN_MAX) {
+	if (get_fd(rfp, 0, 0, &fd, NULL) == OK) {
 		rfp->fp_filp[fd] = rfilp;
 		if (flags & COPYFD_CLOEXEC)
 			FD_SET(fd, &rfp->fp_cloexec_set);

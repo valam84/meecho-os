@@ -277,7 +277,15 @@ get_sock(int fd, dev_t * dev, int * flags)
 {
 	struct filp *filp;
 
-	if ((filp = get_filp(fd, VNODE_READ)) == NULL)
+	/*
+	 * A call that is being resumed goes on with the socket it started on,
+	 * whatever the descriptor may refer to by now.
+	 */
+	if ((filp = fp->fp_held) != NULL) {
+		if (filp->filp_mode == FILP_CLOSED)
+			return EIO;
+		lock_filp(filp, VNODE_READ);
+	} else if ((filp = get_filp(fd, VNODE_READ)) == NULL)
 		return err_code;
 
 	if (!S_ISSOCK(filp->filp_vno->v_mode)) {
@@ -296,7 +304,10 @@ get_sock(int fd, dev_t * dev, int * flags)
 	 * its file pointer, can not possibly be freed.  In addition, we will
 	 * not be accessing the file pointer anymore later, with the exception
 	 * of accept calls, which reacquire the lock when the reply comes in.
+	 * If the process has other threads, which might close the socket, the
+	 * call keeps its own reference to the file pointer.
 	 */
+	hold_filp(filp);
 	unlock_filp(filp);
 	return OK;
 }

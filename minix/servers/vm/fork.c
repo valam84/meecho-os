@@ -40,6 +40,41 @@
 #define FORK_ROOM_PAGES	8
 
 /*===========================================================================*
+ *				do_thread				     *
+ *===========================================================================*/
+int do_thread(message *msg)
+{
+/* PM starts a thread in a process.  VM has next to nothing to do for one - the
+ * address space is there - but it is VM that has to know the endpoint before
+ * the thread can fault or call, so it is VM that asks the kernel for it.
+ */
+  int r, proc, slot;
+  struct vmproc *vmt;
+  endpoint_t ep;
+
+  if(vm_isokendpt(msg->m_lsys_vm_thread.endpt, &proc) != OK)
+	return EINVAL;
+
+  slot = msg->m_lsys_vm_thread.slot;
+  if(slot < 0 || slot >= NR_PROCS || (vmproc[slot].vm_flags & VMF_INUSE))
+	return EINVAL;
+  vmt = &vmproc[slot];
+
+  if((r=sys_thread(vmproc[proc].vm_endpoint, slot, msg->m_lsys_vm_thread.pc,
+	msg->m_lsys_vm_thread.sp, msg->m_lsys_vm_thread.arg,
+	msg->m_lsys_vm_thread.tls, &ep)) != OK)
+	return r;
+
+  region_init(&vmt->vm_regions_avl);
+  vmt->vm_endpoint = ep;
+  vmt->vm_owner = proc;
+  vmt->vm_flags = VMF_INUSE | VMF_THREAD;
+
+  msg->m_lsys_vm_thread.endpt = ep;
+  return OK;
+}
+
+/*===========================================================================*
  *				do_fork					     *
  *===========================================================================*/
 int do_fork(message *msg)
@@ -122,7 +157,8 @@ int do_fork(message *msg)
   acl_fork(vmc);
 
   /* Tell kernel about the (now successful) FORK. */
-  if((r=sys_fork(vmp->vm_endpoint, childproc,
+  /* The child returns from the call of the thread that made it. */
+  if((r=sys_fork(msg->VMF_ENDPOINT, childproc,
 	&vmc->vm_endpoint, PFF_VMINHIBIT, &msgaddr)) != OK) {
         panic("do_fork can't sys_fork: %d", r);
   }

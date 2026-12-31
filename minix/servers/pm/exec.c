@@ -34,10 +34,18 @@
 /*===========================================================================*
  *				do_exec					     *
  *===========================================================================*/
+static message exec_msg[NR_PROCS];	/* what an exec under way asks for */
+
 int
 do_exec(void)
 {
 	message m;
+
+	/* The process is its main thread's slot, and that is what the new
+	 * program must run in.  Another thread can fork, and the child exec.
+	 */
+	if (mp->mp_flags & LWP_THREAD)
+		return ENOTSUP;
 
 	/* Forward call to VFS */
 	memset(&m, 0, sizeof(m));
@@ -49,12 +57,24 @@ do_exec(void)
 	m.VFS_PM_FRAME_LEN = m_in.m_lc_pm_exec.framelen;
 	m.VFS_PM_PS_STR = (void *)m_in.m_lc_pm_exec.ps_str;
 
+	exec_msg[who_p] = m;
 	tell_vfs(mp, &m);
 
 	/* Do not reply */
 	return SUSPEND;
 }
 
+
+/*===========================================================================*
+ *				exec_again				     *
+ *===========================================================================*/
+void
+exec_again(struct mproc *rmp)
+{
+/* The other threads are gone: ask VFS once more. */
+
+	tell_vfs(rmp, &exec_msg[rmp - mproc]);
+}
 
 /*===========================================================================*
  *				do_newexec				     *

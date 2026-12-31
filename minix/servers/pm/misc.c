@@ -252,7 +252,7 @@ int
 do_getsetpriority(void)
 {
 	int r, arg_which, arg_who, arg_pri;
-	struct mproc *rmp;
+	struct mproc *rmp, *t;
 
 	arg_which = m_in.m_lc_pm_priority.which;
 	arg_who = m_in.m_lc_pm_priority.who;
@@ -290,11 +290,17 @@ do_getsetpriority(void)
 	 * the kernel's scheduling queues.
 	 */
 
+	rmp = PROC_OF(rmp);
 	if ((r = sched_nice(rmp, arg_pri)) != OK) {
 		return r;
 	}
+	FOR_EACH_LWP(t, rmp) {
+		if (t != rmp && !LWP_GONE(t))
+			(void) sched_nice(t, arg_pri);
+	}
 
 	rmp->mp_nice = arg_pri;
+	lwp_sync(rmp);
 	return(OK);
 }
 
@@ -439,12 +445,12 @@ do_getrusage(void)
 	 * values we should return right here.
 	 */
 	if (!children) {
-		if ((r = sys_times(who_e, &user_time, &sys_time, NULL,
+		if ((r = sys_times(PROC_OF(mp)->mp_endpoint, &user_time, &sys_time, NULL,
 		    NULL)) != OK)
 			return r;
 	} else {
-		user_time = mp->mp_child_utime;
-		sys_time = mp->mp_child_stime;
+		user_time = PROC_OF(mp)->mp_child_utime;
+		sys_time = PROC_OF(mp)->mp_child_stime;
 	}
 
 	/* In both cases, convert from clock ticks to microseconds. */

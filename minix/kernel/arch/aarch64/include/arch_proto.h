@@ -156,8 +156,11 @@ void pg_enable_user_walks(void);
  */
 int pg_asids_usable(void);
 
-/* The tag this process's address space carries. Zero is the boot table's. */
-#define AARCH64_PROC_ASID(p)	((unsigned)((p)->p_nr + 1))
+/*
+ * The tag this process's address space carries. Zero is the boot table's. A
+ * thread has no space of its own: its tag is that of the slot which has.
+ */
+#define AARCH64_PROC_ASID(p)	((unsigned)(proc_owner(p)->p_nr + 1))
 
 /*
  * Retire this process's TLB entries on every core: VM has rewritten its page

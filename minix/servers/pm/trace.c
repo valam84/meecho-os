@@ -36,8 +36,7 @@
 #include "mproc.h"
 
 /* A signal just delivered may have been lethal. */
-#define CHILD_GONE(rmp) \
-	(((rmp)->mp_flags & (IN_USE | EXITING)) != IN_USE)
+#define CHILD_GONE(rmp)	LWP_GONE(rmp)
 
 /*===========================================================================*
  *				do_trace  				     *
@@ -57,6 +56,8 @@ do_trace(void)
    */
   switch (req) {
   case T_OK:		/* enable tracing by parent for this proc */
+	/* Tracing is for a process with one thread, the main one. */
+	if (HAS_THREADS(PROC_OF(mp))) return(ENOTSUP);
 	if (mp->mp_tracer != NO_TRACER) return(EBUSY);
 
 	mp->mp_tracer = mp->mp_parent;
@@ -65,7 +66,7 @@ do_trace(void)
 
   case T_ATTACH:	/* attach to an existing process */
 	if ((child = find_proc(m_in.m_lc_pm_ptrace.pid)) == NULL) return(ESRCH);
-	if (child->mp_flags & EXITING) return(ESRCH);
+	if (LWP_GONE(child)) return(ESRCH);
 
 	/* For non-root processes, user and group ID must match. */
 	if (mp->mp_effuid != SUPER_USER &&
@@ -82,13 +83,16 @@ do_trace(void)
 	if (mp->mp_flags & PRIV_PROC) return(EPERM);
 
 	/* Can't trace self, PM or VM. */
-	if (child == mp || child->mp_endpoint == PM_PROC_NR ||
+	if (child == PROC_OF(mp) || child->mp_endpoint == PM_PROC_NR ||
 		child->mp_endpoint == VM_PROC_NR) return(EPERM);
+
+	/* Tracing is for a process with one thread, the main one. */
+	if (HAS_THREADS(child)) return(ENOTSUP);
 
 	/* Can't trace a process that is already being traced. */
 	if (child->mp_tracer != NO_TRACER) return(EBUSY);
 
-	child->mp_tracer = who_p;
+	child->mp_tracer = owner_p;
 	child->mp_trace_flags = TO_NOEXEC;
 
 	sig_proc(child, SIGSTOP, TRUE /*trace*/, FALSE /* ksig */);
@@ -105,7 +109,7 @@ do_trace(void)
   case T_READB_INS:	/* special hack for reading text segments */
 	if (mp->mp_effuid != SUPER_USER) return(EPERM);
 	if ((child = find_proc(m_in.m_lc_pm_ptrace.pid)) == NULL) return(ESRCH);
-	if (child->mp_flags & EXITING) return(ESRCH);
+	if (LWP_GONE(child)) return(ESRCH);
 
 	r = sys_trace(req, child->mp_endpoint, m_in.m_lc_pm_ptrace.addr,
 		&m_in.m_lc_pm_ptrace.data);
@@ -117,7 +121,7 @@ do_trace(void)
   case T_WRITEB_INS:	/* special hack for patching text segments */
 	if (mp->mp_effuid != SUPER_USER) return(EPERM);
 	if ((child = find_proc(m_in.m_lc_pm_ptrace.pid)) == NULL) return(ESRCH);
-	if (child->mp_flags & EXITING) return(ESRCH);
+	if (LWP_GONE(child)) return(ESRCH);
 
 #if 0
 	/* Should check for shared text */
@@ -142,8 +146,8 @@ do_trace(void)
    * of the child. For all these calls, the child must be stopped.
    */
   if ((child = find_proc(m_in.m_lc_pm_ptrace.pid)) == NULL) return(ESRCH);
-  if (child->mp_flags & EXITING) return(ESRCH);
-  if (child->mp_tracer != who_p) return(ESRCH);
+  if (LWP_GONE(child)) return(ESRCH);
+  if (child->mp_tracer != owner_p) return(ESRCH);
   if (!(child->mp_flags & TRACE_STOPPED)) return(EBUSY);
 
   switch (req) {
@@ -287,13 +291,13 @@ trace_stop(register struct mproc *rmp, int signo)
   if (r != OK) panic("sys_trace failed: %d", r);
 
   rmp->mp_flags |= TRACE_STOPPED;
-  if (wait_test(rpmp, rmp)) {
+  if ((rpmp = wait_test(rpmp, rmp)) != NULL) {
 	/* TODO: rusage support */
 
 	sigdelset(&rmp->mp_sigtrace, signo);
 
 	rpmp->mp_flags &= ~WAITING;	/* parent is no longer waiting */
 	rpmp->mp_reply.m_pm_lc_wait4.status = W_STOPCODE(signo);
-	reply(rmp->mp_tracer, rmp->mp_pid);
+	reply(rpmp - mproc, rmp->mp_pid);
   }
 }

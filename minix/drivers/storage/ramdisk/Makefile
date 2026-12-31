@@ -173,6 +173,17 @@ PROGRAMS+=		nvme
 dir.nvme:=	minix/drivers/storage/nvme
 PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
+# diskstart picks the drivers this machine needs; parttab knows partition
+# tables, and finds the root of an installed system by its number.
+ETC+=			diskstart
+ETCSRC.diskstart=	${NETBSDSRCDIR}/minix/drivers/storage/diskstart.sh
+PROGRAMS+=		parttab
+dir.parttab:=	minix/usr.sbin/parttab
+PROGRAMS+=		treecmp
+dir.treecmp:=	minix/usr.sbin/treecmp
+# The installation; what it installs comes beside the boot images.
+ETC+=			meecho-install
+ETCSRC.meecho-install= ${NETBSDSRCDIR}/minix/commands/meecho-install/meecho-install.sh
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does
 # not make them look so: the controller, hubs and the two kinds of device.
 .for usbdrv in xhci usb_hub usb_kbd usb_mouse

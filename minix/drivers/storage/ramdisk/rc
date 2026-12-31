@@ -245,7 +245,7 @@ then
 
 	# The disks, when the root is on one or blkdrv= names a driver; without
 	# either, a system started from a USB stick leaves the machine's own
-	# disks alone.  With no blkdrv= SATA is tried first, then NVMe, then
+	# disks alone.  diskstart picks the drivers: SATA is tried first, then NVMe, then
 	# virtio.  The first controller that has a disk is /dev/c0d0 and on,
 	# the second /dev/c1d0 and on; one with nothing on it - a PC with an
 	# NVMe disk often has an idle SATA controller - does not count.  A
@@ -253,35 +253,13 @@ then
 	# -c: see above.
 	if [ -z "$ramroot" ] || sysenv blkdrv >/dev/null
 	then
-		blkdrv="`sysenv blkdrv`" || blkdrv="ahci nvme virtio_blk"
-		disk=
-		c=0
-		for drv in $blkdrv
-		do
-			[ $c -lt 2 ] && [ -x /service/$drv ] || continue
-			minix-service -c up /service/$drv -dev /dev/c${c}d0 \
-			    -label ${drv}_0 -args instance=0 2>/dev/null ||
-			    continue
-			found=
-			for d in 0 1 2 3 4 5 6 7
-			do
-				dd if=/dev/c${c}d$d of=/dev/null bs=4096 \
-				    count=1 2>/dev/null || continue
-				found="$found /dev/c${c}d$d"
-			done
-			if [ -z "$found" ]
-			then	minix-service down ${drv}_0 || :
-				continue
-			fi
-			echo "Disks, by $drv:$found"
-			disk=$drv
-			c=$((c + 1))
-		done
+		disk=1
+		diskstart || disk=
 		if [ -n "$disk" ]
 		then	:
 		elif [ -z "$ramroot" ]
-		then	no_disk_root "no disk: none of $blkdrv found one"
-		else	echo "WARNING: no disk from $blkdrv"
+		then	no_disk_root "no disk found"
+		else	echo "WARNING: no disk found"
 		fi
 	fi
 fi
@@ -291,10 +269,19 @@ fi
 # the MIB service, this will eventually become obsolete.
 minix-service up /service/procfs || echo "WARNING: couldn't start procfs"
 
-if sysenv rootdevname >/dev/null
+if [ -z "$ramroot" ] && sysenv rootid >/dev/null
+then
+	# An installed system (meecho-install) names its root by the number
+	# its partition got when it was made: a disk moved to another port,
+	# or a second one, changes the device's name and not this.
+	rootdevname=`parttab find \`sysenv rootid\`` || {
+		rootdevname=imgrd
+		no_disk_root "no disk has the root partition `sysenv rootid`"
+	}
+elif sysenv rootdevname >/dev/null
 then	rootdevname=/dev/`sysenv rootdevname`
 else
-	if ! sysenv cdproberoot >/dev/null && ! sysenv bootramdisk >/dev/null
+	if ! sysenv cdproberoot >/dev/null && [ -z "$ramroot" ]
 	then	echo "rootdevname not set"
 		exit 1
 	fi
@@ -440,7 +427,15 @@ then
 	    hexdump -v -e '/1 "%02x"'`
 fi
 
+# Started to install (the boot menu of the USB stick): the questions come
+# before the login, which is there when the user leaves them.
+if sysenv install >/dev/null && [ -n "$ramroot" ] && [ -x /sbin/meecho-install ]
+then
+	meecho-install || :
+fi
+
 # Start the NetBSD rc infrastructure
 if [ -z "$ramroot" ]; then
+	export rootdevname
 	exec sh /etc/rc "$@"
 fi

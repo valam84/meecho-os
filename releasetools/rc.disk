@@ -11,7 +11,7 @@ export PATH
 # числе sshd - создают файлы доступными на запись всем.
 umask 022
 
-echo "Root is on `sysenv rootdevname`."
+echo "Root is on ${rootdevname#/dev/}."
 
 # On a PC the ramdisk is a system of its own and has started some of these
 # services; the rest of the machines start all of them here.

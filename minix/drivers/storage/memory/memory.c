@@ -49,6 +49,7 @@ static ssize_t m_char_read(devminor_t minor, u64_t position, endpoint_t endpt,
 	cp_grant_id_t grant, size_t size, int flags, cdev_id_t id);
 static ssize_t m_char_write(devminor_t minor, u64_t position, endpoint_t endpt,
 	cp_grant_id_t grant, size_t size, int flags, cdev_id_t id);
+static int m_char_select(devminor_t minor, unsigned int ops, endpoint_t endpt);
 static int m_char_open(devminor_t minor, int access, endpoint_t user_endpt);
 static int m_char_close(devminor_t minor);
 
@@ -67,7 +68,8 @@ static struct chardriver m_cdtab = {
   .cdr_open	= m_char_open,		/* open device */
   .cdr_close	= m_char_close,		/* close device */
   .cdr_read	= m_char_read,		/* read from device */
-  .cdr_write	= m_char_write		/* write to device */
+  .cdr_write	= m_char_write,		/* write to device */
+  .cdr_select	= m_char_select		/* wait for device */
 };
 
 /* Entry points to the BLOCK part of this driver. */
@@ -356,6 +358,18 @@ static ssize_t m_char_write(devminor_t minor, u64_t position, endpoint_t endpt,
   }
 
   return r;
+}
+
+/*===========================================================================*
+ *				m_char_select				     *
+ *===========================================================================*/
+static int m_char_select(devminor_t UNUSED(minor), unsigned int ops,
+	endpoint_t UNUSED(endpt))
+{
+/* Memory never keeps anyone waiting.  Without this select(2) and poll(2) say
+ * EBADF for /dev/null, and "ssh host command </dev/null" ends with that.
+ */
+  return ops & (CDEV_OP_RD | CDEV_OP_WR);
 }
 
 /*===========================================================================*

@@ -140,6 +140,7 @@ class Guest(suite.Guest):
 	def __init__(self):
 		mon = WORK + "mon"
 		self.p = subprocess.Popen(["qemu-system-x86_64", "-cpu", "max",
+		    "-smp", os.environ.get("QEMU_SMP", "1"),
 		    "-m", "1024", "-net", "none", "-no-reboot", "-display",
 		    "none", "-serial", "stdio", "-monitor",
 		    "unix:%s,server,nowait" % mon, "-drive",

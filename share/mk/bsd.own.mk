@@ -73,7 +73,8 @@ BITCODE_LD_FLAGS_1ST?= \
 
 BITCODE_LD_FLAGS_2ND?=${BITCODE_LD_FLAGS_1ST}
 
-# SMP is what this fork is for, so on aarch64 it is on unless a build says
+# SMP is what this fork is for, so on aarch64 and
+# x86_64 it is on unless a build says
 # otherwise. Elsewhere it stays opt-in, as it has always been.
 #
 # It belongs here rather than in the kernel's own makefile because it is not
@@ -81,7 +82,7 @@ BITCODE_LD_FLAGS_2ND?=${BITCODE_LD_FLAGS_1ST}
 # without these flags its pick_cpu() compiles down to "the boot core", so
 # every other core would come up and then idle. The kernel would be SMP and
 # the system would not.
-.if !empty(MACHINE_ARCH:Maarch64)
+.if !empty(MACHINE_ARCH:Maarch64) || !empty(MACHINE_ARCH:Mx86_64)
 CONFIG_SMP?=		1
 CONFIG_MAX_CPUS?=	8
 .endif

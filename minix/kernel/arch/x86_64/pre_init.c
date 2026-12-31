@@ -275,6 +275,9 @@ add_ram(kinfo_t *cbi, u64_t addr, u64_t len)
 
 	if (end < addr)
 		return;
+#ifdef CONFIG_SMP
+	ap_low_ram(addr, end);
+#endif
 	if (addr < UPPER_MEM_END + 1)
 		addr = UPPER_MEM_END + 1;
 	if (addr >= end)

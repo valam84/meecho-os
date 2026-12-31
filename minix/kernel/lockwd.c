@@ -19,8 +19,8 @@
  *
  * Two things make "every other core" true rather than hopeful:
  *
- * - The wait cannot sleep in plain wfe, which a dead holder would never
- *   end. arch_spinlock_lock_until() looks at the counter each time it wakes,
+ * - On aarch64 the wait cannot sleep in plain wfe, which a dead holder would
+ *   never end. arch_spinlock_lock_until() looks at the counter each time it wakes,
  *   and the timer's event stream, turned on here for every core, wakes it
  *   about once a millisecond.
  *
@@ -56,7 +56,6 @@
 
 #include "archconst.h"
 #include "arch_proto.h"
-#include "bsp_timer.h"
 
 #define LOCKWDVARNAME		"lockwd"
 #define LOCKWD_DEFAULT_S	10
@@ -79,18 +78,14 @@ static volatile int bkl_holder = -1;
 static volatile u64_t bkl_since;
 static struct proc * volatile bkl_for;
 
-int arch_spinlock_lock_until(atomic_t *lock, u64_t deadline);
-
 /*===========================================================================*
  *				lockwd_cpu_init				     *
  *===========================================================================*/
 void
 lockwd_cpu_init(void)
 {
-	u64_t freq, cntkctl, evnti;
+	u64_t freq = lockwd_arch_freq();
 	char *value;
-
-	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
 
 	/*
 	 * The boot core decides, once, before any secondary exists. arch_init()
@@ -106,23 +101,7 @@ lockwd_cpu_init(void)
 	if (lockwd_ticks == 0 || freq == 0)
 		return;
 
-	/*
-	 * The event stream: an event each time bit EVNTI of the virtual
-	 * counter goes from 0 to 1, that is every 2^(EVNTI+1) ticks. Aim for
-	 * about a millisecond whatever the counter's rate - 0.5 ms at QEMU's
-	 * 62.5 MHz, 0.7 ms at the CB2's 24 MHz. Only a core waiting in wfe
-	 * notices it at all.
-	 */
-	freq /= 1000;
-	for (evnti = 0; evnti < 15 && (2ULL << (evnti + 1)) <= freq; evnti++)
-		;
-
-	__asm__ volatile("mrs %0, cntkctl_el1" : "=r"(cntkctl));
-	cntkctl &= ~(AARCH64_CNTKCTL_EVNTI_MASK | AARCH64_CNTKCTL_EVNTDIR);
-	cntkctl |= AARCH64_CNTKCTL_EVNTEN |
-	    (evnti << AARCH64_CNTKCTL_EVNTI_SHIFT);
-	__asm__ volatile("msr cntkctl_el1, %0" :: "r"(cntkctl));
-	__asm__ volatile("isb");
+	lockwd_arch_init(freq);
 }
 
 /*===========================================================================*
@@ -230,5 +209,5 @@ stop_local_timer_idle(void)
 	if (lockwd_ticks == 0)
 		stop_local_timer();
 	else
-		bsp_timer_idle_wake(lockwd_ticks / 2);
+		lockwd_arch_idle_wake(lockwd_ticks / 2);
 }

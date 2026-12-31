@@ -30,6 +30,7 @@ typedef int _cpu_area_offsets_check[
 	 offsetof(struct cpu_area, frame_end) == CPU_FRAME_END &&
 	 offsetof(struct cpu_area, user_sp) == CPU_USER_SP &&
 	 offsetof(struct cpu_area, tss) == CPU_TSS &&
+	 offsetof(struct cpu_area, cpu) == CPU_CPU &&
 	 offsetof(struct tss_s, rsp) == TSS_RSP0 &&
 	 sizeof(struct tss_s) == 104) ? 1 : -1];
 

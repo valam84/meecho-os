@@ -168,7 +168,8 @@ then
 	# the good one; when it does not, the next start is the good one's again.
 	# The entries' names begin with a letter, for GRUB takes 1.0 for a number.
 	# How a version is started, the version says: start.cfg, with $v, $rootid
-	# and $how from here.
+	# and $how from here.  It sets $loaded if all went well: "source" itself
+	# never fails, and after a failure GRUB would sit in its menu.
 	cat > "$T/loader/grub.cfg" <<END_CFG
 set gfxmode=auto
 set gfxpayload=auto
@@ -179,7 +180,6 @@ load_env -f \$prefix/state versions good try tried
 set default=v\$good
 if [ -n "\$try" -a "\$try" != "\$tried" ]; then
 	set default=v\$try
-	set fallback=v\$good
 fi
 for v in \$versions; do
 	menuentry "MEECHO \$v" --id v\$v \$v {
@@ -197,7 +197,13 @@ for v in \$versions; do
 		elif [ "\$v" = "\$good" -a -n "\$try" -a "\$try" = "\$tried" ]; then
 			set how="failed=\$try"
 		fi
+		set loaded=
 		source /meecho/\$v/start.cfg
+		if [ -z "\$loaded" -a "\$v" = "\$tried" ]; then
+			echo "This version cannot be started. Restarting with \$good."
+			sleep 5
+			reboot
+		fi
 	}
 done
 menuentry "MEECHO in memory only, disks left alone" {
@@ -208,8 +214,9 @@ END_CFG
 	mkdir "$T/boot"
 	cp "$T/kernel" "${WORK_DIR}/boot.mba" "$T/boot"
 	cat > "$T/boot/start.cfg" <<END_CFG
-multiboot2 /meecho/\$v/kernel rootid=\$rootid system=\$v console=tty00 \$how
-module2 /meecho/\$v/boot.mba
+if multiboot2 /meecho/\$v/kernel rootid=\$rootid system=\$v console=tty00 \$how; then
+	if module2 /meecho/\$v/boot.mba; then set loaded=yes; fi
+fi
 END_CFG
 	# The empty end of the EFI file system need not be loaded, or written.
 	python3 - "${ESP}" <<'END_PY'

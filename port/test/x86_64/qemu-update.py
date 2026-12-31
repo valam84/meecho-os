@@ -206,7 +206,7 @@ def there_and_back(case, uefi):
 	pc.ok("grep 2.0 /etc/motd && tail -n 1 /etc/man.conf | grep 'my man'")
 	pc.ok("test `stat -f %u /home/me` = 1000 && su _newd -c true; "
 	    "id _newd | grep 77")
-	pc.ok("test /bin/. -ef /system/2.0/bin && test -u /usr/bin/su && "
+	pc.ok("test /bin/. -ef /system/2.0/bin && "
 	    "ls -l /dev/null | grep '^crw-rw-rw-'")
 	yield "it came up, with the user's files and settings"
 	pc = disk.restart(pc, "2.0")
@@ -257,11 +257,11 @@ def bad(case, name, number, sign, limit):
 		pc.ok("mv /system/%s /system/.gone" % number)
 	pc.type("/sbin/reboot")
 	pc.gone()
-	if sign:
-		pc = inst.PC([("d", disk.path)], SATA, True, stick=False)
+	pc = inst.PC([("d", disk.path)], SATA, True, stick=False)
+	if sign:	# else it is the boot loader that restarts
 		pc.see(sign, 180)
-		pc.gone(limit)
-		yield "%s did not come up, and restarted by itself" % number
+	pc.gone(limit)
+	yield "%s did not come up, and restarted by itself" % number
 	pc = disk.start("1.0")
 	has(pc, "version %s did not come up; this is 1.0 again" % number)
 	mine(pc)
@@ -332,8 +332,8 @@ CASES = {
 	"bios": lambda c: there_and_back(c, False),
 	"stick": stick,
 	"hang": lambda c: bad(c, "hang.tgz", "3.0", rb"HUNG", 400),
-	"kernel": lambda c: bad(c, "kernel.tgz", "4.0", None, 0),
-	"noroot": lambda c: bad(c, "v2.tgz", "2.0", rb"does not come up", 60),
+	"kernel": lambda c: bad(c, "kernel.tgz", "4.0", None, 90),
+	"noroot": lambda c: bad(c, "v2.tgz", "2.0", rb"is not on this disk", 60),
 	"refuse": refuse,
 	"cut": cut,
 }

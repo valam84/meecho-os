@@ -379,6 +379,14 @@ fi
 if [ -z "$ramroot" ]; then
 	# Nothing is in /bin before this link is right.
 	s=/system/$version
+	if [ -n "$version" ] && [ ! -x $s/bin/ln ]
+	then
+		# The ramdisk is out of sight already: what there is to restart
+		# with is that of the version that ran last.
+		echo "WARNING: version $version is not on this disk; restarting"
+		/system/now/sbin/reboot
+		read never
+	fi
 	if [ -n "$version" ] && [ ! /system/now/. -ef $s/. ]
 	then
 		$s/bin/rm -f /system/now /var/run/dev.cdb

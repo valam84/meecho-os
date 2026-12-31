@@ -5,7 +5,7 @@
 
 Each card is a guest of its own, all at once: e1000, e1000e (the same driver
 by MSI), rtl8139, virtio-net-pci; "two" is a guest with two different cards,
-"none" one without any, "unplugged" one whose cable is put in after the boot.
+"none" one without any, "off" one told net=0, "unplugged" one whose cable is put in after the boot.
 The boot has to find the driver by itself and DHCP to give an address; then
 megabytes go in and out through TCP, every byte checked at both ends, the
 driver is killed, and the same has to work again.  The Realtek chips of the
@@ -32,7 +32,7 @@ spec.loader.exec_module(suite)
 
 DRIVER = {"e1000": "e1000", "e1000e": "e1000", "rtl8139": "rtl8139",
           "virtio-net-pci": "virtio_net", "unplugged": "e1000"}
-CASES = list(DRIVER) + ["two", "none"]
+CASES = list(DRIVER) + ["two", "none", "off"]
 
 
 def pattern(size):
@@ -80,6 +80,9 @@ def case(name, port, mb):
 		extra = nic(0, "e1000", 2) + nic(1, "virtio-net-pci", 3)
 	mon = suite.WORK + "mon-" + name
 	extra += ["-monitor", "unix:%s,server=on,wait=off" % mon]
+	if name == "off":
+		# QEMU goes by the last -append.
+		extra += ["-append", "bootramdisk=1 console=tty00 net=0"]
 	if name == "unplugged":
 		# Before the first instruction: QEMU has no option for it.
 		extra += ["-S"]
@@ -132,6 +135,13 @@ def case(name, port, mb):
 		    re.findall(r"^(?:in|out) .*", out, re.M))), flush=True)
 
 	try:
+		if name == "off":
+			# There is a login prompt only if the boot survived it.
+			out = sh("ifconfig -a")
+			if "lo0" in out:
+				raise RuntimeError("there is a stack:\n" + out)
+			print("off: ok   net=0, no stack", flush=True)
+			return
 		if name == "none":
 			sh("ifconfig lo0")
 			out = sh("ping -c 1 127.0.0.1")

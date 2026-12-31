@@ -433,8 +433,10 @@ then
 	netstart || :
 
 	# The secret behind TCP's initial sequence numbers (releasetools/
-	# rc.disk): without one they can be guessed from off the machine.
-	isn=`sysctl -n net.inet.tcp.isn_secret 2>/dev/null`
+	# rc.disk): without one they can be guessed from off the machine.  With
+	# net=0 there is no stack to ask, and this script ends at the first
+	# failure (set -e), into a single user's shell.
+	isn=`sysctl -n net.inet.tcp.isn_secret 2>/dev/null` || :
 	[ -z "$isn" ] || sysctl -qw net.inet.tcp.isn_secret=\
 `dd if=/dev/random bs=$((${#isn} / 2)) count=1 2>/dev/null |
 	    hexdump -v -e '/1 "%02x"'`

@@ -50,6 +50,8 @@ STICK = ["-device", "qemu-xhci", "-device",
     "usb-storage,drive=stick,bootindex=0"]
 PROMPT = rb"Which disk is for MEECHO\?[^\n]*: $"
 SURE = rb"Type yes to erase it and install MEECHO: $"
+# asked first of a disk that has MEECHO; updating it is for qemu-update.py
+OVER = rb"Update or erase\? u or e, or q to leave: $"
 
 
 def make():
@@ -171,7 +173,8 @@ def install(drives, devices, uefi, number=1, shows=r"Windows \(NTFS\)"):
 	pc.see(PROMPT, 180)
 	if shows and not re.search(shows, pc.text(0)):
 		pc.fail("the disk was not described")
-	pc.answer(str(number), SURE)
+	if "Update or erase" in pc.answer(str(number), SURE + b"|" + OVER):
+		pc.answer("e", SURE)
 	if "press Enter" not in pc.answer("yes",
 	    rb"press Enter to restart|The installation failed", 600):
 		pc.fail("not installed")

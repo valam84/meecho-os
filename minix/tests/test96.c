@@ -383,6 +383,10 @@ session(void)
 	 * foreground, it reads.
 	 */
 	if ((j = job()) == 0) {
+		/* On another CPU this may run before the leader gets to
+		 * hand over the terminal, and SIGTTIN is not the point. */
+		while (tcgetpgrp(fd) != getpgrp())
+			usleep(1000);
 		n = read(fd, buf, sizeof(buf));
 		_exit(n == 6 && memcmp(buf, "world\n", 6) == 0 ? 0 : 1);
 	}

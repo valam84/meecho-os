@@ -28,6 +28,11 @@
  * PCI server gives to devices.  See struct machine, msi_address. */
 #define MSI_IRQ_FIRST      32
 
+/* From a CPU's own local APIC, or another's. */
+#define TIMER_VECTOR       0xf0
+#define IPI_SCHED_VECTOR   0xf1
+#define IPI_HALT_VECTOR    0xf2
+
 /* The local APIC's "it was here and has gone": not to be acknowledged. */
 #define SPURIOUS_VECTOR    0xff
 

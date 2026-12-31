@@ -168,6 +168,94 @@ start_high:
 	ud2
 	.size	_start, . - _start
 
+#ifdef CONFIG_SMP
+/*
+ * The other CPUs.  Each is started in real mode at a page below 1 MB, where
+ * arch_smp.c has put a copy of the few instructions up to ap_start16_end, and
+ * goes the same way as the first one, over the same tables.
+ */
+	.code16
+	.globl	ap_start16, ap_start16_end
+ap_start16:
+	cli
+	cld
+	movw	%cs, %ax
+	movw	%ax, %ds
+	lgdtl	ap_gdt_ptr - ap_start16
+	movl	%cr0, %eax
+	orl	$AMD64_CR0_PE, %eax
+	movl	%eax, %cr0
+	ljmpl	$0x18, $PHYS(ap_start32)
+	.balign	8
+ap_gdt_ptr:
+	.short	boot_gdt_ptr - boot_gdt - 1
+	.long	PHYS(boot_gdt)
+ap_start16_end:
+
+	.code32
+ap_start32:
+	movl	$KERN_DS_SELECTOR, %eax
+	movl	%eax, %ds
+	movl	%eax, %es
+	movl	%eax, %ss
+
+	/* The first CPU's EFER and CR4, as they were at this point. */
+	movl	%cr4, %eax
+	orl	$AMD64_CR4_PAE, %eax
+	movl	%eax, %cr4
+	movl	$PHYS(boot_pml4), %eax
+	movl	%eax, %cr3
+
+	movl	$0x80000001, %eax
+	cpuid
+	movl	%edx, %edi
+	movl	$MSR_EFER, %ecx
+	rdmsr
+	orl	$(EFER_LME | EFER_SCE), %eax
+	btl	$20, %edi
+	jnc	1f
+	orl	$EFER_NXE, %eax
+1:	wrmsr
+
+	/* A CPU comes out of INIT with its caches off. */
+	movl	%cr0, %eax
+	andl	$~(AMD64_CR0_EM | AMD64_CR0_TS | AMD64_CR0_CD | AMD64_CR0_NW), %eax
+	orl	$(AMD64_CR0_PG | AMD64_CR0_WP | AMD64_CR0_NE | AMD64_CR0_MP), %eax
+	movl	%eax, %cr0
+	ljmp	$KERN_CS_SELECTOR, $PHYS(ap_start64)
+
+	.code64
+ap_start64:
+	movabsq	$ap_start_high, %rax
+	jmp	*%rax
+ap_start_high:
+	xorl	%eax, %eax
+	movl	%eax, %ds
+	movl	%eax, %es
+	movl	%eax, %fs
+	movl	%eax, %gs
+	movl	%eax, %ss
+
+	/* Which CPU am I?  One number is on offer at a time; a CPU that wakes
+	 * up after it was given up on finds none, and stays here. */
+	movl	$-1, %edi
+	xchgl	%edi, ap_claim(%rip)
+	testl	%edi, %edi
+	jns	3f
+2:	cli
+	hlt
+	jmp	2b
+
+	/* k_stacks_start + 2 * (cpu + 1) * K_STACK_SIZE */
+3:	leal	1(%rdi), %eax
+	shlq	$(K_STACK_SHIFT + 1), %rax
+	leaq	k_stacks_start(%rip), %rsp
+	addq	%rax, %rsp
+	xorl	%ebp, %ebp
+	call	smp_ap_boot
+	ud2
+#endif
+
 no_long_mode_text:
 	.asciz	"MEECHO needs a 64-bit processor."
 
@@ -176,6 +264,7 @@ boot_gdt:
 	.quad	0
 	.quad	0x00af9b000000ffff		/* 0x08: 64-bit code */
 	.quad	0x00cf93000000ffff		/* 0x10: data */
+	.quad	0x00cf9b000000ffff		/* 0x18: 32-bit code */
 boot_gdt_ptr:
 	.short	boot_gdt_ptr - boot_gdt - 1
 	.long	PHYS(boot_gdt)

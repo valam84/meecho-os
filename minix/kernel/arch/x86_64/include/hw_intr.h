@@ -16,4 +16,7 @@ void hw_intr_ack(int irq);
 #define hw_intr_used(irq)
 #define hw_intr_not_used(irq)
 
+/* Acknowledged on the way in; see trap.c. */
+#define ipi_ack()	do { } while (0)
+
 #endif

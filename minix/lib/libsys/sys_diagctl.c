@@ -21,6 +21,7 @@ int sys_diagctl(int code, char *arg1, int arg2)
   case DIAGCTL_CODE_UNREGISTER:
 	break;
   case DIAGCTL_CODE_SCREEN:
+  case DIAGCTL_CODE_BOOTWD:
 	m.m_lsys_krn_sys_diagctl.len = arg2;
 	break;
   default:

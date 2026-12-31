@@ -154,6 +154,14 @@ external/mpl/mozilla-certdata
 minix/usr.sbin/sntp
 external/bsd/fetch/lib
 usr.bin/ftp
+# The files of an update (meecho-update).
+lib/librmt
+lib/libbz2
+external/public-domain/xz/include
+external/public-domain/xz/lib
+bin/pax
+usr.bin/gzip
+usr.sbin/pwd_mkdb
 crypto/external/bsd/openssh/lib
 crypto/external/bsd/openssh/libexec
 crypto/external/bsd/openssh/bin

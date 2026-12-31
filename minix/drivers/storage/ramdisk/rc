@@ -23,6 +23,15 @@ fi
 no_disk_root()
 {
 	echo "WARNING: $1"
+	# A new version on its first start (meecho-update): the start after
+	# this one is the old version's, and that one may do better.
+	if sysenv trial >/dev/null
+	then
+		echo "WARNING: this version does not come up; restarting"
+		sleep 5
+		reboot
+		sleep 60
+	fi
 	echo "WARNING: the root stays on the ramdisk; the disk is not mounted"
 	ramroot=1
 	disk_failed=1
@@ -359,11 +368,22 @@ if [ -z "$ramroot" ]; then
 		-args "$rootdevname /" ||
 		no_disk_root "no file system server for $rootdevname"
 fi
+# An installed system has its versions side by side, and /bin, /etc and the rest
+# are links into the one that runs (releasetools/amd64_systemproto.py).  Which
+# one that is, the boot loader has said: the version whose kernel this is.
+version=`sysenv system` || version=
 if [ -z "$ramroot" ]; then
 	mount -e -n -t mfs -o rslabel="$rootlabel" "$rootdevname" / ||
 		no_disk_root "$rootdevname would not mount"
 fi
 if [ -z "$ramroot" ]; then
+	# Nothing is in /bin before this link is right.
+	s=/system/$version
+	if [ -n "$version" ] && [ ! /system/now/. -ef $s/. ]
+	then
+		$s/bin/rm -f /system/now /var/run/dev.cdb
+		$s/bin/ln -s $version /system/now
+	fi
 	# Reopen standard file descriptors, so that we can unmount the ramdisk.
 	# That is essentially a VFS shortcoming that should be fixed, though..
 	exec >/dev/log

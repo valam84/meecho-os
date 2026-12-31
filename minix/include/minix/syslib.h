@@ -183,6 +183,8 @@ int sys_umap_remote(endpoint_t proc_ep, endpoint_t grantee, int seg,
 	sys_diagctl(DIAGCTL_CODE_UNREGISTER, NULL, 0)
 #define sys_diagctl_screen(on) \
 	sys_diagctl(DIAGCTL_CODE_SCREEN, NULL, on)
+#define sys_diagctl_bootwd(secs) \
+	sys_diagctl(DIAGCTL_CODE_BOOTWD, NULL, secs)
 int sys_diagctl(int ctl, char *arg1, int arg2);
 
 /* Shorthands for sys_getinfo() system call. */

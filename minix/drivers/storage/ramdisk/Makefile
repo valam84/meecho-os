@@ -191,6 +191,8 @@ dir.treecmp:=	minix/usr.sbin/treecmp
 # The installation; what it installs comes beside the boot images.
 ETC+=			meecho-install
 ETCSRC.meecho-install= ${NETBSDSRCDIR}/minix/commands/meecho-install/meecho-install.sh
+ETC+=			meecho-update
+ETCSRC.meecho-update= ${NETBSDSRCDIR}/minix/commands/meecho-update/meecho-update.sh
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does
 # not make them look so: the controller, hubs and the two kinds of device.
 .for usbdrv in xhci usb_hub usb_kbd usb_mouse

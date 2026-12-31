@@ -26,14 +26,11 @@ int pci_find_dev(u8_t bus, u8_t dev, u8_t func, int *devindp)
 	if (m.m_type == 1)
 	{
 		*devindp= m.m1_i1;
-		printf("pci_find_dev: got device %d for %d.%d.%d\n",
-			*devindp, bus, dev, func);
 		return 1;
 	}
 	if (m.m_type != 0)
 		panic("pci_find_dev: got bad reply from PCI: %d", m.m_type);
 
-	printf("pci_find_dev: got nothing\n");
 	return 0;
 }
 

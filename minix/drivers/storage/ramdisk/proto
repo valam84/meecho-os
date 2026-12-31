@@ -98,6 +98,7 @@ d--755 0 0
 #ifdef __x86_64__
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
+		acpi ---755 0 0 acpi
 		radeon ---755 0 0 radeon
 #if RAMDISK_WIFI == 1
 		rtl8723be ---755 0 0 rtl8723be

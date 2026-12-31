@@ -20,6 +20,7 @@ static void root_dmap(void);
 static void root_ipcvecs(void);
 static void root_mounts(void);
 static void root_ktrace(void);
+static void root_power(void);
 
 struct file root_files[] = {
 	{ "hz",		REG_ALL_MODE,	(data_t) root_hz	},
@@ -47,6 +48,9 @@ struct file root_files[] = {
 	 * KTRACE set - see <minix/ktrace.h>.
 	 */
 	{ "ktrace",	REG_ALL_MODE,	(data_t) root_ktrace	},
+	/* The mains, the battery, the temperature, the lid: what the driver
+	 * that knows them has published; empty where there is none. */
+	{ "power",	REG_ALL_MODE,	(data_t) root_power	},
 	{ NULL,		0,		NULL			}
 };
 
@@ -299,4 +303,19 @@ root_ktrace(void)
 			buf_printf("proc %d %s %lu %lu\n", i, kt.kt_name[i],
 			    (unsigned long)kt.kt_proc[i][KT_PROC_IPC],
 			    (unsigned long)kt.kt_proc[i][KT_PROC_KCALL]);
+}
+
+/*
+ * Print what is known about the machine's power.  The driver asks slow
+ * hardware for it and leaves the answer with DS, so that a reader - and this
+ * server with it - never waits for that hardware.  The lines are described
+ * in minix/drivers/power/acpi/power.c.
+ */
+static void
+root_power(void)
+{
+	char text[256];
+
+	if (ds_retrieve_str("power.status", text, sizeof(text) - 1) == OK)
+		buf_printf("%s", text);
 }

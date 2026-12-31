@@ -216,6 +216,8 @@ PROGRAMS+=		sed
 dir.sed:=	usr.bin/sed
 # The graphics of AMD's Trinity and Richland, and gputest, which runs it.
 # Nothing starts it by itself.
+PROGRAMS+=		acpi
+dir.acpi:=	minix/drivers/power/acpi
 PROGRAMS+=		radeon
 dir.radeon:=	minix/drivers/video/radeon
 ETC+=			system.conf.d/radeon

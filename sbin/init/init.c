@@ -335,7 +335,8 @@ main(int argc, char **argv)
 	delset(&mask, SIGABRT, SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGSYS,
 	    SIGXCPU, SIGXFSZ, SIGHUP, SIGTERM, SIGTSTP, SIGALRM, 0);
 #else
-	delset(&mask, SIGABRT, SIGFPE, SIGILL, SIGSEGV, SIGBUS,
+	/* SIGUSR1 as well: blocked, the order to power down never arrived. */
+	delset(&mask, SIGABRT, SIGUSR1, SIGFPE, SIGILL, SIGSEGV, SIGBUS,
 	    SIGHUP, SIGTERM, SIGTSTP, SIGALRM, 0);
 #endif /* !defined(__minix) */
 	(void)sigprocmask(SIG_SETMASK, &mask, NULL);
@@ -524,29 +525,49 @@ disaster(int sig)
 
 #if defined(__minix)
 /*
+ * The program that takes the system down.  It starts as any other does, with
+ * no signal blocked - a handler of ours runs with all of them so - and with
+ * the console to talk to.
+ */
+static void
+start_shutdown(const char *how)
+{
+	sigset_t none;
+	int fd;
+
+	if (fork() != 0)
+		return;
+	(void)sigemptyset(&none);
+	(void)sigprocmask(SIG_SETMASK, &none, NULL);
+	(void)setsid();
+	if ((fd = open(_PATH_CONSOLE, O_RDWR | O_NOCTTY)) != -1) {
+		(void)dup2(fd, 0);
+		(void)dup2(fd, 1);
+		(void)dup2(fd, 2);
+		if (fd > 2)
+			(void)close(fd);
+	}
+	(void)execl("/sbin/shutdown",
+		"shutdown", how, "now", "CTRL-ALT_DEL", NULL);
+	_exit(1);
+}
+
+/*
  * controlled reboot - minix tradition, SIGABRT by tty
  */
 static void
 minixreboot(int sig)
 {
-	if(fork() == 0) {
-		(void)execl("/sbin/shutdown",
-			"shutdown", "-r", "now", "CTRL-ALT_DEL", NULL);
-		_exit(1);
-	}
+	start_shutdown("-r");
 }
 
 /*
- * controlled powerdown
+ * controlled powerdown - SIGUSR1, by the driver of the power button
  */
 static void
 minixpowerdown(int sig)
 {
-	if(fork() == 0) {
-		(void)execl("/sbin/shutdown",
-			"shutdown", "-p", "now", "CTRL-ALT_DEL", NULL);
-		_exit(1);
-	}
+	start_shutdown("-p");
 }
 #endif /* defined(__minix) */
 

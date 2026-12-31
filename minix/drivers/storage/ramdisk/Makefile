@@ -262,6 +262,14 @@ ETC+=			firmware/${f}
 ETCSRC.firmware/${f}=	${RAMDISK_WIFI}/${f}
 .endfor
 .endif
+# A Windows program to try winrun with, port/test/x86_64/windows/window.c.
+# Nothing in the tree builds one, it takes a mingw compiler: RAMDISK_WINEXE
+# names the finished window.exe, and only then is it in the image.
+.if !empty(RAMDISK_WINEXE)
+RAMDISK_DEFINES+=	-DRAMDISK_WINEXE=1
+ETC+=			window.exe
+ETCSRC.window.exe=	${RAMDISK_WINEXE}
+.endif
 # And the driver that has the screen in place of fb, when screen(sh) says so.
 PROGRAMS+=		radeon_fb
 dir.radeon_fb:=	minix/drivers/video/radeon_fb

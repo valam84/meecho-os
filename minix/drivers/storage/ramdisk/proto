@@ -37,6 +37,9 @@ d--755 0 0
 #if RAMDISK_WIFI == 1
 		wifitest ---755 0 0 etc/wifitest
 #endif
+#if RAMDISK_WINEXE == 1
+		window.exe ---755 0 0 etc/window.exe
+#endif
 		screen ---755 0 0 etc/screen
 #endif
 	$

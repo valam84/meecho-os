@@ -118,13 +118,11 @@ int do_memfd_create(void)
 	unlock_vmnt(vmp);
 	return(r);
   }
-  fp->fp_filp[fd] = filp;
   filp->filp_count = 1;
 
   r = req_newnode(PFS_PROC_NR, fp->fp_effuid, fp->fp_effgid,
 	I_REGULAR | S_IRUSR | S_IWUSR, NO_DEV, &res);
   if (r != OK) {
-	fp->fp_filp[fd] = NULL;
 	filp->filp_count = 0;
 	unlock_filp(filp);
 	unlock_vnode(vp);
@@ -151,6 +149,7 @@ int do_memfd_create(void)
 
   filp->filp_vno = vp;
   filp->filp_flags = O_RDWR;
+  fp->fp_filp[fd] = filp;	/* other threads may see it from here on */
   if (flags & MFD_CLOEXEC)
 	FD_SET(fd, &fp->fp_cloexec_set);
 

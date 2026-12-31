@@ -14,6 +14,7 @@
 /* Structs used in prototypes must be declared as such first. */
 struct filp;
 struct fproc;
+struct fpshare;
 struct timespec;
 struct vmnt;
 struct vnode;
@@ -84,6 +85,8 @@ int get_fd(struct fproc *rfp, int start, mode_t bits, int *k,
 struct filp *get_filp(int fild, tll_access_t locktype);
 struct filp *get_filp2(struct fproc *rfp, int fild, tll_access_t locktype);
 void lock_filp(struct filp *filp, tll_access_t locktype);
+int lock_filp_at(struct filp **filpp, tll_access_t locktype);
+void hold_filp(struct filp *filp);
 void unlock_filp(struct filp *filp);
 void unlock_filps(struct filp *filp1, struct filp *filp2);
 void invalidate_filp(struct filp *);
@@ -123,6 +126,7 @@ void thread_cleanup(void);
 void pm_exit(void);
 int do_fcntl(void);
 void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid);
+void pm_thread(endpoint_t creator, endpoint_t thread);
 void pm_setgid(endpoint_t proc_e, int egid, int rgid);
 void pm_setuid(endpoint_t proc_e, int euid, int ruid);
 void pm_setgroups(endpoint_t proc_e, int ngroups, gid_t *addr);
@@ -426,6 +430,7 @@ int do_select(void);
 void init_select(void);
 void select_callback(struct filp *, int ops);
 void select_forget(void);
+void select_close_filp(struct filp *f);
 void select_cdev_reply1(endpoint_t driver_e, devminor_t minor, int status);
 void select_cdev_reply2(endpoint_t driver_e, devminor_t minor, int status);
 void select_sdev_reply1(dev_t dev, int status);
@@ -447,6 +452,8 @@ void worker_start(struct fproc *rfp, void (*func)(void), message *m_ptr,
 void worker_stop(struct worker_thread *worker);
 void worker_stop_by_endpt(endpoint_t proc_e);
 void worker_yield(void);
+void worker_claim_fd(struct fpshare *sh, int fd);
+int worker_fd_claimed(struct fpshare *sh, int fd);
 void worker_wait(void);
 struct worker_thread *worker_suspend(void);
 void worker_resume(struct worker_thread *org_self);

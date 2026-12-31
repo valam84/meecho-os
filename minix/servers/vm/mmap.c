@@ -177,6 +177,17 @@ static void mmap_file_cont(struct vmproc *vmp, message *replymsg, void *cbarg,
 	if(origmsg->m_mmap.prot & PROT_WRITE)
 		writable = 1;
 
+	if(vmp == NULL) {
+		/* The process went while VFS looked its descriptor up.  VFS
+		 * made VM one of its own for a file; it goes back.
+		 */
+		if(replymsg->VMV_RESULT == OK &&
+		    replymsg->VMV_DEV != VMV_DEV_MEMFD)
+			(void)vfs_request(VMVFSREQ_FDCLOSE, replymsg->VMV_FD,
+				&vmproc[VM_PROC_NR], 0, 0, NULL, NULL, NULL, 0);
+		return;
+	}
+
 	mem_charge(vmp);	/* VFS's answer; the mmap is the process's */
 
 	if(replymsg->VMV_RESULT != OK) {
@@ -217,8 +228,12 @@ static void mmap_file_cont(struct vmproc *vmp, message *replymsg, void *cbarg,
 	mmap_reply.m_type = result;
 	mmap_reply.m_mmap.retaddr = (void *) v;
 
-	if(ipc_send(vmp->vm_endpoint, &mmap_reply) != OK)
-		panic("VM: mmap_file_cont: ipc_send() failed");
+	/* The thread that asked, if it is still there: a process can be on its
+	 * way out, some of its threads gone already.
+	 */
+	if((result = ipc_send(origmsg->m_source, &mmap_reply)) != OK)
+		printf("VM: mmap: no reply to %d: %d\n", origmsg->m_source,
+			result);
 }
 
 /*===========================================================================*

@@ -60,7 +60,8 @@ do_get(void)
 
 	case PM_GETPID:
 		r = mproc[who_p].mp_pid;
-		rmp->mp_reply.m_pm_lc_getpid.parent_pid = mproc[rmp->mp_parent].mp_pid;
+		rmp->mp_reply.m_pm_lc_getpid.parent_pid = 
+			mproc[PROC_OF(rmp)->mp_parent].mp_pid;
 		break;
 
 	case PM_GETPGRP:
@@ -217,7 +218,7 @@ do_set(void)
 				return(EPERM);
 		}
 		rmp->mp_session = rmp->mp_procgrp = rmp->mp_pid;
-		rmp->mp_fgpgrp = 0;
+		PROC_OF(rmp)->mp_fgpgrp = 0;
 
 		m.m_type = VFS_PM_SETSID;
 		m.VFS_PM_ENDPT = rmp->mp_endpoint;
@@ -227,6 +228,9 @@ do_set(void)
 	default:
 		return(EINVAL);
   }
+
+  /* All of this is the process's, not the thread's. */
+  lwp_sync(rmp);
 
   /* Send the request to VFS */
   tell_vfs(rmp, &m);
@@ -257,11 +261,11 @@ do_setpgid(void)
 	return(EINVAL);
 
   if (pid == 0 || pid == mp->mp_pid) {
-	rmp = mp;
+	rmp = PROC_OF(mp);
   } else {
 	rmp = find_proc(pid);
 	if (rmp == NULL || (rmp->mp_flags & EXITING) ||
-	    rmp->mp_parent != who_p)
+	    rmp->mp_parent != owner_p)
 		return(ESRCH);
 	if (rmp->mp_session != mp->mp_session)
 		return(EPERM);
@@ -287,5 +291,6 @@ do_setpgid(void)
 	return(EPERM);
 
   rmp->mp_procgrp = pgid;
+  lwp_sync(rmp);
   return(OK);
 }

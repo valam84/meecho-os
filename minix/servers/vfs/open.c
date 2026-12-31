@@ -92,7 +92,7 @@ int common_open(char path[PATH_MAX], int oflags, mode_t omode, int for_exec)
   struct vmnt *vmp;
   struct dmap *dp;
   struct lookup resolve;
-  int fd, start = 0;
+  int fd, start = 0, fifo_wait = FALSE;
 
   /* Remap the bottom two bits of oflags. */
   bits = (mode_t) mode_map[oflags & O_ACCMODE];
@@ -234,6 +234,7 @@ int common_open(char path[PATH_MAX], int oflags, mode_t omode, int for_exec)
 			}
 			if (r == OK) {
 				r = pipe_open(fd, vp, bits, oflags);
+				if (r == SUSPEND) fifo_wait = TRUE;
 			}
 			if (r != ENXIO) {
 				/* See if someone else is doing a rd or wt on
@@ -275,6 +276,9 @@ int common_open(char path[PATH_MAX], int oflags, mode_t omode, int for_exec)
 		}
 	}
   }
+
+  /* While this thread waits, another may close the descriptor. */
+  if (fifo_wait) hold_filp(fp->fp_filp[fd]);
 
   unlock_filp(filp);
 
@@ -378,7 +382,7 @@ static struct vnode *new_node(struct lookup *resolve, int oflags, mode_t bits)
 		downgrade_vmnt_lock(dir_vmp);
 
 		if (r == EEXIST) {
-			struct vnode *slp, *old_wd;
+			struct vnode *slp, *old_start;
 
 
 			/* Resolve path up to symlink */
@@ -421,10 +425,13 @@ static struct vnode *new_node(struct lookup *resolve, int oflags, mode_t bits)
 			unlock_vnode(vp);
 			unlock_vmnt(dir_vmp);
 
-			old_wd = fp->fp_wd; /* Save orig. working dirp */
-			fp->fp_wd = dirp;
+			/* Not by changing the working directory for the
+			 * time being: other threads may be using it.
+			 */
+			old_start = fp->fp_start;
+			fp->fp_start = dirp;
 			vp = new_node(resolve, oflags, bits);
-			fp->fp_wd = old_wd; /* Restore */
+			fp->fp_start = old_start;
 
 			if (vp != NULL) {
 				put_vnode(dirp);

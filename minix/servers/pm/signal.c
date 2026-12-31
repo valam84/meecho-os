@@ -60,6 +60,7 @@ int do_sigaction(void)
   int r, sig_nr;
   struct sigaction svec;
   struct sigaction *svp;
+  struct mproc *t;
 
   assert(!(mp->mp_flags & (PROC_STOPPED | VFS_CALL | UNPAUSED | EVENT_CALL)));
 
@@ -88,8 +89,12 @@ int do_sigaction(void)
 
   if (svec.sa_handler == SIG_IGN) {
 	sigaddset(&mp->mp_ignore, sig_nr);
-	sigdelset(&mp->mp_sigpending, sig_nr);
-	sigdelset(&mp->mp_ksigpending, sig_nr);
+	FOR_EACH_LWP(t, PROC_OF(mp)) {
+		sigdelset(&t->mp_sigpending, sig_nr);
+		sigdelset(&t->mp_ksigpending, sig_nr);
+	}
+	sigdelset(&PROC_OF(mp)->mp_gsigpending, sig_nr);
+	sigdelset(&PROC_OF(mp)->mp_gksigpending, sig_nr);
 	sigdelset(&mp->mp_catch, sig_nr);
   } else if (svec.sa_handler == SIG_DFL) {
 	sigdelset(&mp->mp_ignore, sig_nr);
@@ -104,6 +109,7 @@ int do_sigaction(void)
   mp->mp_sigact[sig_nr].sa_mask = svec.sa_mask;
   mp->mp_sigact[sig_nr].sa_flags = svec.sa_flags;
   mp->mp_sigreturn = m_in.m_lc_pm_sig.ret;
+  lwp_sync(mp);
   return(OK);
 }
 
@@ -112,9 +118,16 @@ int do_sigaction(void)
  *===========================================================================*/
 int do_sigpending(void)
 {
+  int i;
+
   assert(!(mp->mp_flags & (PROC_STOPPED | VFS_CALL | UNPAUSED | EVENT_CALL)));
 
+  /* The caller's own, and those that any thread may take. */
   mp->mp_reply.m_pm_lc_sigset.set = mp->mp_sigpending;
+  for (i = 1; i < _NSIG; i++) {
+	if (sigismember(&PROC_OF(mp)->mp_gsigpending, i))
+		sigaddset(&mp->mp_reply.m_pm_lc_sigset.set, i);
+  }
   return OK;
 }
 
@@ -299,7 +312,8 @@ static void try_resume_proc(struct mproc *rmp)
    * it either.  A process stopped by a stop signal stays stopped until
    * SIGCONT, whatever the signal work that stopped it along the way.
    */
-  if (rmp->mp_flags & (VFS_CALL | EVENT_CALL | EXITING | JOB_STOPPED))
+  if ((rmp->mp_flags & (VFS_CALL | EVENT_CALL | EXITING | JOB_STOPPED |
+      EXEC_WAIT)) || LWP_GONE(rmp))
 	return;
 
   if ((r = sys_resume(rmp->mp_endpoint)) != OK)
@@ -325,12 +339,22 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
 	return EDEADEPT; /* process is gone. */
   }
   rmp = &mproc[proc_nr];
-  if ((rmp->mp_flags & (IN_USE | EXITING)) != IN_USE) {
+  if (LWP_GONE(rmp)) {
 #if 0
 	printf("PM: process_ksig: %d?? exiting / not in use\n", proc_nr_e);
 #endif
 	return EDEADEPT; /* process is gone. */
   }
+  /* What a thread did wrong is for that thread to handle.  The rest is for
+   * the process, and check_sig() finds the thread for it.
+   */
+  if (HAS_THREADS(PROC_OF(rmp)) && signo < _NSIG &&
+      sigismember(&noign_sset, signo)) {
+	mp = &mproc[0];
+	sig_lwp(rmp, signo, TRUE /*trace*/, TRUE /*ksig*/);
+	return LWP_GONE(rmp) ? EDEADEPT : OK;
+  }
+
   proc_id = rmp->mp_pid;
   mp = &mproc[0];			/* pretend signals are from PM */
   mp->mp_procgrp = rmp->mp_procgrp;	/* get process group right */
@@ -377,9 +401,10 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
 
 	/* If the delay call was to PM, it may have resulted in a VFS call. In
 	 * that case, we must wait with further signal processing until VFS has
-	 * replied. Stop the process.
+	 * replied. Stop the process.  A thread of a process that a stop signal
+	 * has stopped in the meantime has to stop as well, until SIGCONT.
 	 */
-	if (rmp->mp_flags & (VFS_CALL | EVENT_CALL)) {
+	if (rmp->mp_flags & (VFS_CALL | EVENT_CALL | JOB_STOPPED)) {
 		stop_proc(rmp, FALSE /*may_delay*/);
 
 		return OK;
@@ -392,7 +417,7 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
   }
 
   /* See if the process is still alive */
-  if ((mproc[proc_nr].mp_flags & (IN_USE | EXITING)) == IN_USE)  {
+  if (!LWP_GONE(&mproc[proc_nr]))  {
       return OK; /* signal has been delivered */
   }
   else {
@@ -401,17 +426,98 @@ int process_ksig(endpoint_t proc_nr_e, int signo)
 }
 
 /*===========================================================================*
+ *				sig_pick				     *
+ *===========================================================================*/
+static struct mproc *
+sig_pick(struct mproc *owner, int signo)
+{
+/* The thread of a process that takes a signal sent to the process: the main
+ * one if it does not block it, or else the first that does not.
+ */
+  struct mproc *t;
+
+  FOR_EACH_LWP(t, owner) {
+	if (!LWP_GONE(t) && !sigismember(&t->mp_sigmask, signo))
+		return t;
+  }
+  return NULL;
+}
+
+/*===========================================================================*
  *				sig_proc				     *
  *===========================================================================*/
 void
 sig_proc(
-	register struct mproc *rmp,	/* pointer to the process to be signaled */
+	struct mproc *rmp,		/* the process to be signaled */
 	int signo,			/* signal to send to process (1 to _NSIG-1) */
 	int trace,			/* pass signal to tracer first? */
 	int ksig			/* non-zero means signal comes from kernel  */
 )
 {
-/* Send a signal to a process.  Check to see if the signal is to be caught,
+/* Send a signal to a process.  With one thread, that is the thread.  With more
+ * of them, the signal goes to one that does not block it; if all do, it waits
+ * for the first that unblocks it.
+ */
+  struct mproc *t;
+
+  rmp = PROC_OF(rmp);
+  if (!HAS_THREADS(rmp)) {
+	sig_lwp(rmp, signo, trace, ksig);
+	return;
+  }
+
+  /* The process is on its way out already. */
+  if (rmp->mp_flags & GROUP_EXIT)
+	return;
+
+  if (signo == SIGKILL) {
+	sig_proc_exit(rmp, signo);
+	return;
+  }
+
+  FOR_EACH_LWP(t, rmp)
+	job_discard(t, signo);
+
+  /* Continue the whole process, and then give each thread what waited for
+   * it.  A handler for SIGCONT itself runs as for any other signal.
+   */
+  if (signo == SIGCONT && (rmp->mp_flags & JOB_STOPPED)) {
+	job_continue(rmp);
+
+	FOR_EACH_LWP(t, rmp) {
+		if (!LWP_GONE(t) && !(t->mp_flags & (VFS_CALL | EVENT_CALL)))
+			check_pending(t);
+	}
+	if (rmp->mp_flags & GROUP_EXIT)
+		return;
+  }
+
+  if (sigismember(&rmp->mp_ignore, signo) ||
+      (!sigismember(&rmp->mp_catch, signo) && sigismember(&ign_sset, signo)))
+	return;
+
+  if ((t = sig_pick(rmp, signo)) == NULL) {
+	sigaddset(&rmp->mp_gsigpending, signo);
+	if (ksig)
+		sigaddset(&rmp->mp_gksigpending, signo);
+	return;
+  }
+
+  sig_lwp(t, signo, trace, ksig);
+}
+
+/*===========================================================================*
+ *				sig_lwp					     *
+ *===========================================================================*/
+void
+sig_lwp(
+	register struct mproc *rmp,	/* pointer to the thread to be signaled */
+	int signo,			/* signal to send to process (1 to _NSIG-1) */
+	int trace,			/* pass signal to tracer first? */
+	int ksig			/* non-zero means signal comes from kernel  */
+)
+{
+/* Send a signal to a thread of a process.  Check to see if the signal is to be caught,
  * ignored, tranformed into a message (for system processes) or blocked.
  *  - If the signal is to be transformed into a message, request the KERNEL to
  * send the target process a system notification with the pending signal as an
@@ -427,7 +533,7 @@ sig_proc(
   int slot, badignore;
 
   slot = (int) (rmp - mproc);
-  if ((rmp->mp_flags & (IN_USE | EXITING)) != IN_USE) {
+  if (LWP_GONE(rmp)) {
 	panic("PM: signal %d sent to exiting process %d\n", signo, slot);
   }
 
@@ -451,7 +557,7 @@ sig_proc(
   if (!(rmp->mp_flags & PRIV_PROC))
 	job_discard(rmp, signo);
 
-  if (rmp->mp_flags & (VFS_CALL | EVENT_CALL)) {
+  if (rmp->mp_flags & (VFS_CALL | EVENT_CALL | EXEC_WAIT)) {
 	sigaddset(&rmp->mp_sigpending, signo);
 	if(ksig)
 		sigaddset(&rmp->mp_ksigpending, signo);
@@ -614,7 +720,9 @@ sig_proc_exit(
 	int signo			/* signal that caused termination */
 )
 {
-  rmp->mp_sigstatus = (char) signo;
+  if (PROC_OF(rmp)->mp_flags & GROUP_EXIT)
+	return;
+  PROC_OF(rmp)->mp_sigstatus = (char) signo;
   if (sigismember(&core_sset, signo)) {
 	if(!(rmp->mp_flags & PRIV_PROC)) {
 		printf("PM: coredump signal %d for %d / %s\n", signo,
@@ -666,12 +774,14 @@ job_stop(
 	int ksig			/* signal comes from the kernel */
 )
 {
-/* Take the default action of a stop signal: stop the process until SIGCONT.
+/* Take the default action of a stop signal: stop the process until SIGCONT,
+ * all of its threads.
  * The kernel stop is the one signal delivery uses; it may already be in
  * place, when the signal waited for a VFS reply.  If the process is still
  * sending a message, it cannot be stopped yet: the signal waits for the
  * SIGSNDELAY that process_ksig() turns into a check_pending().
  */
+  struct mproc *t, *owner = PROC_OF(rmp);
 
   /* Stopped, init would collect no orphans and no zombies. */
   if (rmp->mp_pid == INIT_PID)
@@ -684,7 +794,20 @@ job_stop(
   if (signo != SIGSTOP && pgrp_orphaned(rmp->mp_procgrp))
 	return;
 
-  if ((rmp->mp_flags & DELAY_CALL) || (!(rmp->mp_flags & PROC_STOPPED) &&
+  if (HAS_THREADS(owner)) {
+	/* One that is still sending a message stops when that is done, in
+	 * process_ksig().  The process counts as stopped from here on.
+	 */
+	FOR_EACH_LWP(t, owner) {
+		if (LWP_GONE(t))
+			continue;
+		t->mp_flags |= JOB_STOPPED;
+		if (!(t->mp_flags & (PROC_STOPPED | DELAY_CALL)))
+			(void) stop_proc(t, TRUE /*may_delay*/);
+	}
+	rmp = owner;
+  } else if ((rmp->mp_flags & DELAY_CALL) ||
+      (!(rmp->mp_flags & PROC_STOPPED) &&
       !stop_proc(rmp, TRUE /*may_delay*/))) {
 	sigaddset(&rmp->mp_sigpending, signo);
 	if (ksig)
@@ -710,13 +833,20 @@ job_continue(
 /* SIGCONT for a stopped process: let it run again.  Should a VFS or event
  * call hold it, try_resume_proc() leaves the resume to restart_sigs().
  */
-  assert(rmp->mp_flags & PROC_STOPPED);
+  struct mproc *t;
 
-  rmp->mp_flags &= ~(JOB_STOPPED | JOB_STOPNEWS);
+  rmp = PROC_OF(rmp);
+  assert((rmp->mp_flags & PROC_STOPPED) || HAS_THREADS(rmp));
+
+  rmp->mp_flags &= ~JOB_STOPNEWS;
   rmp->mp_flags |= JOB_CONTNEWS;
   rmp->mp_stopsig = 0;
 
-  try_resume_proc(rmp);
+  FOR_EACH_LWP(t, rmp) {
+	t->mp_flags &= ~JOB_STOPPED;
+	if (t->mp_flags & PROC_STOPPED)
+		try_resume_proc(t);
+  }
 
   job_news(rmp);
 }
@@ -754,7 +884,7 @@ int ksig;			/* non-zero means signal comes from kernel  */
   count = 0;
   error_code = ESRCH;
   for (rmp = &mproc[NR_PROCS-1]; rmp >= &mproc[0]; rmp--) {
-	if (!(rmp->mp_flags & IN_USE)) continue;
+	if ((rmp->mp_flags & (IN_USE | LWP_THREAD)) != IN_USE) continue;
 
 	/* Check for selection. */
 	if (proc_id > 0 && proc_id != rmp->mp_pid) continue;
@@ -800,7 +930,7 @@ int ksig;			/* non-zero means signal comes from kernel  */
   }
 
   /* If the calling process has killed itself, don't reply. */
-  if ((mp->mp_flags & (IN_USE | EXITING)) != IN_USE) return(SUSPEND);
+  if (LWP_GONE(mp)) return(SUSPEND);
   return(count > 0 ? OK : error_code);
 }
 
@@ -817,8 +947,25 @@ check_pending(register struct mproc *rmp)
    * changed.  At each such place, check_pending() should be called to
    * check for newly unblocked signals.
    */
+  struct mproc *owner = PROC_OF(rmp);
   int i;
   int ksig;
+
+  /* An exec is about to go on; what is pending waits for its outcome. */
+  if (rmp->mp_flags & EXEC_WAIT)
+	return;
+
+  /* Signals that every thread was blocking are for the first to stop. */
+  for (i = 1; i < _NSIG; i++) {
+	if (sigismember(&owner->mp_gsigpending, i) &&
+	    !sigismember(&rmp->mp_sigmask, i)) {
+		sigaddset(&rmp->mp_sigpending, i);
+		if (sigismember(&owner->mp_gksigpending, i))
+			sigaddset(&rmp->mp_ksigpending, i);
+		sigdelset(&owner->mp_gsigpending, i);
+		sigdelset(&owner->mp_gksigpending, i);
+	}
+  }
 
   for (i = 1; i < _NSIG; i++) {
 	if (sigismember(&rmp->mp_sigpending, i) &&
@@ -826,8 +973,10 @@ check_pending(register struct mproc *rmp)
 		ksig = sigismember(&rmp->mp_ksigpending, i);
 		sigdelset(&rmp->mp_sigpending, i);
 		sigdelset(&rmp->mp_ksigpending, i);
-		sig_proc(rmp, i, FALSE /*trace*/, ksig);
+		sig_lwp(rmp, i, FALSE /*trace*/, ksig);
 
+		if (LWP_GONE(rmp))
+			break;
 		if (rmp->mp_flags & (VFS_CALL | EVENT_CALL)) {
 			/* Signals must be rechecked upon return from the new
 			 * VFS call, unless the process was killed. In both
@@ -850,6 +999,17 @@ restart_sigs(struct mproc *rmp)
  */
 
   if (rmp->mp_flags & (VFS_CALL | EVENT_CALL | EXITING)) return;
+
+  /* An exit that waited for VFS?  Of the process, or of this thread. */
+  if (rmp->mp_flags & GROUP_EXIT) {
+	lwp_proceed(rmp);
+	return;
+  }
+  if ((rmp->mp_flags & (LWP_THREAD | LWP_DYING)) == (LWP_THREAD | LWP_DYING)) {
+	lwp_exit(rmp);
+	return;
+  }
+  if (rmp->mp_flags & EXEC_WAIT) return;	/* lwp_proceed() goes on */
 
   if (rmp->mp_flags & TRACE_EXIT) {
 	/* Tracer requested exit with specific exit value */
@@ -901,7 +1061,7 @@ unpause(
 	return FALSE;
 
   /* Check to see if process is hanging on a WAIT or SIGSUSPEND call. */
-  if (rmp->mp_flags & (WAITING | SIGSUSPENDED)) {
+  if (rmp->mp_flags & (WAITING | SIGSUSPENDED | LWP_WAITING)) {
 	/* Stop the process from running. Do not interrupt the actual call yet.
 	 * sig_send() will interrupt the call and resume the process afterward.
 	 * No delay calls: we know for a fact that the process called us.
@@ -969,6 +1129,7 @@ sig_send(
   if (sigflags & SA_RESETHAND) {
 	sigdelset(&rmp->mp_catch, signo);
 	rmp->mp_sigact[signo].sa_handler = SIG_DFL;
+	lwp_sync(rmp);
   }
   sigdelset(&rmp->mp_sigpending, signo);
   sigdelset(&rmp->mp_ksigpending, signo);
@@ -988,8 +1149,8 @@ sig_send(
   }
 
   /* Was the process suspended in PM? Then interrupt the blocking call. */
-  if (rmp->mp_flags & (WAITING | SIGSUSPENDED)) {
-	rmp->mp_flags &= ~(WAITING | SIGSUSPENDED);
+  if (rmp->mp_flags & (WAITING | SIGSUSPENDED | LWP_WAITING)) {
+	rmp->mp_flags &= ~(WAITING | SIGSUSPENDED | LWP_WAITING);
 
 	reply(slot, EINTR);
 

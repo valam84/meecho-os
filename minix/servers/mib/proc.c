@@ -38,6 +38,8 @@ static int hnext_tab[NR_PROCS];		/* ..to PM process slot */
 static clock_t tabs_updated = 0;	/* when the tables were last updated */
 static int tabs_valid = TRUE;		/* FALSE if obtaining tables failed */
 
+static void fold_threads(void);
+
 /*
  * Update the process tables by pulling in new copies from the kernel, PM, and
  * VFS, but only every so often and only if it has not failed before.  Return
@@ -111,6 +113,8 @@ update_tables(void)
 		return FALSE;
 	}
 
+	fold_threads();
+
 	tabs_valid = TRUE;
 	tabs_updated = now;
 
@@ -134,6 +138,85 @@ update_tables(void)
 	}
 
 	return TRUE;
+}
+
+/*
+ * Threads have slots of their own in the three tables, but nobody outside
+ * should take them for processes: they have the PID of their process, and
+ * their time is its time.  Fold each into its process, and make its slot look
+ * unused.  Must be done before anything looks at IN_USE in 'mproc_tab'.
+ */
+static void
+fold_threads(void)
+{
+	struct proc *kp, *okp;
+	int mslot, owner;
+
+	for (mslot = 0; mslot < NR_PROCS; mslot++) {
+		if ((mproc_tab[mslot].mp_flags & (IN_USE | LWP_THREAD)) !=
+		    (IN_USE | LWP_THREAD))
+			continue;
+
+		mproc_tab[mslot].mp_flags &= ~IN_USE;
+
+		owner = mproc_tab[mslot].mp_owner;
+		if (owner < 0 || owner >= NR_PROCS || owner == mslot)
+			continue;
+
+		/*
+		 * The kernel's table is older than PM's by a moment, in which
+		 * the thread may have ended or started.
+		 */
+		kp = &proc_tab[NR_TASKS + mslot];
+		okp = &proc_tab[NR_TASKS + owner];
+		if (RTS_ISSET(kp, RTS_SLOT_FREE) ||
+		    kp->p_endpoint != mproc_tab[mslot].mp_endpoint)
+			continue;
+
+		okp->p_user_time += kp->p_user_time;
+		okp->p_sys_time += kp->p_sys_time;
+		okp->p_cycles += kp->p_cycles;
+		okp->p_kipc_cycles += kp->p_kipc_cycles;
+		okp->p_kcall_cycles += kp->p_kcall_cycles;
+	}
+}
+
+/*
+ * Return the slot of the next thread of the process in the given slot, after
+ * 'prev' (-1 to start), or NO_SLOT.  The main thread is not one of them.
+ */
+static int
+next_thread(int mslot, int prev)
+{
+
+	if (mproc_tab[mslot].mp_nlwps == 0)
+		return NO_SLOT;
+
+	while (++prev < NR_PROCS)
+		if ((mproc_tab[prev].mp_flags & LWP_THREAD) &&
+		    mproc_tab[prev].mp_owner == mslot &&
+		    !RTS_ISSET(&proc_tab[NR_TASKS + prev], RTS_SLOT_FREE))
+			return prev;
+
+	return NO_SLOT;
+}
+
+/*
+ * Is any thread of the process in this slot running, or able to?
+ */
+static int
+is_runnable(int mslot)
+{
+	int tslot;
+
+	if (proc_is_runnable(&proc_tab[NR_TASKS + mslot]))
+		return TRUE;
+
+	for (tslot = -1; (tslot = next_thread(mslot, tslot)) != NO_SLOT; )
+		if (proc_is_runnable(&proc_tab[NR_TASKS + tslot]))
+			return TRUE;
+
+	return FALSE;
 }
 
 /*
@@ -250,7 +333,7 @@ get_lwp_stat(int mslot, uint64_t * wcptr, char * wmptr, size_t wmsz,
 	    RTS_ISSET(kp, RTS_P_STOP))
 		return LSSTOP;
 
-	if (proc_is_runnable(kp))
+	if (is_runnable(mslot))
 		return LSRUN;
 
 	/*
@@ -402,7 +485,8 @@ fill_lwp_common(struct kinfo_lwp * l, int kslot, uint32_t * estcpu)
 	struct proc *kp;
 	struct timeval tv;
 	clock_t uptime;
-	uint32_t hz;
+	uint32_t hz, cpticks, est;
+	int tslot;
 
 	kp = &proc_tab[kslot];
 
@@ -453,6 +537,18 @@ fill_lwp_common(struct kinfo_lwp * l, int kslot, uint32_t * estcpu)
 	 */
 	l->l_pctcpu = cpuavg_getstats(&kp->p_cpuavg, &l->l_cpticks, estcpu,
 	    uptime, hz);
+
+	/* The other threads count toward the same process. */
+	if (kslot < NR_TASKS)
+		return;
+	for (tslot = -1;
+	    (tslot = next_thread(kslot - NR_TASKS, tslot)) != NO_SLOT; ) {
+		l->l_pctcpu += cpuavg_getstats(
+		    &proc_tab[NR_TASKS + tslot].p_cpuavg, &cpticks, &est,
+		    uptime, hz);
+		l->l_cpticks += cpticks;
+		*estcpu += est;
+	}
 }
 
 /*
@@ -1278,7 +1374,7 @@ mib_minix_proc_data(struct mib_call * call, struct mib_node * node __unused,
 	else if ((mflags & (TRACE_STOPPED | JOB_STOPPED)) ||
 	    RTS_ISSET(kp, RTS_P_STOP))
 		mpd.mpd_flags |= MPDF_STOPPED;
-	else if (proc_is_runnable(kp))
+	else if (pid > 0 ? is_runnable(mslot) : proc_is_runnable(kp))
 		mpd.mpd_flags |= MPDF_RUNNABLE;
 	mpd.mpd_blocked_on = P_BLOCKEDON(kp);
 	mpd.mpd_priority = kp->p_priority;

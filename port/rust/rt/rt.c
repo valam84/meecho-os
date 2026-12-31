@@ -6,8 +6,9 @@
  * There is one thread, and this is honest about it: pthread_create() answers
  * EAGAIN, which std hands on as an error from thread::Builder::spawn().  A
  * mutex can then only be taken by its owner, and parking is a wait for an
- * unpark() that came first, or for time to pass.  When the kernel has
- * threads, this file is what goes.
+ * unpark() that came first, or for time to pass.  The kernel has threads now
+ * (<lwp.h>, <sys/futex.h>), but libc's malloc() and stdio are not yet safe to
+ * use from two; a real libpthread brings both, and then this file goes.
  */
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -181,8 +182,6 @@ pthread_getspecific(int k)
 
 /* Parking. */
 static volatile int token;
-
-int _lwp_self(void) { return 1; }
 
 int
 _lwp_unpark(int lwp, const void *hint)

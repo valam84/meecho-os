@@ -283,8 +283,9 @@ static void delivermsg(struct proc *rp)
 
         if (copy_msg_to_user(&rp->p_delivermsg,
                                 (message *) rp->p_delivermsg_vir)) {
-                if(rp->p_misc_flags & MF_MSGFAILED) {
-                        /* 2nd consecutive failure means this won't succeed */
+                if((rp->p_misc_flags & MF_MSGFAILED) &&
+                                rp->p_vmrequest.vmresult != OK) {
+                        /* VM was asked, and there is nothing it can do. */
                         printf("WARNING wrong user pointer 0x%08lx from "
                                 "process %s / %d\n",
                                 rp->p_delivermsg_vir,
@@ -292,7 +293,10 @@ static void delivermsg(struct proc *rp)
                                 rp->p_endpoint);
                         cause_sig(rp->p_nr, SIGSEGV);
                 } else {
-                        /* 1st failure means we have to ask VM to handle it */
+                        /* We have to ask VM to handle it.  Once may not be
+                         * enough: another thread that forks makes the page
+                         * copy-on-write again before this one gets to run.
+                         */
                         vm_suspend(rp, rp, rp->p_delivermsg_vir,
                                 sizeof(message), VMSTYPE_DELIVERMSG, 1);
                         rp->p_misc_flags |= MF_MSGFAILED;
@@ -359,7 +363,9 @@ not_runnable_pick_new:
 	get_cpulocal_var(proc_ptr) = p;
 
 #ifdef CONFIG_SMP
-	if (p->p_misc_flags & MF_FLUSH_TLB && get_cpulocal_var(ptproc) == p)
+	/* The space may be loaded for another thread, and then stays loaded. */
+	if (p->p_misc_flags & MF_FLUSH_TLB && get_cpulocal_var(ptproc) &&
+	    proc_owner(get_cpulocal_var(ptproc)) == proc_owner(p))
 		tlb_must_refresh = 1;
 #endif
 	switch_address_space(p);

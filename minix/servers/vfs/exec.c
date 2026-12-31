@@ -316,6 +316,13 @@ int pm_exec(vir_bytes path, size_t path_len, vir_bytes frame, size_t frame_len,
   if (0 > r)
 	FAILCHECK(r);
 
+  /* The program is there and may be run.  From here on the process changes,
+   * and its other threads must be gone first.  That is PM's to do: it ends
+   * them and asks again.
+   */
+  if (fp_has_threads(fp))
+	FAILCHECK(VFS_PM_EXEC_THREADS);
+
   if (0 < r) {
 	/* Switch the executable vnode to the interpreter */
 	execi.is_dyn = 1;

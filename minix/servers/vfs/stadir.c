@@ -116,6 +116,7 @@ int do_chroot(void)
  *===========================================================================*/
 static int change_into(struct vnode **result, struct vnode *vp)
 {
+  struct vnode *old_vp;
   int r;
 
   if (*result == vp) return(OK);	/* Nothing to do */
@@ -128,9 +129,10 @@ static int change_into(struct vnode **result, struct vnode *vp)
   if (r != OK) return(r);
 
   /* Everything is OK.  Make the change. */
-  put_vnode(*result);		/* release the old directory */
   dup_vnode(vp);
+  old_vp = *result;
   *result = vp;			/* acquire the new one */
+  put_vnode(old_vp);		/* release the old directory; may block */
   return(OK);
 }
 

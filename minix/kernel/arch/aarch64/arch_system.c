@@ -119,6 +119,27 @@ arch_proc_reset(struct proc *pr)
 }
 
 /*===========================================================================*
+ *				arch_thread_init			     *
+ *===========================================================================*/
+/*
+ * After arch_proc_reset(): a thread of 'owner', entered at pc as if called
+ * with one argument.  p_ttbr carries the owner's ASID along with the table,
+ * as it has to: the TLB entries are the same entries.
+ */
+void
+arch_thread_init(struct proc *pr, const struct proc *owner, vir_bytes pc,
+	vir_bytes sp, vir_bytes arg, vir_bytes tls)
+{
+	pr->p_seg.p_ttbr = owner->p_seg.p_ttbr;
+	pr->p_seg.p_ttbr_v = owner->p_seg.p_ttbr_v;
+	tls_base[TLS_SLOT(pr)] = tls;
+
+	pr->p_reg.pc = pc;
+	pr->p_reg.sp = sp;
+	pr->p_reg.retreg = arg;		/* x0 */
+}
+
+/*===========================================================================*
  *				sync_icache				     *
  *===========================================================================*/
 /*

@@ -61,7 +61,7 @@ static int is_regular_file(struct filp *f);
 static int is_pipe(struct filp *f);
 static int is_char_device(struct filp *f);
 static int is_sock_device(struct filp *f);
-static void select_lock_filp(struct filp *f, int ops);
+static int select_lock_filp(struct filp **fpp, int ops);
 static int select_request_file(struct filp *f, int *ops, int block,
 	struct fproc *rfp);
 static int select_request_char(struct filp *f, int *ops, int block,
@@ -277,7 +277,11 @@ int do_select(void)
 		wantops = (f->filp_select_ops |= ops);
 		type = se->type[fd];
 		assert(type >= 0);
-		select_lock_filp(f, wantops);
+		if (!select_lock_filp(&se->filps[fd], wantops)) {
+			/* Closed by another thread; as f == NULL above. */
+			ops2tab(SEL_RD | SEL_WR, fd, se);
+			continue;
+		}
 		r = fdtypes[type].select_request(f, &wantops, se->block, fp);
 		unlock_filp(f);
 		if (r != OK && r != SUSPEND) {
@@ -1337,10 +1341,11 @@ static void wipe_select(struct selectentry *se)
 /*===========================================================================*
  *				select_lock_filp			     *
  *===========================================================================*/
-static void select_lock_filp(struct filp *f, int ops)
+static int select_lock_filp(struct filp **fpp, int ops)
 {
 /* Lock a filp and vnode based on which operations are requested. This function
- * may block its calling thread, obviously.
+ * may block its calling thread, obviously. Return FALSE if another thread of
+ * the process closed the file before we got the lock.
  */
   tll_access_t locktype;
 
@@ -1350,7 +1355,37 @@ static void select_lock_filp(struct filp *f, int ops)
 	/* Selecting for error or writing requires exclusive access */
 	locktype = VNODE_WRITE;
 
-  lock_filp(f, locktype);
+  return lock_filp_at(fpp, locktype);
+}
+
+/*===========================================================================*
+ *				select_close_filp			     *
+ *===========================================================================*/
+void select_close_filp(struct filp *f)
+{
+/* The last reference to this file is going, while a select(2) of another thread
+ * of the process waits for it. Have that select report the descriptor ready,
+ * as for a file whose driver is gone: the next call on it says what happened.
+ * This function MUST NOT block its calling thread.
+ */
+  int fd, s, restart;
+  struct selectentry *se;
+
+  for (s = 0; s < MAXSELECTS; s++) {
+	se = &selecttab[s];
+	if (se->requestor == NULL) continue;
+
+	restart = FALSE;
+	for (fd = 0; fd < se->nfds; fd++) {
+		if (se->filps[fd] != f) continue;
+		ops2tab(SEL_RD | SEL_WR, fd, se);
+		se->filps[fd] = NULL;
+		select_cancel_filp(f);
+		restart = TRUE;
+	}
+	if (restart)
+		restart_proc(se);
+  }
 }
 
 /*

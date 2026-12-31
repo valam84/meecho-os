@@ -27,9 +27,8 @@ SRCS+=	sigsetjmp.S
 # Already defined in minix/lib/libc/arch/aarch64/sys and minix/lib/libc/sys
 .else
 SRCS+=	makecontext.c resumecontext.c swapcontext.S
-
-SRCS+=	_lwp.c
 .endif
+SRCS+=	_lwp.c
 
 #LSRCS.arm.gen=	Lint_bswap16.c Lint_bswap32.c Lint_swapcontext.c
 #LSRCS+=		${LSRCS.arm.gen}

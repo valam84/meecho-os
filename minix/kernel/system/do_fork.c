@@ -5,6 +5,7 @@
  *   m_lsys_krn_sys_fork.endpt		(parent, process that forked)
  *   m_lsys_krn_sys_fork.slot		(child's process table slot)
  *   m_lsys_krn_sys_fork.flags		(fork flags)
+ *   m_lsys_krn_sys_fork.{pc,sp,arg,tls} (PFF_THREAD: where to start)
  *   m_krn_lsys_sys_fork.endpt		(endpoint of the child)
  *   m_krn_lsys_sys_fork.msgaddr	(new memory map for the child)
  */
@@ -40,6 +41,77 @@
 #if USE_FORK
 
 /*===========================================================================*
+ *				fork_thread				     *
+ *===========================================================================*/
+static int
+fork_thread(struct proc *rpp, struct proc *rpc, message *m_ptr)
+{
+/* A thread: a slot of its own in the address space of rpp, starting at a
+ * function with one argument on a stack of its own.  Nothing of what rpp was
+ * doing is its business, so - unlike a forked child - it does not start out
+ * as a copy of rpp's registers, and rpp may be in any state.
+ */
+#if defined(__aarch64__) || defined(__x86_64__)
+  struct proc *owner = proc_owner(rpp);
+  proc_nr_t nr = m_ptr->m_lsys_krn_sys_fork.slot;
+  int gen;
+
+  /* A service has privileges of its own, bound to one slot. */
+  if ((priv(rpp)->s_flags & SYS_PROC) || nr < 0) return(EPERM);
+
+  /* On most fronts the slot is as new as a cleared one; what is taken over
+   * is what makes it a user process like the owner: privileges, scheduling,
+   * name - and the address space, page table, tag and all.
+   */
+  gen = _ENDPOINT_G(rpc->p_endpoint);
+  if (++gen >= _ENDPOINT_MAX_GENERATION)
+	gen = 1;
+
+  memset(rpc, 0, sizeof(*rpc));
+  rpc->p_magic = PMAGIC;
+  rpc->p_rts_flags = RTS_NO_QUANTUM;	/* until it's scheduled */
+  rpc->p_nr = nr;
+  rpc->p_endpoint = _ENDPOINT(gen, nr);
+  rpc->p_priv = owner->p_priv;
+  rpc->p_priority = owner->p_priority;
+  rpc->p_quantum_size_ms = owner->p_quantum_size_ms;
+  rpc->p_scheduler = owner->p_scheduler;
+  rpc->p_cpu = owner->p_cpu;
+#ifdef CONFIG_SMP
+  memcpy(rpc->p_cpu_mask, owner->p_cpu_mask, sizeof(rpc->p_cpu_mask));
+  bits_fill(rpc->p_stale_tlb, CONFIG_MAX_CPUS);
+#endif
+  rpc->p_misc_flags = owner->p_misc_flags & MF_NICED;
+  rpc->p_delivermsg.m_source = NONE;
+  rpc->p_vmrequest.saved.reqmsg.m_source = NONE;
+  (void) sigemptyset(&rpc->p_pending);
+  strlcpy(rpc->p_name, owner->p_name, sizeof(rpc->p_name));
+  reset_proc_accounting(rpc);
+  cpuavg_init(&rpc->p_cpuavg);
+
+  arch_proc_reset(rpc);		/* registers, FP area, no thread pointer */
+  arch_thread_init(rpc, owner, m_ptr->m_lsys_krn_sys_fork.pc,
+	m_ptr->m_lsys_krn_sys_fork.sp, m_ptr->m_lsys_krn_sys_fork.arg,
+	m_ptr->m_lsys_krn_sys_fork.tls);
+
+  rpc->p_owner = owner;
+  rpc->p_nextthread = owner->p_nextthread;
+  owner->p_nextthread = rpc;
+
+  /* The page tables may be in VM's hands at this very moment. */
+  if (RTS_ISSET(owner, RTS_VMINHIBIT))
+	RTS_SET(rpc, RTS_VMINHIBIT);
+
+  m_ptr->m_krn_lsys_sys_fork.endpt = rpc->p_endpoint;
+  m_ptr->m_krn_lsys_sys_fork.msgaddr = 0;
+
+  return OK;
+#else
+  return ENOSYS;
+#endif
+}
+
+/*===========================================================================*
  *				do_fork					     *
  *===========================================================================*/
 int do_fork(struct proc * caller, message * m_ptr)
@@ -63,6 +135,9 @@ int do_fork(struct proc * caller, message * m_ptr)
   rpp = proc_addr(p_proc);
   rpc = proc_addr(m_ptr->m_lsys_krn_sys_fork.slot);
   if (isemptyp(rpp) || ! isemptyp(rpc)) return(EINVAL);
+
+  if (m_ptr->m_lsys_krn_sys_fork.flags & PFF_THREAD)
+	return fork_thread(rpp, rpc, m_ptr);
 
   assert(!(rpp->p_misc_flags & MF_DELIVERMSG));
 
@@ -95,6 +170,11 @@ int do_fork(struct proc * caller, message * m_ptr)
    */
   arch_copy_tls(rpc, rpp);
 #endif
+
+  /* A thread that forks is, in the child, all there is. */
+  rpc->p_owner = NULL;
+  rpc->p_nextthread = NULL;
+  memset(&rpc->p_futex, 0, sizeof(rpc->p_futex));
 
   rpc->p_reg.retreg = 0;	/* child sees pid = 0 to know it is child */
   rpc->p_user_time = 0;		/* set all the accounting times to 0 */

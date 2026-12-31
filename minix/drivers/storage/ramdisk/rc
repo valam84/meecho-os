@@ -251,6 +251,17 @@ then
 		fi
 		n=$((i + 1))
 	done
+	# The older controllers, behind a USB 2 connector that is not the
+	# above's: one driver for all of them.
+	if [ "`sysenv usb`" != 0 ] && minix-service -c up /service/ohci \
+	    -label usbd$n -args "log=$usblog" 2>/dev/null
+	then
+		for drv in usb_hub usb_kbd usb_mouse
+		do
+			minix-service -c up /service/$drv -label $drv$n \
+			    -args "hcd=usbd$n log=$usblog" || :
+		done
+	fi
 
 	# The disks, when the root is on one or blkdrv= names a driver; without
 	# either, a system started from a USB stick leaves the machine's own

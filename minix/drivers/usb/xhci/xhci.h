@@ -29,6 +29,7 @@
  *   xhci_pci.c   a PC's: found on the PCI bus, taken from the firmware;
  *                instead of the four files around it here
  *   xhci_dwc3.c  the DWC3 core around the xHCI: its mode, its PHY interface
+ *   xhci_mem.c   memory both of them use, and the rings laid out in it
  *   xhci_ring.c  the structures the controller and the driver share
  *   xhci_dev.c   one device: its slot, contexts, endpoints, transfers
  *   xhci_tree.c  the devices together: which hangs off which hub, and
@@ -513,6 +514,9 @@ phys_bytes xhci_control_start(struct xhci_device *dev, uint8_t request_type,
 int xhci_td_event(struct xhci_td *td, const struct xhci_trb *ev,
 	unsigned *actual, unsigned *cc);
 void xhci_doorbell(struct xhci_device *dev, unsigned target);
+uint32_t xhci_portsc(unsigned port);
+void xhci_portsc_set(unsigned port, uint32_t v);
+void xhci_say_state(void);
 
 /* xhci_tree.c */
 unsigned xhci_new_id(void);
@@ -554,6 +558,18 @@ static inline void
 xhci_wr(vir_bytes block, unsigned off, uint32_t val)
 {
 	*(volatile uint32_t *)(block + off) = val;
+}
+
+static inline struct xhci_trb *
+trb_at(vir_bytes ring, unsigned i)
+{
+	return (struct xhci_trb *)(ring + i * sizeof(struct xhci_trb));
+}
+
+static inline phys_bytes
+trb_phys(phys_bytes ring, unsigned i)
+{
+	return ring + i * sizeof(struct xhci_trb);
 }
 
 /*

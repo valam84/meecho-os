@@ -350,7 +350,7 @@ xhci_control(struct xhci_device *dev, uint8_t request_type, uint8_t request,
 	    XHCI_TRB_TYPE(XHCI_TRB_STATUS) | XHCI_TRB_IOC |
 	    (length != 0 && dir_in ? 0 : XHCI_TRB_DIR_IN));
 
-	xhci_wr(xhci.regs, xhci.dboff + XHCI_DB(dev->slot), XHCI_DB_EP0);
+	xhci_doorbell(dev, XHCI_DB_EP0);
 
 	memset(&ev, 0, sizeof(ev));
 	if (xhci_events_drain(500000, &ev, XHCI_TRB_TRANSFER_EVENT) == 0 ||
@@ -858,7 +858,7 @@ xhci_transfer_start_buf(struct xhci_device *dev, struct xhci_ep *ep,
 		done += chunk;
 	} while (left != 0);
 
-	xhci_wr(xhci.regs, xhci.dboff + XHCI_DB(dev->slot), ep->dci);
+	xhci_doorbell(dev, ep->dci);
 
 	return last;
 }
@@ -1002,7 +1002,7 @@ xhci_transfer(struct xhci_device *dev, struct xhci_ep *ep, size_t length,
 	xhci_t_setup += (unsigned long)frclock_64_to_micros(
 	    delta_frclock_64(t_enter, t_ring));
 
-	xhci_wr(xhci.regs, xhci.dboff + XHCI_DB(dev->slot), ep->dci);
+	xhci_doorbell(dev, ep->dci);
 
 	memset(&ev, 0, sizeof(ev));
 	if (xhci_events_drain(5000000, &ev, XHCI_TRB_TRANSFER_EVENT) == 0 ||
@@ -1496,6 +1496,9 @@ device_attach(struct xhci_device *dev, unsigned port, unsigned speed,
 		return r;
 	}
 
+	/* Two milliseconds to get used to it (9.2.6.3); Linux gives ten. */
+	micro_delay(10000);
+
 	log_info(&xhci_log, "root port %u route 0x%x: slot %u, %s speed, "
 	    "addressed\n", dev->port + 1, dev->route, dev->slot,
 	    speed_word(dev->speed));
@@ -1565,10 +1568,8 @@ device_attach(struct xhci_device *dev, unsigned port, unsigned speed,
 int
 xhci_device_attach(unsigned port, struct xhci_device *dev)
 {
-	uint32_t portsc = xhci_rd(xhci.regs, xhci.caplength +
-	    XHCI_PORTSC(port));
-
-	return device_attach(dev, port, XHCI_PORTSC_SPEED(portsc), NULL, 0);
+	return device_attach(dev, port, XHCI_PORTSC_SPEED(xhci_portsc(port)),
+	    NULL, 0);
 }
 
 /*

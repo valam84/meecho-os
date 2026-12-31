@@ -1,6 +1,6 @@
 # Makefile for the xHCI host controller driver
 PROG=	xhci
-SRCS=	xhci.c xhci_ring.c xhci_dev.c xhci_tree.c xhci_urb.c
+SRCS=	xhci.c xhci_mem.c xhci_ring.c xhci_dev.c xhci_tree.c xhci_urb.c
 
 .if ${MACHINE_ARCH} == "x86_64"
 # A PCI device, with nothing around it.

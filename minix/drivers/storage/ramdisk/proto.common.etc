@@ -26,6 +26,9 @@
 #endif
 #if defined(__x86_64__)
 			radeon ---644 0 0 etc/system.conf.d/radeon
+#if RAMDISK_WIFI == 1
+			rtl8723be ---644 0 0 etc/system.conf.d/rtl8723be
+#endif
 			uds ---644 0 0 etc/system.conf.d/uds
 			xhci ---644 0 0 etc/system.conf.d/xhci
 			usb_hub ---644 0 0 etc/system.conf.d/usb_hub
@@ -33,6 +36,12 @@
 			usb_mouse ---644 0 0 etc/system.conf.d/usb_mouse
 #endif
 		$
+#if RAMDISK_WIFI == 1
+		firmware d--755 0 0
+			rtl8723befw_36.bin ---644 0 0 etc/firmware/rtl8723befw_36.bin
+			LICENCE.rtlwifi-firmware.txt ---644 0 0 etc/firmware/LICENCE.rtlwifi-firmware.txt
+		$
+#endif
 		ssh d--755 0 0
 			sshd_config ---644 0 0 etc/sshd_config
 		$

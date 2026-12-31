@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <openssl/crypto.h>
 #include "rtl.h"
@@ -23,6 +24,21 @@ static struct packet {
 } packets[QUEUE];
 static unsigned head, queued;
 static int linked;
+static unsigned interrupts, networks;
+
+/* printf() of a service started from a shell goes nowhere; this reaches the
+ * console, the screen's included. */
+static void __printflike(1, 2)
+say(const char *fmt, ...)
+{
+	char line[160];
+	va_list ap;
+
+	va_start(ap, fmt);
+	(void)vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	(void)sys_diagctl_diag(line, strlen(line));
+}
 
 static uint32_t
 mm_read(unsigned r, unsigned width)
@@ -134,18 +150,17 @@ out:
 static void
 report(const struct wcn_bss *b)
 {
-	char name[33], line[128];
+	char name[33];
 	unsigned i;
 
 	for (i = 0; i < b->ssid_len; i++)
 		name[i] = b->ssid[i] >= 32 && b->ssid[i] < 127 ? b->ssid[i] : '?';
 	name[i] = 0;
-	(void)snprintf(line, sizeof(line),
-	    "rtl8723be: channel %u  %d dBm  %s  %s\n", b->chan, b->rssi,
+	networks++;
+	say("rtl8723be: channel %u  %d dBm  %s  %s\n", b->chan, b->rssi,
 	    b->sec == WCN_SEC_OPEN ? "open" :
 	    b->sec == WCN_SEC_WPA2_PSK || b->sec == WCN_SEC_WPA2_WPA3 ?
 	    "WPA2-PSK" : "other", b->hidden ? "<hidden>" : name);
-	(void)sys_diagctl_diag(line, strlen(line));
 }
 
 static void
@@ -172,8 +187,11 @@ stop(void)
 		sys_irqrmpolicy(&hook);
 		installed = 0;
 	}
-	if (card.running)
+	if (card.running) {
+		say("rtl8723be: heard %u frames, %u networks, %u interrupts\n",
+		    card.frames, networks, interrupts);
 		rtl_stop(&card);
+	}
 	if (dev >= 0) {
 		pci_attr_w16(dev, PCI_CR, pci_attr_r16(dev, PCI_CR) & ~PCI_CR_MAST_EN);
 		(void)pci_attr_r16(dev, PCI_CR);
@@ -200,39 +218,46 @@ start(unsigned instance, netdriver_addr_t *mac, uint32_t *caps, unsigned *ticks)
 	phys_bytes pa;
 	int i, r, io, irq;
 	long join = 0;
+	const char *step;
 
 	(void)env_parse("join", "d", 0, &join, 0, 1);
 	if (instance || firmware() || (join && profile())) {
-		char msg[] = "rtl8723be: check firmware, instance and profile\n";
-
-		(void)sys_diagctl_diag(msg, sizeof(msg) - 1);
+		say("rtl8723be: check firmware, instance and profile\n");
 		goto fail;
 	}
+	step = "no RTL8723BE on the PCI bus";
 	pci_init();
 	for (r = pci_first_dev(&i, &vendor, &product); r == 1;
 	    r = pci_next_dev(&i, &vendor, &product))
 		if (vendor == 0x10ec && product == 0xb723)
 			break;
-	if (r != 1 || pci_reserve_ok(i) != OK)
-		goto fail;
+	if (r != 1)
+		goto say_step;
+	step = "the PCI service refuses the card";
+	if (pci_reserve_ok(i) != OK)
+		goto say_step;
 	dev = i;
 	/* The PCI service sets up the MSI capability on reservation. Keep
 	 * bus mastering off until all descriptor addresses are valid. */
 	command = pci_attr_r16(dev, PCI_CR) | PCI_CR_MEM_EN;
 	pci_attr_w16(dev, PCI_CR, command & ~PCI_CR_MAST_EN);
 	irq = pci_attr_r8(dev, PCI_ILR);
-	if (irq < MSI_IRQ_FIRST || irq >= NR_IRQ_VECTORS ||
-	    pci_get_bar64(dev, PCI_BAR + 8, &base, &size, &io) != OK ||
+	step = "the card has no MSI";
+	if (irq < MSI_IRQ_FIRST || irq >= NR_IRQ_VECTORS)
+		goto say_step;
+	step = "the card's registers are not where they should be";
+	if (pci_get_bar64(dev, PCI_BAR + 8, &base, &size, &io) != OK ||
 	    io || !base || size < BAR_SIZE)
-		goto fail;
+		goto say_step;
 	regs = vm_map_phys(SELF, (void *)(vir_bytes)base, BAR_SIZE);
 	if (regs == MAP_FAILED) {
 		regs = NULL;
-		goto fail;
+		goto say_step;
 	}
+	step = "no memory for DMA below 4 GiB";
 	card.dma = alloc_contig(sizeof(*card.dma), AC_ALIGN4K, &pa);
 	if (!card.dma || pa > UINT32_MAX - sizeof(*card.dma) + 1)
-		goto fail;
+		goto say_step;
 	card.pa = pa;
 	card.read = mm_read;
 	card.write = mm_write;
@@ -240,16 +265,27 @@ start(unsigned instance, netdriver_addr_t *mac, uint32_t *caps, unsigned *ticks)
 	card.report = report;
 	card.deliver = deliver;
 	card.random = nonce;
+	step = "the kernel refuses the interrupt";
 	if (sys_irqsetpolicy(irq, IRQ_REENABLE, &hook) != OK)
-		goto fail;
+		goto say_step;
 	installed = 1;
-	if (rtl_start(&card, fw, sizeof(fw)) || sys_irqenable(&hook) != OK)
+	if (rtl_start(&card, fw, sizeof(fw))) {
+		say("rtl8723be: the card stopped at %s (0x%x)\n",
+		    card.step ? card.step : "the start", card.detail);
 		goto fail;
+	}
+	if (sys_irqenable(&hook) != OK)
+		goto say_step;
 	pci_attr_w16(dev, PCI_CR, command | PCI_CR_MAST_EN);
 	memcpy(mac->na_addr, card.sta.self, 6);
 	*caps = NDEV_CAP_BCAST | NDEV_CAP_MCAST;
 	*ticks = (sys_hz() * 3 + 19) / 20;
+	say("rtl8723be: the card is up, %s%s\n",
+	    card.ssid_len ? "looking for the network" : "listening only",
+	    card.uncalibrated ? " (radio not calibrated)" : "");
 	return OK;
+say_step:
+	say("rtl8723be: %s\n", step);
 fail:
 	stop();
 	return ENXIO;
@@ -320,6 +356,7 @@ static void
 interrupt(unsigned mask)
 {
 	(void)mask;
+	interrupts++;
 	process(0);
 }
 

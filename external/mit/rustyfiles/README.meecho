@@ -12,3 +12,7 @@ there.  The import is a commit of its own and MEECHO's changes come after it,
 so "git log -p dist" shows them; each is marked with "MEECHO".  Next import:
 
 	port/files-import.sh /path/to/rustyfiles /path/to/rarchive
+
+On a Linux host "cargo test -p rf-archive" fails in 5 tests: four want archives
+that are not here, one must not be root.  With RARCHIVE_NO_THREADS=1 two more:
+an archive lists a folder more, and an error has other words.

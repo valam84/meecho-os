@@ -4,3 +4,6 @@ Upstream:  https://github.com/gelenmedya/rarchive  (MIT, dist/LICENSE)
 Commit:    19f7f66424c1df80084a73fc85dbc2cf73fe7028  (the one rustyfiles pins)
 
 The tests (archives of 6 MB) are not here.
+
+MEECHO's change: have_threads().  Where there are none (or with
+RARCHIVE_NO_THREADS=1) everything is unpacked by the calling thread.

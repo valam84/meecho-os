@@ -255,6 +255,7 @@ answer_sent(struct queue *q)
 {
 	struct sent *s, *was;
 	struct window *w;
+	int left;
 	i64 r;
 
 	for (;;) {
@@ -268,7 +269,10 @@ answer_sent(struct queue *q)
 		was = q->now;
 		q->now = s;
 		r = w != NULL ? call_window(w, s->msg, s->w, s->l) : 0;
+		left = q->now != s;	/* ReplyMessage: s is no more */
 		q->now = was;
+		if (left)
+			continue;
 		lock();
 		if (s->alone)
 			free(s);
@@ -917,7 +921,7 @@ set_timer(struct window *w, u64 id, u32 ms, timerproc f)
 	poke(q);
 }
 
-void
+int
 kill_timer(struct window *w, u64 id)
 {
 	struct queue *q = w != NULL ? w->q : my_queue();
@@ -929,8 +933,9 @@ kill_timer(struct window *w, u64 id)
 		if (t->h == h && t->id == id) {
 			*p = t->next;
 			free(t);
-			return;
+			return 1;
 		}
+	return 0;
 }
 
 /* ---- the next message ---- */
@@ -1519,14 +1524,17 @@ static W void PostQuitMessage(int code) { post_quit(code); }
 static W BOOL
 ReplyMessage(i64 r)
 {
-	struct sent *s = my_queue()->now;
+	struct queue *q = my_queue();
+	struct sent *s = q->now;
 	LOCKED;
 
-	if (s == NULL || s->alone || s->done)
+	if (s == NULL || s->alone)
 		return 0;
-	/* The sender's own memory is gone after this: it is not touched. */
+	/* s is the sender's own memory, and the sender goes on from here. */
 	s->result = r;
-	s->alone = 0;
+	s->done = 1;
+	q->now = NULL;
+	poke(s->from);
 	return 1;
 }
 static W BOOL InSendMessage(void) { return my_queue()->now != NULL; }
@@ -1586,8 +1594,7 @@ SetTimer(HANDLE h, u64 id, u32 ms, timerproc f)
 static W BOOL
 KillTimer(HANDLE h, u64 id)
 {
-	kill_timer(window_of(h), id);
-	return 1;
+	return kill_timer(window_of(h), id);
 }
 
 static W HANDLE

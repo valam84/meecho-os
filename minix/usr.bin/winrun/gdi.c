@@ -475,7 +475,8 @@ static void
 thin(struct dc *d, POINT a, POINT b, const struct paint *p, u32 style, int *n)
 {
 	int dx = abs(b.x - a.x), dy = abs(b.y - a.y);
-	int sx = a.x < b.x ? 1 : -1, sy = a.y < b.y ? 1 : -1, e = dx - dy;
+	int sx = a.x < b.x ? 1 : -1, sy = a.y < b.y ? 1 : -1, i;
+	i64 l = MAX(dx, dy);
 
 	if (style == 0 && (dx == 0 || dy == 0)) {
 		RECT r = { MIN(a.x, b.x), MIN(a.y, b.y), MAX(a.x, b.x) + 1,
@@ -490,16 +491,13 @@ thin(struct dc *d, POINT a, POINT b, const struct paint *p, u32 style, int *n)
 		paint(d, &r, p);
 		return;
 	}
-	while (a.x != b.x || a.y != b.y) {
-		RECT r = { a.x, a.y, a.x + 1, a.y + 1 };
-		int e2 = 2 * e;
+	/* Halfway between two pixels it is the upper or the left one. */
+	for (i = 0; i < l; i++) {
+		int x = a.x + sx * ((2ll * i * dx + l - (sx > 0)) / (2 * l));
+		int y = a.y + sy * ((2ll * i * dy + l - (sy > 0)) / (2 * l));
 
 		if (dash(style, (*n)++))
-			paint(d, &r, p);
-		if (e2 > -dy)
-			e -= dy, a.x += sx;
-		if (e2 < dx)
-			e += dx, a.y += sy;
+			paint(d, &(RECT){ x, y, x + 1, y + 1 }, p);
 	}
 }
 
@@ -584,17 +582,17 @@ static void
 thick(struct shape *s, POINT a, POINT b, int width)
 {
 	double dx = b.x - a.x, dy = b.y - a.y, l = sqrt(dx * dx + dy * dy);
-	double r = width / 2., x0 = a.x + .5, y0 = a.y + .5;
+	double r = width / 2., c = r - .1, x0 = a.x + .5, y0 = a.y + .5;
 	double x1 = b.x + .5, y1 = b.y + .5, nx, ny;
 	int i, n = MIN(64, 8 + width);
 
 	for (i = 0; i < n; i++) {
 		double u = 2 * M_PI * i / n, v = 2 * M_PI * (i + 1) / n;
 
-		edge(s, x0 + r * cos(u), y0 + r * sin(u), x0 + r * cos(v),
-		    y0 + r * sin(v));
-		edge(s, x1 + r * cos(u), y1 + r * sin(u), x1 + r * cos(v),
-		    y1 + r * sin(v));
+		edge(s, x0 + c * cos(u), y0 + c * sin(u), x0 + c * cos(v),
+		    y0 + c * sin(v));
+		edge(s, x1 + c * cos(u), y1 + c * sin(u), x1 + c * cos(v),
+		    y1 + c * sin(v));
 	}
 	if (l == 0)
 		return;
@@ -665,7 +663,8 @@ polygons(struct dc *d, const POINT *p, const int *count, int n)
 		for (k = 0; k < count[i]; k++) {
 			const POINT *to = &q[(k + 1) % count[i]];
 
-			edge(&s, q[k].x, q[k].y, to->x, to->y);
+			edge(&s, q[k].x + .5, q[k].y + .5, to->x + .5,
+			    to->y + .5);
 		}
 	paint_shape(d, &s, d->s.poly == 2, &b);
 	for (i = 0, q = p; i < n; q += count[i++])
@@ -698,6 +697,28 @@ rounded(struct dc *d, RECT r, int w, int h)
 {
 	struct paint in = paint_of(d, d->s.brush), out = paint_of_pen(d);
 	int t = out.style == 1 ? 0 : pen_width(d), y;
+	int corners = w == 0 || h == 0;
+
+	if (t == 0) {			/* the pen's share of the pixels */
+		r.right--;
+		r.bottom--;
+	} else if (t > 1 && (d->s.pen->style & 15) != 6) {
+		/* The pen goes along the middle of its width. */
+		if (corners) {
+			POINT p[] = { { r.left, r.top }, { r.right - 1, r.top },
+			    { r.right - 1, r.bottom - 1 },
+			    { r.left, r.bottom - 1 } };
+			int n = 4;
+
+			if (!empty(&r))
+				polygons(d, p, &n, 1);
+			return;
+		}
+		r = (RECT){ r.left - t / 2, r.top - t / 2,
+		    r.right + (t - 1) / 2, r.bottom + (t - 1) / 2 };
+		w += t - 1;
+		h += t - 1;
+	}
 	RECT i = { r.left + t, r.top + t, r.right - t, r.bottom - t };
 
 	w = MIN(w, r.right - r.left);
@@ -1603,6 +1624,31 @@ FillRgn(HANDLE h, HANDLE rgn, HANDLE brush)
 		paint(d, &r, &p);
 	}
 	return 1;
+}
+/* The part within w and h of the outside; an own brush is not taken. */
+static W BOOL
+FrameRgn(HANDLE h, HANDLE rgn, HANDLE brush, int w, int high)
+{
+	static const int way[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+	HANDLE in = CreateRectRgn(0, 0, 0, 0), at = CreateRectRgn(0, 0, 0, 0);
+	int i;
+	BOOL ok;
+
+	if (CombineRgn(in, rgn, NULL, 5) == 0) {
+		DeleteObject(in);
+		DeleteObject(at);
+		return 0;
+	}
+	for (i = 0; i < 4; i++) {
+		CombineRgn(at, rgn, NULL, 5);
+		OffsetRgn(at, way[i][0] * w, way[i][1] * high);
+		CombineRgn(in, in, at, 1);
+	}
+	CombineRgn(at, rgn, in, 4);
+	ok = FillRgn(h, at, brush);
+	DeleteObject(in);
+	DeleteObject(at);
+	return ok;
 }
 static W BOOL PaintRgn(HANDLE h, HANDLE rgn)
 { DC_OF(h); return FillRgn(h, rgn, d->s.brush->t.h); }
@@ -2532,7 +2578,7 @@ const struct export gdi32_exports[] = {
 	F(CreateRectRgn), F(CreateRectRgnIndirect), F(CreateRoundRectRgn),
 	F(CreateEllipticRgn), F(CreateEllipticRgnIndirect), F(CombineRgn),
 	F(SetRectRgn), F(OffsetRgn), F(GetRgnBox), F(PtInRegion),
-	F(RectInRegion), F(EqualRgn), F(FillRgn), F(PaintRgn),
+	F(RectInRegion), F(EqualRgn), F(FillRgn), F(PaintRgn), F(FrameRgn),
 	F(ExtSelectClipRgn), F(SelectClipRgn), F(IntersectClipRect),
 	F(ExcludeClipRect), F(GetClipBox), F(GetClipRgn), F(PtVisible),
 	F(RectVisible), F(MoveToEx), F(GetCurrentPositionEx), F(LineTo),

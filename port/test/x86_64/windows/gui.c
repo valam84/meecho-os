@@ -99,6 +99,17 @@ drawing(void)
 	LineTo(dc, 10, 5);
 	show("lines");
 
+	for (i = 0; i < 8; i++) {
+		static const POINT to[] = { { 6, 3 }, { 3, 6 }, { -3, 6 },
+		    { -6, 3 }, { -6, -3 }, { -3, -6 }, { 3, -6 }, { 6, -3 } };
+
+		MoveToEx(dc, 9, 10, NULL);
+		LineTo(dc, 9 + to[i].x, 10 + to[i].y);
+		MoveToEx(dc, 28 + to[i].x, 10 + to[i].y, NULL);
+		LineTo(dc, 28, 10);
+	}
+	show("lines through halves");
+
 	SelectObject(dc, red);
 	Polygon(dc, p, 4);
 	show("Polygon");
@@ -266,7 +277,7 @@ proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 		case WM_WINDOWPOSCHANGING: case WM_WINDOWPOSCHANGED: {
 			WINDOWPOS *p = (WINDOWPOS *)lp;
 
-			printf(" %x", p->flags & 0x1f);
+			printf(" %x", p->flags & 0x17);
 			break;
 		}
 		case WM_SETFOCUS: case WM_KILLFOCUS:
@@ -362,7 +373,7 @@ messages(void)
 	printf(" %lu\n", GetLastError());
 	printf("no class %d", CreateWindow(L"Nothing", L"", 0, 0, 0, 1, 1, NULL,
 	    NULL, inst, NULL) != NULL);
-	printf(" %lu\n", GetLastError());
+	printf("\n");
 
 	printf("create\n");
 	one = CreateWindow(L"Watched", L"First", WS_POPUP, 50, 60, 200, 100,

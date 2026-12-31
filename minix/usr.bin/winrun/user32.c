@@ -393,7 +393,8 @@ limits_of(struct window *w, int out[4])
 {
 	int m[10] = { 0, 0, screen_w, screen_h, 0, 0, 1, 1, 32767, 32767 };
 
-	tell(w, 0x24, 0, (i64)m);
+	if ((w->style & WS_THICKFRAME) || !(w->style & (WS_POPUP | WS_CHILD)))
+		tell(w, 0x24, 0, (i64)m);
 	if (!(w->style & WS_THICKFRAME)) {
 		m[6] = m[8] = MAX(1, w->r.right - w->r.left);
 		m[7] = m[9] = MAX(1, w->r.bottom - w->r.top);
@@ -622,6 +623,15 @@ set_pos(struct window *w, HANDLE after, int x, int y, int cx, int cy, u32 how)
 		p.cy = MAX(1, p.cy);
 	}
 	how = p.how;
+	if (p.cx != was.right - was.left || p.cy != was.bottom - was.top ||
+	    (how & 0x20)) {
+		struct { RECT r[3]; void *pos; } n = { { { p.x, p.y,
+		    p.x + p.cx, p.y + p.cy }, was, client(w) }, &p };
+
+		tell(w, 0x83, 1, (i64)&n);
+		if (window_of(h) != w)
+			return;
+	}
 	lock();
 	sized = p.cx != was.right - was.left || p.cy != was.bottom - was.top;
 	if (!sized)
@@ -707,6 +717,13 @@ show_window(struct window *w, int how)
 		tell(w, 0x18, on, 0);
 		if (window_of(h) != w)
 			return;
+		if (!root && !shown(w->parent)) {
+			lock();
+			w->style ^= WS_VISIBLE;
+			layout++;
+			unlock(NULL);
+			return;
+		}
 		set_pos(w, NULL, 0, 0, 0, 0, NOSIZE | NOMOVE |
 		    (on ? SHOWWINDOW : HIDEWINDOW) |
 		    (!root || how == 4 || how == 7 || how == 8 || !on ?
@@ -716,7 +733,7 @@ show_window(struct window *w, int how)
 	if (window_of(h) != w || !on || w->shown_once)
 		return;
 	w->shown_once = 1;
-	if (root) {
+	if (root && !(w->style & WS_POPUP)) {
 		r = client(w);
 		tell(w, 0x05, 0, (u32)(u16)r.right | (u32)(u16)r.bottom << 16);
 		if (window_of(h) == w)
@@ -806,7 +823,9 @@ destroy(struct window *w)
 	    !(w->exstyle & 4))
 		tell(w->parent, 0x210, 2 | (w->id & 0xffff) << 16, (i64)h);
 	w->dying = 0;		/* it is still a window for the program */
-	if (w->style & WS_VISIBLE)
+	if ((w->style & WS_VISIBLE) && w->parent != desktop)
+		show_window(w, 0);
+	else if (w->style & WS_VISIBLE)
 		set_pos(w, NULL, 0, 0, 0, 0, NOSIZE | NOMOVE | NOZORDER |
 		    NOACTIVATE | HIDEWINDOW);
 	if (window_of(h) != w)
@@ -1021,6 +1040,8 @@ create(u32 ex, const wc *class, const wc *name, u32 style, int x, int y,
 	if (p == desktop)
 		p = NULL;
 	if (!(style & (WS_CHILD | WS_POPUP)))
+		style |= WS_CAPTION;
+	if (!(style & WS_CHILD))
 		style |= WS_CLIPSIBLINGS;
 	if (x == USE_DEFAULT) {
 		static int step;
@@ -1070,7 +1091,7 @@ create(u32 ex, const wc *class, const wc *name, u32 style, int x, int y,
 	FIELD(const wc *, s, 56) = name;
 	FIELD(const wc *, s, 64) = class;
 	FIELD(u32, s, 72) = ex;
-	if (w->parent == desktop) {
+	if (!(style & WS_CHILD)) {
 		int l[4];
 
 		limits_of(w, l);
@@ -1080,6 +1101,13 @@ create(u32 ex, const wc *class, const wc *name, u32 style, int x, int y,
 			end_tree(w);
 		return NULL;
 	}
+	{
+		RECT r = w->r;
+
+		tell(w, 0x83, 0, (i64)&r);
+		if (window_of(h) != w)
+			return NULL;
+	}
 	if (tell(w, 0x01, 0, (i64)s) == -1) {
 		if (window_of(h) == w)
 			destroy(w);
@@ -1087,13 +1115,13 @@ create(u32 ex, const wc *class, const wc *name, u32 style, int x, int y,
 	}
 	if (window_of(h) != w)
 		return NULL;
-	if (style & WS_CHILD) {
+	if (style & (WS_CHILD | WS_POPUP)) {
 		RECT r = client(w);
 
 		tell(w, 0x05, 0, (u32)(u16)r.right | (u32)(u16)r.bottom << 16);
 		tell(w, 0x03, 0, (u32)(u16)(w->r.left + w->edge) |
 		    (u32)(u16)(w->r.top + w->edge) << 16);
-		if (!(ex & 4) && window_of(h) == w)
+		if ((style & WS_CHILD) && !(ex & 4) && window_of(h) == w)
 			tell(w->parent, 0x210, 1 | (w->id & 0xffff) << 16,
 			    (i64)h);
 	}

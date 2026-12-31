@@ -28,8 +28,12 @@ def disk(display, app):
 	# mkfs proto fields cannot contain spaces. Use private staging names.
 	stage = Path(display.WORK) / "pe"
 	stage.mkdir(parents=True, exist_ok=True)
+	# Copy distribution templates, not private sessions or recent files.
+	templates = {"dolocalconf.xml", "disablenppautoupdate.xml",
+	    "langs.model.xml", "stylers.model.xml"}
 	files = [app] + sorted(f for f in app.parent.iterdir()
-	    if f.is_file() and f.suffix.lower() in (".dll", ".ini", ".properties"))
+	    if f.is_file() and (f.suffix.lower() in (".dll", ".ini", ".properties")
+	    or (app.name.lower() == "notepad++.exe" and f.name.lower() in templates)))
 	entries = ""
 	if app.name.lower() == "7zfm.exe":
 		archive = stage / "sample.zip"
@@ -58,7 +62,7 @@ def run(m, app):
 	# /N prevents the uninstaller from spawning a detached copy in /tmp.
 	arg = " /N" if app.name.lower() == "uninstall.exe" else ""
 	if app.name.lower() == "7zfm.exe":
-		arg = " /usr/bin/sample.zip"
+		arg = r" 'C:\usr\bin\sample.zip'"
 	editor = app.name.lower() in ("akelpad.exe", "notepad++.exe", "scite.exe")
 	if editor:
 		m.type("echo original >/tmp/edit.txt\n")
@@ -74,12 +78,15 @@ def run(m, app):
 	def visible():
 		_, _, px = m.picture()
 		# Sample every 16th pixel. Ignore the pointer and small changes.
-		return sum(a != b for a, b in zip(empty[::48], px[::48])) > 500
+		# The short-lived 7-Zip "Opening..." window is about 660 by
+		# 400. Require the larger file manager before pressing Tab.
+		threshold = 19000 if app.name.lower() == "7zfm.exe" else 500
+		return sum(a != b for a, b in zip(empty[::48], px[::48])) > threshold
 
 	opened = False
 	try:
 		m.until("no window", visible, 40)
-		time.sleep(1)
+		time.sleep(3 if editor or app.name.lower() == "7zfm.exe" else 1)
 		opened = visible()
 		if opened:
 			m.shot("opened")
@@ -101,7 +108,7 @@ def run(m, app):
 	out = m.wait(r"^status=[0-9]+$")
 	status = int(re.search(r"^status=(\d+)$", out, re.M)[1])
 	m.shot("exit")
-	if not opened or status >= 126 or re.search(r"SIGSEGV|Segmentation fault", out):
+	if not opened or status >= 126 or (editor and status) or re.search(r"SIGSEGV|Segmentation fault", out):
 		raise RuntimeError("window=%s exit=%d\n%s" % (opened, status, out[-800:]))
 	if editor:
 		m.type("cat /tmp/edit.txt; echo\n")

@@ -247,6 +247,7 @@ def steps(m):
 	yield "the mouse: movement and a click"
 
 	if "usb" in m.case:
+		yield from usb_crash(m)
 		m.type("poweroff\n")
 		m.p.wait(30)
 		yield "poweroff switches the machine off"
@@ -258,6 +259,39 @@ def steps(m):
 		raise RuntimeError("no reason given:\n" + m.text())
 	m.shot("panic")
 	yield "a panic shows on the screen"
+
+
+def usb_crash(m):
+	"""
+	The drivers of the controllers are killed; they come back, and what is
+	plugged in has to work again without anybody touching it.  The command
+	that kills waits first: the last key's release has to be out.
+	"""
+	for n in range(1, 4):
+		m.type("clear; sleep 1; for p in /proc/[0-9]*; do grep -q "
+		    "' xhci ' $p/psinfo && kill -9 ${p#/proc/} && "
+		    "echo k''illed; done\n")
+		m.wait(r"^killed$", 10)
+		end = time.time() + 40
+		while True:			# keys typed too soon are lost
+			time.sleep(2)
+			m.type("\necho al''ive %d\n" % n)
+			time.sleep(1)
+			if re.search(r"^alive %d$" % n, m.text(), re.M):
+				break
+			if time.time() > end:
+				m.shot("dead")
+				raise RuntimeError("no keyboard after crash "
+				    "%d:\n%s" % (n, m.text()))
+	yield "the keyboard, after three crashes of the controllers' drivers"
+
+	m.type("clear; mouseev -q -t 6\n")
+	time.sleep(1.5)
+	m.mon("mouse_move 30 20")
+	m.mon("mouse_button 1")
+	m.mon("mouse_button 0")
+	m.wait(r"^MOUSE events 4 x 30 y 20 wheel 0 b1 1/1", 15)
+	yield "and the mouse"
 
 
 def main():

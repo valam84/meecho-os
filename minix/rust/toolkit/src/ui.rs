@@ -13,7 +13,7 @@ use crate::scene::{compare, Op, Painter, Picture, Shape, Style, REACH};
 use crate::theme;
 use meecho_display::mods;
 use meecho_motion::Spring;
-use meecho_raster::{fade, mix, Canvas, Damage, Rect};
+use meecho_raster::{fade, mix, Canvas, Damage, Rect, Scale};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -58,7 +58,7 @@ pub struct Input {
     /// A button of the mouse and whether this is its first, second... click.
     pub pressed: Option<(u32, u32)>,
     pub released: Option<u32>,
-    /// Pixels to scroll down.
+    /// Points to scroll down.
     pub wheel: i32,
     pub key: Option<Key>,
     pub mods: u32,
@@ -99,6 +99,8 @@ struct Kept {
 pub struct Ui {
     pub(crate) input: Input,
     size: (i32, i32),
+    scale: Scale,
+    pixels: Rect,
     painter: Rc<RefCell<Painter>>,
 
     layers: Vec<Layer>,
@@ -135,10 +137,19 @@ pub struct Ui {
 
 impl Default for Ui {
     fn default() -> Ui {
+        Ui::at_scale(theme::scale())
+    }
+}
+
+impl Ui {
+    /// A surface at a fixed scale. Ui::default uses MEECHO_SCALE.
+    pub fn at_scale(scale: Scale) -> Ui {
         Ui {
+            scale,
+            pixels: Rect::default(),
             input: Input::default(),
             size: (0, 0),
-            painter: Painter::shared(),
+            painter: Painter::shared(scale),
             layers: Vec::new(),
             current: 0,
             clip: Rect::default(),
@@ -166,7 +177,12 @@ impl Default for Ui {
 
 /// A pass and what is made of it.
 impl Ui {
-    pub fn pass(&mut self, input: Input, size: (i32, i32), f: impl FnOnce(&mut Ui)) {
+    /// Size and pointer arrive in surface pixels. The application sees
+    /// points throughout, including the distance scrolled per wheel notch.
+    pub fn pass(&mut self, mut input: Input, size: (i32, i32), f: impl FnOnce(&mut Ui)) {
+        self.pixels = Rect::new(0, 0, size.0, size.1);
+        let size = (self.scale.points(size.0), self.scale.points(size.1));
+        input.pointer = input.pointer.map(|(x, y)| (self.scale.point(x), self.scale.point(y)));
         self.pass += 1;
         (self.input, self.size, self.wake) = (input, size, None);
         self.layers = vec![Layer { id: BASE, ops: Vec::new() }];
@@ -186,7 +202,12 @@ impl Ui {
         self.top = self.layers.last().map_or(BASE, |l| l.id);
         let layers = &self.layers;
         self.focus.retain(|layer, _| layers.iter().any(|l| l.id == *layer));
-        if old_top == self.top {
+        if old_top != self.top {
+            // This pass drew focus and hover for the previous top layer.
+            // If release and Enter arrived in one frame, there may be no
+            // further event after a dialog closes. Redraw the exposed layer.
+            self.wake_at(input.now);
+        } else {
             let at = self.focus.get(&old_top).and_then(|f| self.order.iter().position(|o| o == f));
             if at.is_none() {
                 self.focus.remove(&old_top);
@@ -362,7 +383,7 @@ impl Ui {
         self.input.mods
     }
 
-    /// The wheel over `r`, for one that does not `scroll`: pixels down.
+    /// The wheel over `r`, for one that does not `scroll`: points down.
     pub fn wheel(&mut self, r: Rect) -> i32 {
         let over = self.listens() && self.pointer().is_some_and(|(x, y)| r.has(x, y));
         if over { std::mem::take(&mut self.input.wheel) } else { 0 }
@@ -433,6 +454,9 @@ impl Ui {
     fn put(&mut self, place: Rect, clip: Rect, shape: Shape) {
         let clip = clip.intersect(&self.clip);
         if !clip.is_empty() && self.opacity > 0 {
+            // Compare, damage and rasterise in the same coordinate system.
+            let place = self.scale.rect(place);
+            let clip = self.scale.rect(clip).intersect(&self.pixels);
             self.layers[self.current].ops.push(Op { place, clip, shape });
         }
     }
@@ -504,7 +528,7 @@ impl Ui {
         self.painter.borrow().face(style).height()
     }
 
-    /// The place between two letters of `text` nearest to `x` pixels.
+    /// The place between two letters of `text` nearest to `x` points.
     pub fn hit(&self, style: Style, text: &str, x: i32) -> usize {
         self.painter.borrow().face(style).hit(text, x as f32)
     }

@@ -120,11 +120,13 @@ impl Icon {
         }
     }
 
-    pub(crate) fn coverage(self, size: i32) -> Vec<u8> {
-        let scale = 16.0 / size as f32;
+    /// Rasterise the outline directly on the device grid, with a one-pixel
+    /// antialiasing band regardless of the requested size.
+    pub(crate) fn coverage(self, pixels: i32) -> Vec<u8> {
+        let scale = 16.0 / pixels as f32;
         let at = |v: i32| (v as f32 + 0.5) * scale;
-        (0..size * size)
-            .map(|i| coverage(self.distance(at(i % size), at(i / size)) / scale) as u8)
+        (0..pixels * pixels)
+            .map(|i| coverage(self.distance(at(i % pixels), at(i / pixels)) / scale) as u8)
             .collect()
     }
 }

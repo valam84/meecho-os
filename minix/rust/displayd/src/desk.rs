@@ -16,7 +16,7 @@ use meecho_display_proto::{
     self as proto, button, mods, state, Event, Fault, Request, Role, FORMAT_ARGB8888,
     FORMAT_XRGB8888, NOTCH, SUBPIXEL,
 };
-use meecho_raster::{Canvas, Damage, Rect};
+use meecho_raster::{Canvas, Damage, Rect, Scale};
 use meecho_sys::socket::Peer;
 use std::rc::{Rc, Weak};
 
@@ -706,16 +706,28 @@ impl<M: Memory> Desk<M> {
         let step = self.cascade % 8 * 48 - 96;
         self.cascade = (self.cascade + 1) % 8;
         let within = |pos: i32, size: i32, room: i32| pos.min(room - size).max(0);
-        let (work, whole) = (self.work(), h + paint::BAR);
+        let work = self.work();
+        let requested = (w, h);
+        let scaled = self.shell != Some(client) && paint::scale() != Scale::Normal;
+        let (w, h) = if scaled {
+            let room = paint::room(work);
+            (w.min(room.0.max(MIN.0)), h.min(room.1.max(MIN.1)))
+        } else {
+            requested
+        };
+        let whole = h + paint::bar_height();
+        let edge = if scaled { paint::EDGE } else { 0 };
         let place = paint::filling(Rect::new(
-            work.x + within((work.w - w) / 2 + step, w, work.w),
-            work.y + within((work.h - whole) / 2 + step, whole, work.h),
+            work.x + edge + within((work.w - w) / 2 + step - edge, w, work.w - 2 * edge),
+            work.y + within((work.h - whole) / 2 + step, whole, work.h - edge),
             w,
             whole,
         ));
         let pid = self.client(client).map_or(0, |c| c.peer.pid);
         self.number += 1;
         let mut new = Window::new(client, pid, id, self.number, place);
+        // If the frame did not fit, ask for the smaller content on first commit.
+        new.asked = requested;
         let old = self.saved.iter().position(|s| s.pid == pid && s.surface == id);
         let mut at = self.top_of(0);
         if let Some(old) = old {
@@ -1142,7 +1154,7 @@ impl<M: Memory> Desk<M> {
     fn reachable(&self, p: Rect) -> Rect {
         let x = p.x.clamp(REACHABLE - p.w, (self.width - REACHABLE).max(REACHABLE - p.w));
         let work = self.work();
-        let top = work.y + paint::BAR;
+        let top = work.y + paint::bar_height();
         let y = p.y.clamp(top, (work.bottom() - 8).max(top));
         Rect::new(x, y, p.w, p.h)
     }
@@ -1156,7 +1168,7 @@ impl<M: Memory> Desk<M> {
         self.damage_screen(self.zone_place);
         if zone != Fill::None {
             let place = self.place_for(zone);
-            self.zone_place = Rect::new(place.x, place.y - paint::BAR, place.w, place.h + paint::BAR);
+            self.zone_place = paint::outer(place, Frame::Flat);
             self.damage_screen(self.zone_place);
         }
         let to = if zone == Fill::None { 0.0 } else { 1.0 };
@@ -1180,9 +1192,14 @@ impl<M: Memory> Desk<M> {
             }
         };
         // The bar stays on the screen, whichever way it is pulled.
-        let top = if sides & TOP != 0 { dy.max(self.work().y + paint::BAR - p.y) } else { dy };
+        let top = if sides & TOP != 0 { dy.max(self.work().y + paint::bar_height() - p.y) } else { dy };
         let (w, h) = (p.w + grow(dx, LEFT, RIGHT), p.h + grow(top, TOP, BOTTOM));
-        let (w, h) = self.windows[i].allowed(w.min(MAX_SIDE as i32), h.min(MAX_SIDE as i32));
+        let limit = if paint::scale() == Scale::Normal {
+            (MAX_SIDE as i32, MAX_SIDE as i32)
+        } else {
+            paint::room(self.work())
+        };
+        let (w, h) = self.windows[i].allowed(w.min(limit.0), h.min(limit.1));
         let x = if sides & LEFT != 0 { p.right() - w } else { p.x };
         let y = if sides & TOP != 0 { p.bottom() - h } else { p.y };
         self.windows[i].fill = Fill::None;
@@ -1330,6 +1347,7 @@ impl<M: Memory> Desk<M> {
     /// What of which window is at the pointer?
     fn under(&self) -> Option<(usize, Part)> {
         let (x, y) = (self.x, self.y);
+        let (lip, grip, corner) = (paint::px(LIP), paint::px(GRIP), paint::px(CORNER));
         for (i, w) in self.windows.iter().enumerate().rev().filter(|(_, w)| w.live()) {
             let frame = if w.fill == Fill::None { Frame::Window } else { Frame::Flat };
             let (p, o) = (w.place, paint::outer(w.place, frame));
@@ -1340,12 +1358,12 @@ impl<M: Memory> Desk<M> {
                 continue;
             }
             let can = self.can_resize(i);
-            if let Some(b) = paint::button_at(p, self.can(i), x, y).filter(|_| y >= o.y + LIP) {
+            if let Some(b) = paint::button_at(p, self.can(i), x, y).filter(|_| y >= o.y + lip) {
                 return Some((i, Part::Button(b)));
             }
             if can && w.fill == Fill::None {
-                let near = Rect::new(o.x - GRIP, o.y - GRIP, o.w + 2 * GRIP, o.h + 2 * GRIP);
-                let bar = Rect::new(o.x + 2, o.y + LIP, o.w - 4, paint::BAR - LIP);
+                let near = Rect::new(o.x - grip, o.y - grip, o.w + 2 * grip, o.h + 2 * grip);
+                let bar = Rect::new(o.x + 2, o.y + lip, o.w - 4, paint::bar_height() - lip);
                 if near.has(x, y) && !bar.has(x, y) {
                     let side = |at: i32, start: i32, end: i32, long: i32, low, high| {
                         if at < start + long {
@@ -1356,9 +1374,9 @@ impl<M: Memory> Desk<M> {
                             0
                         }
                     };
-                    let (beside, above) = (x < o.x + 1 || x >= o.right() - 1, y < o.y + LIP || y >= o.bottom() - 1);
-                    let sides = side(x, o.x, o.right(), if above { CORNER } else { 1 }, LEFT, RIGHT)
-                        | side(y, o.y, o.bottom(), if beside { CORNER } else { LIP }, TOP, BOTTOM);
+                    let (beside, above) = (x < o.x + 1 || x >= o.right() - 1, y < o.y + lip || y >= o.bottom() - 1);
+                    let sides = side(x, o.x, o.right(), if above { corner } else { 1 }, LEFT, RIGHT)
+                        | side(y, o.y, o.bottom(), if beside { corner } else { lip }, TOP, BOTTOM);
                     return Some((i, Part::Edge(sides)));
                 }
             }
@@ -1428,10 +1446,10 @@ impl<M: Memory> Desk<M> {
             // The frame and the shadow, not the content.
             let w = &self.windows[i];
             let (content, extent) = (w.drawn, w.extent());
-            let mut inside = Rect::new(content.x, content.y, content.w, content.h - CORNER);
+            let mut inside = Rect::new(content.x, content.y, content.w, content.h - paint::px(CORNER));
             if !w.is_window() {
                 // It has no bar: its corners are the content's.
-                inside.cut_top(CORNER);
+                inside.cut_top(paint::px(CORNER));
             }
             for r in paint::around(extent, inside) {
                 self.damage_screen(r);

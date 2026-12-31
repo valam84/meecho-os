@@ -762,7 +762,7 @@ mouse_message(struct queue *q, struct window *root, const struct input *in)
 		unlock(NULL);
 		return;
 	}
-	cursor_enter(root);
+	cursor_enter(root, p);
 	pointer = (POINT){ root->r.left + p.x, root->r.top + p.y };
 	if (in->kind == IN_BUTTON) {
 		static const u8 bit[] = { 0, 1, 2, 0x10 };
@@ -897,6 +897,7 @@ take_input(struct queue *q, const struct input *in)
 			post(root, 0x112, 0xf060, 0);
 		return;
 	case IN_LEAVE:
+		cursor_enter(NULL, (POINT){ 0, 0 });
 		leave_window(q, NULL);
 		return;
 	default:

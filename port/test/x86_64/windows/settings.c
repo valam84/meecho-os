@@ -243,6 +243,23 @@ icons(void)
 	HPALETTE p;
 	HDC dc = CreateCompatibleDC(NULL);
 
+	HINSTANCE self = GetModuleHandleW(NULL);
+	HCURSOR cur = LoadCursorW(self, MAKEINTRESOURCEW(221));
+	HCURSOR own = LoadImageA(self, MAKEINTRESOURCEA(221), IMAGE_CURSOR, 32, 32, 0);
+	HCURSOR old;
+
+	CHECK(cur && LoadCursorA(self, MAKEINTRESOURCEA(221)) == cur);
+	CHECK(own && own != cur);
+	if (own && GetIconInfo(own, &info)) {
+		CHECK(!info.fIcon && info.xHotspot == 3 && info.yHotspot == 5);
+		DeleteObject(info.hbmMask);
+		if (info.hbmColor)
+			DeleteObject(info.hbmColor);
+		old = SetCursor(own);
+		CHECK(GetCursor() == own && SetCursor(old) == own);
+		CHECK(DestroyCursor(own));
+	} else
+		CHECK(FALSE);
 	CHECK(a && (b = CopyIcon(a)) != NULL && a != b);
 	if (a && b && GetIconInfo(b, &info)) {
 		CHECK(info.fIcon && info.hbmMask && info.hbmColor);

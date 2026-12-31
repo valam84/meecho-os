@@ -378,6 +378,7 @@ static const struct { u16 id; u8 shape; } stock_shapes[] = {
 struct cursor { struct thing t; u32 shape; };
 static __thread HANDLE current_cursor, pointer_root;
 static __thread int chosen;
+static __thread POINT cursor_at;
 
 W HANDLE
 LoadCursorW(HANDLE m, const wc *n)
@@ -387,7 +388,7 @@ LoadCursorW(HANDLE m, const wc *n)
 	LOCKED;
 
 	if (m)
-		return fail(1814), NULL;
+		return load_cursor(m, n, 32, 32, 0x8000);
 	for (j = 0; j < NELEM(stock_shapes); j++)
 		if ((u64)n == stock_shapes[j].id) {
 			struct cursor *c = &cursors[j];
@@ -402,6 +403,16 @@ LoadCursorW(HANDLE m, const wc *n)
 }
 
 static W HANDLE
+LoadCursorA(HANDLE m, const char *name)
+{
+	wc *n = resource_wide(name);
+	HANDLE r = LoadCursorW(m, n);
+
+	resource_drop(n);
+	return r;
+}
+
+static W HANDLE
 GetCursor(void)
 {
 	return chosen ? current_cursor : LoadCursorW(NULL, (wc *)32512);
@@ -413,40 +424,45 @@ SetCursor(HANDLE h)
 	struct cursor *c;
 	struct window *w;
 	HANDLE old = GetCursor();
+	RECT r;
 	LOCKED;
 
 	c = thing_of(h, G_CURSOR);
-	if (h && !c)
+	if (h && !c && !cursor_rect(h, cursor_at, &r))
 		return fail(ERROR_INVALID_HANDLE), NULL;
 	current_cursor = h;
 	chosen = 1;
 	if ((w = window_of(pointer_root)))
-		cursor_surface(w, c ? c->shape : 14);
+		cursor_surface(w, c ? c->shape : 14, c ? NULL : h, cursor_at);
 	return old;
 }
 
 void
-cursor_enter(struct window *root)
+cursor_enter(struct window *root, POINT at)
 {
-	pointer_root = root->t.h;
+	struct window *prev;
+	LOCKED;
+
+	if ((prev = window_of(pointer_root)) && prev != root)
+		cursor_surface(prev, 0, NULL, at);
+	pointer_root = root ? root->t.h : NULL;
+	cursor_at = at;
 	SetCursor(GetCursor());
 }
 
 static W BOOL
 DestroyCursor(HANDLE h)
 {
-	struct cursor *c;
+	RECT r;
 	LOCKED;
 
-	if (!(c = thing_of(h, G_CURSOR)))
+	if (thing_of(h, G_CURSOR))
+		return 1;
+	if (!cursor_rect(h, cursor_at, &r))
 		return fail(ERROR_INVALID_HANDLE);
-	if (!c->t.stock) {
-		if (h == current_cursor)
-			SetCursor(NULL);
-		forget_thing(c);
-		free(c);
-	}
-	return 1;
+	if (h == current_cursor)
+		SetCursor(NULL);
+	return DestroyIcon(h);
 }
 
 /* ---- the default procedure ---- */
@@ -3088,7 +3104,7 @@ const struct export window_exports[] = {
 	{ "TranslateAcceleratorA", TranslateAcceleratorW },
 	F(GetNextDlgTabItem), F(GetNextDlgGroupItem), F(IsDialogMessageW),
 	{ "IsDialogMessageA", IsDialogMessageW },
-	F(LoadCursorW), { "LoadCursorA", LoadCursorW }, F(GetCursor), F(SetCursor), F(DestroyCursor),
+	F(LoadCursorW), F(LoadCursorA), F(GetCursor), F(SetCursor), F(DestroyCursor),
 	F(GetWindowPlacement), F(SetWindowPlacement),
 	END
 };

@@ -452,6 +452,7 @@ name = "files"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "getrandom",
  "image",
  "libc",
  "meecho-toolkit",

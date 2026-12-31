@@ -335,6 +335,11 @@ pub fn run(job: &Job, talk: &Arc<dyn Talk>) -> Result<End, Trouble> {
             let format = format_of(to).ok_or_else(|| {
                 Trouble::Failed(t("the name must end in .zip, .7z, .tar, .tar.gz or .tar.zst", "имя должно кончаться на .zip, .7z, .tar, .tar.gz или .tar.zst").into())
             })?;
+            // A password without chance in it protects nothing; the crates
+            // would say no too, but not why.
+            if password.is_some() && getrandom::fill(&mut [0; 8]).is_err() {
+                return Err(Trouble::Failed(t("the system has no random numbers yet, so it cannot lock an archive with a password", "в системе пока нет случайных чисел, поэтому закрыть архив паролем нельзя").into()));
+            }
             let opts = CompressOptions { password, ..Default::default() };
             let made = rf_archive::compress_with(&job.paths(), to, format, 5, &opts, &mut progress, &cancelled)?;
             end.made = vec![made.path];

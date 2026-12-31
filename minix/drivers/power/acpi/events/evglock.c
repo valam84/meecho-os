@@ -312,6 +312,16 @@ AcpiEvAcquireGlobalLock (
     AcpiGbl_GlobalLockPending = FALSE;
     AcpiOsReleaseLock (AcpiGbl_GlobalLockPendingLock, Flags);
 
+    /*
+     * MEECHO: a wait may end without the lock here (osminixxf.c bounds the
+     * endless ones).  The mutex taken above then has no owner to release
+     * it, and nobody would ever get the global lock again.
+     */
+    if (ACPI_FAILURE (Status))
+    {
+        AcpiOsReleaseMutex (AcpiGbl_GlobalLockMutex->Mutex.OsMutex);
+    }
+
     return_ACPI_STATUS (Status);
 }
 

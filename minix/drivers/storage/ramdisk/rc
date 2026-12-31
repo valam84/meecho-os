@@ -408,6 +408,15 @@ fi
 # Mount the ProcFS instance that was loaded from the ramdisk, on the root FS.
 mount -e -n -t procfs none /proc || echo "WARNING: couldn't mount procfs"
 
+# The battery, the temperature, the lid and the power button, as the firmware
+# tells them: /proc/power.  Behind the boot's back, for a laptop's embedded
+# controller can take its time; a machine without ACPI has no such service.
+# acpi=0 leaves the firmware's methods alone.
+if [ X`sysenv arch` = Xx86_64 ] && [ X"`sysenv acpi`" != X0 ]
+then
+	minix-service up $ACPI &
+fi
+
 # Pseudo terminals for the terminal windows of the desktop (minix/rust/term).
 # On a disk root its own rc starts them (releasetools/rc.disk), with the same
 # label, by which pty finds the file system; gid is that of group tty.

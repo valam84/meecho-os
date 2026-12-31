@@ -125,8 +125,14 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   зовёт `usb_hcd_news()` и ждёт сообщений от `usb_hcd()`.
   `usb=0`, `usblog=N` — аргументы загрузки. BAR бывает выше 4 ГиБ —
   `pci_get_bar64()`. Стенд — `qemu-screen.py usb-bios usb-uefi`.
-- **`poweroff` — ACPI** (`kernel/arch/x86_64/acpi.c`): таблицы читаются на
-  загрузке, байткод не исполняется.
+- **`poweroff` — ACPI** (`kernel/arch/x86_64/acpi.c`): ядро читает таблицы на
+  загрузке и байткод не исполняет.
+- **Батарея, температура, крышка, кнопка питания — служба `acpi`** (ACPICA
+  2014 года, `minix/drivers/power/acpi`: `ec.c`, `power.c`, `machine.c`).
+  Ответ — `/proc/power`, через DS: **читатель прошивку не ждёт**, и так
+  должно остаться. 3 %, перегрев и кнопка — `SIGUSR1` для `init`. `acpi=0`,
+  `acpi_verbose=1`. Стенды — `port/test/acpi/` (`run.sh`, `mutate.sh`,
+  `qemu-laptop.py`, нужен `iasl`). На ноутбуке не запускалось.
 - **Графика ПК — `minix/rust`: `displayd`, экранный сервер, и `windemo`,
   пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
   собирается без них). Протокол — `proto/src/lib.rs`, экран —
@@ -175,7 +181,7 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   текст, до 1 МиБ. Стенд — `qemu-clip.py`, в нём и шпион `windemo -c`.
 - **Индикаторы — справа на панели `shell`**; пока один, сеть (`net.rs`):
   раз в секунду `getifaddrs()` (`sys/src/net.rs`), по щелчку — карты и
-  адреса. Батареи нет: её читает только байткод ACPI (О64). Стенд —
+  адреса. Батареи на панели ещё нет, данные для неё — `/proc/power`. Стенд —
   `qemu-tray.py`.
 - **Ядер — до 8 (`arch_smp.c`), список из ACPI (MADT).** Устройства
   прерывают только первое ядро (8259 и MSI), остальные тикают своим

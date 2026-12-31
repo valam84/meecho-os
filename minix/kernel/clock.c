@@ -99,6 +99,7 @@ int timer_int_handler(void)
 		} else {
 			kclockinfo.realtime++;
 		}
+		hold_users_tick();
 	}
 
 	/*

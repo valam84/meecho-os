@@ -34,6 +34,11 @@ m power.c 's/v = b->full != UNKNOWN \&\& b->full != 0 ? b->full : b->design/v = 
 m power.c 's/b->known = 0;	/;	/' "keeps the sheet of the battery before"
 m power.c 's/batteries\[i\].known = 0;/;/' "ignores news of the sheet"
 m power.c 's/t <= 0 || t > 150/0/;s/t < 150 \&\& t > max/t > max/' "believes any temperature"
-m power.c 's/++hot_seen >= 2 \&\& !going/++hot_seen >= 2/' "asks to shut down again and again"
+m power.c 's/if (going)/if (0)/' "asks to shut down again and again"
 m power.c 's/v == 0 : -1;/v != 0 : -1;/' "the lid the wrong way round"
+m power.c 's/^	wake_up(why);/	;/' "programs held while they should shut down"
+m power.c 's/if (going_down())/if (0)/' "sleeps in the middle of a shutdown"
+m power.c 's/lid_closed == 1 \&\& lid_was == 0/lid_closed == 1/' "falls asleep again under the button"
+m power.c 's/lid_closed != 1 \&\& asleep/lid_closed == 0 \&\& asleep/' "sleeps on when the lid is unknown"
+m power.c 's/^		hold_programs(HOLD_MS);/		;/' "does not renew the hold"
 exit $missed

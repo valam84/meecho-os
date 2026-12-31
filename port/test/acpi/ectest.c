@@ -222,6 +222,24 @@ power_off(const char *why)
 	offs++;
 }
 
+/* Until when the programs stand. */
+static uint64_t held_until;
+static int holds;
+static int down;
+int
+going_down(void)
+{
+	return down;
+}
+
+void
+hold_programs(unsigned ms)
+{
+	held_until = ms == 0 ? 0 : us + (uint64_t)ms * 1000;
+	holds++;
+}
+#define HELD (held_until > us)
+
 void
 say(const char *fmt, ...)
 {
@@ -729,13 +747,79 @@ main(int argc, char **argv)
 	pass(10000);
 	IS("temperature", "61");
 
-	/* Too hot: at the second look. */
+	/*
+	 * Sleep.  The lid has been moved often enough above; it is open now,
+	 * and nobody may be left standing.
+	 */
+	CHECK(!HELD, "asleep with the lid open");
+	e.ram[0x10] &= ~4;
+	ec_raise(0x0b);
+	interrupts();
+	CHECK(HELD, "awake with the lid shut");
+	for (n = 0; n < 60; n++) {
+		us += POWER_TICK_MS * 1000 - 1000;
+		CHECK(HELD, "the hold ran out after %u ticks", n);
+		us += 1000;
+		power_tick();
+		work_run();
+	}
+	e.ram[0x10] |= 4;
+	ec_raise(0x0b);
+	interrupts();
+	CHECK(!HELD, "asleep with the lid open");
+
+	/* Not while it is being shut down, but if that is called off. */
+	down = 1;
+	e.ram[0x10] &= ~4;
+	pass(6000);
+	CHECK(!HELD, "the shutdown is held");
+	down = 0;
+	pass(4000);
+	CHECK(HELD, "awake with the lid shut");
+	e.ram[0x10] |= 4;
+	pass(2000);
+	CHECK(!HELD, "asleep with the lid open");
+
+	/* The button wakes it, and does not switch it off; it then stays
+	 * awake until the lid has been open. */
+	e.ram[0x10] &= ~4;
+	pass(2000);
+	CHECK(HELD, "awake with the lid shut");
+	ec_raise(0x20);
+	interrupts();
+	CHECK(!HELD && offs == 0, "%d", offs);
+	pass(10000);
+	CHECK(!HELD, "asleep again");
+	e.ram[0x10] |= 4;
+	pass(2000);
+
+	/* A controller that dies meanwhile: rather awake. */
+	e.ram[0x10] &= ~4;
+	pass(2000);
+	CHECK(HELD, "awake with the lid shut");
+	e.dead = 1;
+	pass(4000);
+	CHECK(!HELD, "asleep with the lid unknown");
+	e.dead = 0;
+	e.want = 0;
+	e.ram[0x10] |= 4;
+	pass(30000);
+	IS("lid", "open");
+	n = holds;
+	pass(10000);
+	CHECK((int)n == holds, "it is held awake");
+
+	/* It gets too hot in its sleep: at the second look. */
+	e.ram[0x10] &= ~4;
+	pass(2000);
+	CHECK(HELD, "awake with the lid shut");
 	CHECK(offs == 0, "%s", off);
 	e.ram[0x1c] = 107;
 	pass(10000);
 	CHECK(offs <= 1, "%d", offs);
 	pass(12000);
 	CHECK(offs == 1 && strstr(off, "hot"), "%d %s", offs, off);
+	CHECK(!HELD, "no program can shut it down");
 	pass(30000);
 	CHECK(offs == 1, "asked %d times", offs);
 

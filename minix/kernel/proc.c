@@ -1930,6 +1930,43 @@ void dequeue(struct proc *rp)
 }
 
 /*===========================================================================*
+ *				hold_users				     *
+ *===========================================================================*/
+/* Until when user processes are passed over (do_holdusers.c); 0: they are
+ * not. The clock's tick ends it, see hold_users_tick(). */
+static clock_t users_held_until;
+
+void hold_users(clock_t until)
+{
+  int was = users_held_until != 0;
+#ifdef CONFIG_SMP
+  unsigned cpu;
+#endif
+
+  users_held_until = until;
+  if (was == (until != 0))
+	return;		/* the lease only got longer */
+
+  /*
+   * Every CPU has to pick anew: one that runs a user process has to put it
+   * down, one that halted because all it had was held has to look again.
+   * This CPU does so by itself, on its way out of the kernel.
+   */
+#ifdef CONFIG_SMP
+  for (cpu = 0; cpu < ncpus; cpu++)
+	if (cpu != cpuid && cpu_test_flag(cpu, CPU_IS_READY))
+		smp_schedule(cpu);
+#endif
+}
+
+/* From the tick of the boot CPU, which never stops. */
+void hold_users_tick(void)
+{
+  if (users_held_until != 0 && get_monotonic() >= users_held_until)
+	hold_users(0);
+}
+
+/*===========================================================================*
  *				pick_proc				     * 
  *===========================================================================*/
 static struct proc * pick_proc(void)
@@ -1955,6 +1992,12 @@ static struct proc * pick_proc(void)
 	if(!(rp = rdy_head[q])) {
 		TRACE(VF_PICKPROC, printf("cpu %d queue %d empty\n", cpuid, q););
 		continue;
+	}
+	if (users_held_until != 0) {
+		while (rp != NULL && !(priv(rp)->s_flags & SYS_PROC))
+			rp = rp->p_nextready;
+		if (rp == NULL)
+			continue;
 	}
 	assert(proc_is_runnable(rp));
 	if (priv(rp)->s_flags & BILLABLE)	 	

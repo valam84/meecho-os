@@ -10,7 +10,7 @@ SRCS= \
 SRCS+=	pci.c
 .else
 # The laptop: its controller, battery, temperature, lid.
-SRCS+=	ec.c machine.c power.c
+SRCS+=	ec.c machine.c power.c programs.c
 .endif
 
 ACPICA_SRCS= \
@@ -173,6 +173,8 @@ DPADD+=	${LIBSYS}
 LDADD+=	-lsys
 
 CPPFLAGS += -I${.CURDIR}/include
+# struct proc
+CPPFLAGS.programs.c+=	-I${NETBSDSRCDIR}/minix
 CFLAGS += -DACPI_LIBRARY
 
 .include <minix.service.mk>

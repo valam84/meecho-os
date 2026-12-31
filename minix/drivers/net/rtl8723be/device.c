@@ -128,12 +128,22 @@ read_rom(struct rtl *d, uint8_t rom[512])
 	}
 out:
 	W8(0xcf, 0);
+	d->detail = rom[0] | rom[1] << 8;
+	if (result || d->detail != 0x8129)
+		return -1;
 	/* An erased BT option byte cannot identify the antenna wiring. */
-	if (result || rom[0] != 0x29 || rom[1] != 0x81 || rom[0xc3] == 0xff ||
-	    (rom[0xd0] & 1) || !memcmp(rom + 0xd0, (uint8_t[6]){0}, 6))
+	d->step = "the antenna option in the card's memory";
+	d->detail = rom[0xc3];
+	if (rom[0xc3] == 0xff)
+		return -1;
+	d->step = "the address in the card's memory";
+	d->detail = 0;
+	if ((rom[0xd0] & 1) || !memcmp(rom + 0xd0, (uint8_t[6]){0}, 6))
 		return -1;
 	/* No default country, no expansion of the factory plan. Only the
 	 * common 1..11 subset, even for boards with more channels. */
+	d->step = "the card's channel plan";
+	d->detail = rom[0xb8];
 	switch (rom[0xb8] & 0x7f) {
 	case 0x00: case 0x20: case 0x21: case 0x22: case 0x26:
 		break;
@@ -453,6 +463,7 @@ rtl_poll(struct rtl *d)
 		    !(p[2] & 0x10000000) && n + off <= RTL_BUF) {
 			rssi = off >= 8 && (flags & 0x04000000) ?
 			    signal_dbm(buf, p[3] & 0x7f) : -110;
+			d->frames++;
 			rtl_input(d, buf + off, n, rssi);
 		}
 		if (!d->running)
@@ -475,17 +486,26 @@ rtl_start(struct rtl *d, const uint8_t *fw, size_t n)
 		return -1;
 	W32(HIMR, 0);
 	W32(HIMRE, 0);
-	if (power(d) || read_rom(d, rom) ||
-	    download(d, fw + 32, n - 32)) {
-		rtl_stop(d);
-		return -1;
+	d->detail = 0;
+	d->uncalibrated = 0;
+	d->frames = 0;
+	d->step = "power on";
+	if (power(d))
+		goto fail;
+	d->step = "reading the card's memory";
+	if (read_rom(d, rom))
+		goto fail;
+	d->step = "the firmware";
+	d->detail = 0;
+	if (download(d, fw + 32, n - 32)) {
+		d->detail = R32(FWDL);
+		goto fail;
 	}
 	for (i = 0; i < COUNT(rtl8723b_mac); i++)
 		W8(rtl8723b_mac[i].reg, rtl8723b_mac[i].val);
-	if (pages(d)) {
-		rtl_stop(d);
-		return -1;
-	}
+	d->step = "the packet buffer";
+	if (pages(d))
+		goto fail;
 	rings(d);
 	W8(0x423, 0);	/* software numbers every MPDU */
 	W16(0x680, 0);
@@ -500,10 +520,10 @@ rtl_start(struct rtl *d, const uint8_t *fw, size_t n)
 	W16(0x6a2, 0);
 	for (i = 0; i < 6; i++)
 		W8(0x610 + i, d->sta.self[i]);
-	if (radio(d, rom)) {
-		rtl_stop(d);
-		return -1;
-	}
+	d->step = "the radio";
+	if (radio(d, rom))
+		goto fail;
+	d->step = NULL;
 	d->running = 1;
 	rtl_leave(d);
 	UPDATE8(0x286, 4, 0);
@@ -513,6 +533,9 @@ rtl_start(struct rtl *d, const uint8_t *fw, size_t n)
 	W32(HIMRE, IRQ_EXT);
 	W32(HIMR, IRQ_MASK);
 	return 0;
+fail:
+	rtl_stop(d);
+	return -1;
 }
 
 void

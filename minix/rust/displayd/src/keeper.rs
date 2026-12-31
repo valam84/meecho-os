@@ -1,17 +1,21 @@
 //! What stands behind the server.  `displayd` starts itself once more, as its
 //! child, and the child is the server.  If that falls there is another, which
-//! finds in the memory they share where the windows were; their programs come
+//! finds in the memory they share where the windows were and what was in the
+//! clipboard; their programs come
 //! back by themselves.  The keeper does nothing else, so that there is little
 //! it could fall over; and if somebody ends it, the server ends too.
 
 use displayd::layout::{self, Saved};
+use meecho_display_proto::CLIP_MAX;
 use meecho_sys::mem::Shared;
 use meecho_sys::{now, socket, wait, warn, PollFd};
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus};
+use std::sync::atomic::{fence, Ordering};
 use std::time::Duration;
 
 /// The argument that makes a server of us.
@@ -26,7 +30,13 @@ const WITHIN: u64 = 30_000_000;
 const ASK: Duration = Duration::from_secs(5);
 const PATIENCE: u32 = 3;
 
-const BYTES: usize = layout::SIZE * 4;
+/// The windows' places, then two words: the scale, in percent, and after how
+/// many seconds the screen goes dark; then the length of the text in the clipboard, another, and the text.
+const SCALE: usize = layout::SIZE * 4;
+const REST: usize = SCALE + 4;
+const CLIP: usize = REST + 4;
+const TEXT: usize = CLIP + 4;
+const BYTES: usize = TEXT + CLIP_MAX;
 
 // On the private socketpair only. The server asks after bind, and again
 // if there is no registered shell. A question can cross a watchdog ping.
@@ -217,6 +227,55 @@ impl Leash {
             // SAFETY: write() gives no more than half of SIZE at 0 or in the
             // middle.
             unsafe { at.add(from + i).write_volatile(*w) };
+        }
+    }
+
+    /// The user's choice; 0 until there is one.
+    pub fn scale(&self) -> u32 {
+        self.word(SCALE).get()
+    }
+
+    pub fn save_scale(&mut self, percent: u32) {
+        self.word(SCALE).set(percent);
+    }
+
+    pub fn rest(&self) -> u32 {
+        self.word(REST).get()
+    }
+
+    pub fn save_rest(&mut self, seconds: u32) {
+        self.word(REST).set(seconds);
+    }
+
+    fn word(&self, at: usize) -> &Cell<u32> {
+        assert!(at % 4 == 0 && at < CLIP);
+        // SAFETY: the mapping has BYTES bytes for as long as we have it, and
+        // only one server, of one thread, uses it at a time.
+        unsafe { &*self.memory.as_ptr().add(at).cast() }
+    }
+
+    /// There is no text while it is being written.
+    pub fn save_clip(&mut self, text: &[u8]) {
+        let len = text.len().min(CLIP_MAX);
+        let at = self.memory.as_ptr();
+        // SAFETY: the mapping has BYTES bytes, CLIP is a multiple of 4, and
+        // nobody else uses it.
+        unsafe {
+            let n: *mut u32 = at.add(CLIP).cast();
+            n.write_volatile(0);
+            fence(Ordering::SeqCst);
+            at.add(TEXT).copy_from_nonoverlapping(text.as_ptr(), len);
+            fence(Ordering::SeqCst);
+            n.write_volatile(len as u32);
+        }
+    }
+
+    pub fn clip(&self) -> Vec<u8> {
+        let at = self.memory.as_ptr();
+        // SAFETY: as above.
+        unsafe {
+            let len = at.add(CLIP).cast::<u32>().read() as usize;
+            std::slice::from_raw_parts(at.add(TEXT), len.min(CLIP_MAX)).to_vec()
         }
     }
 

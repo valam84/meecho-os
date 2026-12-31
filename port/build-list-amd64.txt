@@ -54,10 +54,12 @@ minix/drivers/usb/usb_hub
 minix/drivers/usb/usb_kbd
 minix/drivers/usb/usb_mouse
 minix/drivers/hid/pckbd
+minix/drivers/power/acpi
 minix/drivers/clock/readclock
 minix/drivers/bus/pci
 minix/drivers/storage/virtio_blk
 minix/drivers/storage/ahci
+minix/drivers/storage/nvme
 minix/drivers/system/random
 minix/net/uds
 minix/net/lwip

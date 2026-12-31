@@ -133,7 +133,11 @@
 
 #define ACPI_FLUSH_CPU_CACHE()
 
+#ifdef __LP64__
+#define ACPI_MACHINE_WIDTH          64
+#else
 #define ACPI_MACHINE_WIDTH          32
+#endif
 #define COMPILER_DEPENDENT_INT64    long long
 #define COMPILER_DEPENDENT_UINT64   unsigned long long
 
@@ -173,8 +177,20 @@ static inline void minix_shr_64(unsigned int *h,
 }
 #endif
 
+#ifdef __LP64__
+/* Whole 64-bit registers: ACPICA divides and shifts by itself, and only
+ * where it still asks for halves is there something to define. */
+#define ACPI_DIV_64_BY_32(h, l, d, q, r) do { \
+	unsigned long long __n = ((unsigned long long)(h) << 32) | (l); \
+	(q) = (unsigned int)(__n / (d)); (r) = (unsigned int)(__n % (d)); \
+} while (0)
+#define ACPI_SHIFT_RIGHT_64(h, l) do { \
+	(l) = ((l) >> 1) | ((h) << 31); (h) >>= 1; \
+} while (0)
+#else
 #define ACPI_DIV_64_BY_32(h, l, d, q, r) minix_div_64_by_32(h, l, d, &(q), &(r))
 #define ACPI_SHIFT_RIGHT_64(h, l) minix_shr_64(&(h), &(l))
+#endif
 
 
 #ifndef __cdecl
@@ -184,6 +200,10 @@ static inline void minix_shr_64(unsigned int *h,
 /* Minix uses GCC compliant compiler */
 
 #include "acgcc.h"
+
+#ifdef __LP64__
+#include "acglobal_lock.h"
+#endif
 
 
 

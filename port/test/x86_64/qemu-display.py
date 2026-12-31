@@ -236,7 +236,7 @@ def steps(m):
 	print(re.search(r"^displayd: .* frames[\s\S]*times", t, re.M).group(0))
 	yield "Ctrl-Alt-Backspace gives the console back"
 
-	m.type("clear; grep -v Pointer w\n")
+	m.type("clear; grep -vE 'Pointer|Clip' w\n")
 	time.sleep(1)
 	t = m.wait(r"^# ?$")
 	m.shot("events")

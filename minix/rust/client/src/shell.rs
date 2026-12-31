@@ -33,6 +33,16 @@ impl Display {
         self.send(Request::NextLayout, None)
     }
 
+    /// Everything in this scale from now on; `Event::Scale` says that it is.
+    pub fn set_scale(&mut self, percent: u32) -> io::Result<()> {
+        self.send(Request::SetScale { percent }, None)
+    }
+
+    /// Dark after so many seconds without input, 0: never.
+    pub fn set_rest(&mut self, seconds: u32) -> io::Result<()> {
+        self.send(Request::SetRest { seconds }, None)
+    }
+
     /// The end of the display server, and of us.
     pub fn quit_desktop(&mut self) -> io::Result<()> {
         self.send(Request::Quit, None)

@@ -188,8 +188,7 @@ impl Term {
         } else if k.is(key::C, BOTH) || k.is(key::INSERT, mods::CTRL) {
             self.copy(ui);
         } else if k.is(key::V, BOTH) || k.is(key::INSERT, mods::SHIFT) {
-            self.paste(ui.clipboard());
-            self.follow = true;
+            ui.ask_paste(ui.id("text"));
         } else if k.is(key::PAGE_UP, mods::SHIFT) || k.is(key::PAGE_DOWN, mods::SHIFT) {
             let page = (self.vt.rows as i32 - 1) * ui.line_height(Style::Code);
             let to = self.scroll.target() + if k.key == key::PAGE_UP { -page } else { page };
@@ -321,6 +320,10 @@ impl meecho_toolkit::App for Term {
         if self.menu.is_none() {
             self.keys(ui);
         }
+        if let Some(text) = ui.pasted(ui.id("text")) {
+            self.paste(&text);
+            self.follow = true;
+        }
 
         // As high as whole lines are.
         let view = Rect::new(r.x, r.y, r.w + PAD - 2, rows as i32 * h);
@@ -361,7 +364,7 @@ impl meecho_toolkit::App for Term {
             let some = self.chosen.is_some();
             let items = [
                 Item::new("Копировать").icon(Icon::Copy).hint("Ctrl+Shift+C").on(some),
-                Item::new("Вставить").hint("Ctrl+Shift+V").on(!ui.clipboard().is_empty()),
+                Item::new("Вставить").hint("Ctrl+Shift+V").on(ui.can_paste()),
                 Item::Line,
                 Item::new("Забыть прокрученное").on(self.vt.above() > 0),
             ];
@@ -369,7 +372,7 @@ impl meecho_toolkit::App for Term {
                 self.menu = None;
                 match a {
                     Answer::Chosen(0) => self.copy(ui),
-                    Answer::Chosen(1) => self.paste(ui.clipboard()),
+                    Answer::Chosen(1) => ui.ask_paste(ui.id("text")),
                     Answer::Chosen(_) => self.vt.clear_back(),
                     Answer::Left => {}
                 }

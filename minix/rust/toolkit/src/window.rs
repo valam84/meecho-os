@@ -42,21 +42,29 @@ pub trait App {
 
 const SURFACE: u32 = 1;
 
+/// What the desktop is drawn in now.
+pub fn scale_of(d: &Display) -> Scale {
+    Scale::from_percent(d.screen().scale).unwrap_or_else(theme::scale)
+}
+
 /// Show the program's window until it ends.
 pub fn run(app: &mut impl App, size: (i32, i32)) -> io::Result<()> {
     let mut d = Display::connect()?;
     let s = d.screen();
-    let scale = theme::scale();
+    let mut scale = scale_of(&d);
     // Only displayd knows how much room the frame and any panel need.
     // Bound even the first buffer by the screen, then honour its Resize.
-    let pixels = |(w, h)| (scale.px(w).min(s.width as i32), scale.px(h).min(s.height as i32));
-    let size = pixels(size);
+    let pixels = |scale: Scale, (w, h)| (scale.px(w).min(s.width as i32), scale.px(h).min(s.height as i32));
+    let size = pixels(scale, size);
     d.create_surface(SURFACE, size.0 as u32, size.1 as u32)?;
     let mut title = app.title();
     d.set_title(SURFACE, &title)?;
-    let min = pixels(app.min_size());
-    let max = if scale == Scale::Normal { (0, 0) } else { (s.width, s.height) };
-    d.set_limits(SURFACE, (min.0 as u32, min.1 as u32), max)?;
+    let bound = |d: &mut Display, scale: Scale, least: (i32, i32)| {
+        let min = pixels(scale, least);
+        let max = if scale == Scale::Normal { (0, 0) } else { (s.width, s.height) };
+        d.set_limits(SURFACE, (min.0 as u32, min.1 as u32), max)
+    };
+    bound(&mut d, scale, app.min_size())?;
     let mut pane = Pane::at_scale(SURFACE, size, false, scale);
     loop {
         // Wait for something, take in all there is, show what has come of it.
@@ -77,7 +85,12 @@ pub fn run(app: &mut impl App, size: (i32, i32)) -> io::Result<()> {
                 }
                 pane.stir();
             }
-            pane.take(e, &mut |ui: &mut Ui| app.ui(ui));
+            if let Event::Scale { .. } = e {
+                scale = scale_of(&d);
+                bound(&mut d, scale, app.min_size())?;
+                pane.set_scale(scale);
+            }
+            pane.take(&mut d, e, &mut |ui: &mut Ui| app.ui(ui))?;
             if pane.ui.is_quit() {
                 return d.destroy_surface(SURFACE);
             }

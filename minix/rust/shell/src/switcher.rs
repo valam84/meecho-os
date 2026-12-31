@@ -16,8 +16,10 @@ pub struct Switch {
 }
 
 impl Switch {
-    pub fn size(&self) -> (i32, i32) {
-        (WIDTH, self.windows.len().min(MOST) as i32 * ROW + 16)
+    /// No higher than `room`: the list moves then.
+    pub fn size(&self, room: i32) -> (i32, i32) {
+        let most = ((room - 16) / ROW).clamp(1, MOST as i32);
+        (WIDTH, most.min(self.windows.len() as i32) * ROW + 16)
     }
 }
 
@@ -36,14 +38,15 @@ impl Shell {
         ui.set_ground(look::ground());
         let Some(s) = &self.switch else { return };
         let mut r = ui.area().inset(8);
+        let most = (r.h / ROW).max(1) as usize;
         let at = s.windows.iter().position(|w| *w == s.at).unwrap_or(0);
         // The mark slides from one to the other.
-        let first = (at + 1).saturating_sub(MOST);
+        let first = (at + 1).saturating_sub(most);
         let y = ui.moving(ui.id("mark"), (at - first) as f32 * ROW as f32);
         let mark = Rect::new(r.x, r.y + y.round() as i32, r.w, ROW);
         ui.round(mark, 8, look::warm(0.14));
         ui.round(Rect::new(mark.x, mark.y + 12, 3, ROW - 24), 1, theme::solid(theme::ACCENT));
-        for number in s.windows.iter().skip(first).take(MOST) {
+        for number in s.windows.iter().skip(first).take(most) {
             let mut row = r.cut_top(ROW);
             let Some(w) = self.desk.window(*number) else { continue };
             row.cut_left(14);

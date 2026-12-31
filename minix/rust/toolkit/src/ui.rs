@@ -125,7 +125,12 @@ pub struct Ui {
     /// When to have another pass without anything happening.
     wake: Option<u64>,
     shown: Vec<Op>,
-    clipboard: String,
+    /// Cut or copied in this pass, for the program's connection to take.
+    pub(crate) copied: Option<String>,
+    /// Who has asked for the text in the clipboard, and for whom it is here.
+    pub(crate) asks: Option<Id>,
+    pub(crate) pasted: Option<(Id, Rc<str>)>,
+    pub(crate) can_paste: bool,
     quit: bool,
     ground: u32,
 }
@@ -160,7 +165,10 @@ impl Ui {
             pass: 0,
             wake: None,
             shown: Vec::new(),
-            clipboard: String::new(),
+            copied: None,
+            asks: None,
+            pasted: None,
+            can_paste: false,
             quit: false,
             ground: theme::BACK,
         }
@@ -169,6 +177,11 @@ impl Ui {
 
 /// A pass and what is made of it.
 impl Ui {
+    /// From the next pass on.  What is on the surface is out of date then.
+    pub(crate) fn set_scale(&mut self, scale: Scale) {
+        (self.scale, self.painter) = (scale, Painter::shared(scale));
+    }
+
     /// Size and pointer arrive in surface pixels. The application sees
     /// points throughout, including the distance scrolled per wheel notch.
     pub fn pass(&mut self, mut input: Input, size: (i32, i32), f: impl FnOnce(&mut Ui)) {
@@ -184,6 +197,7 @@ impl Ui {
         let area = self.area();
         self.put(area, area, Shape::Ground(self.ground));
         f(self);
+        self.pasted = None;
 
         if !self.active_seen || input.released == Some(1) {
             self.active = None;
@@ -270,13 +284,37 @@ impl Ui {
         self.quit = true;
     }
 
-    /// Text cut or copied, here alone: programs have no common one yet.
-    pub fn clipboard(&self) -> &str {
-        &self.clipboard
+    /// Text cut or copied, for all programs.  Only in answer to a key or a
+    /// button: at other times it is not taken.
+    pub fn set_clipboard(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.copied = Some(text.into());
+        }
     }
 
-    pub fn set_clipboard(&mut self, text: &str) {
-        self.clipboard = text.into();
+    /// Whether there is something to paste.
+    pub fn can_paste(&self) -> bool {
+        self.can_paste
+    }
+
+    /// The user wants the clipboard's text in the thing of this name.  It gets
+    /// it by `pasted` in the next pass, before anything that happens later; or
+    /// not at all, if there is none.
+    pub fn ask_paste(&mut self, id: Id) {
+        self.asks = Some(id);
+    }
+
+    /// The text that this thing has asked for.
+    pub fn pasted(&mut self, id: Id) -> Option<Rc<str>> {
+        self.pasted.take_if(|p| p.0 == id).map(|p| p.1)
+    }
+
+    /// For a program that is run without a server, in a test: it has a
+    /// clipboard of its own.  True: another pass is to follow, with the text.
+    pub fn clip_alone(&mut self) -> bool {
+        self.can_paste = self.copied.is_some();
+        self.pasted = self.asks.take().and_then(|id| Some((id, self.copied.as_deref()?.into())));
+        self.pasted.is_some()
     }
 
     /// The number a name stands for.  Names must differ among those of one

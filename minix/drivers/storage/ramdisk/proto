@@ -34,6 +34,9 @@ d--755 0 0
 #endif
 #ifdef __x86_64__
 		gputest ---755 0 0 etc/gputest
+#if RAMDISK_WIFI == 1
+		wifitest ---755 0 0 etc/wifitest
+#endif
 		screen ---755 0 0 etc/screen
 #endif
 	$
@@ -95,7 +98,11 @@ d--755 0 0
 #ifdef __x86_64__
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
+		acpi ---755 0 0 acpi
 		radeon ---755 0 0 radeon
+#if RAMDISK_WIFI == 1
+		rtl8723be ---755 0 0 rtl8723be
+#endif
 		radeon_fb ---755 0 0 radeon_fb
 		uds ---755 0 0 uds
 #if RAMDISK_RUST == 1
@@ -107,6 +114,7 @@ d--755 0 0
 		usb_kbd ---755 0 0 usb_kbd
 		usb_mouse ---755 0 0 usb_mouse
 		ahci ---755 0 0 ahci
+		nvme ---755 0 0 nvme
 		virtio_blk ---755 0 0 virtio_blk
 		random ---755 0 0 random
 		e1000 ---755 0 0 e1000

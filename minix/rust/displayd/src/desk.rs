@@ -2,15 +2,17 @@
 //! pointer and the focus.  Input and requests go in; damage, pixels and
 //! events for the clients come out.
 
+use crate::clip::Clip;
 use crate::keys::{usage, KeySet, Keyboard};
 use crate::layout::{Saved, MAX_SAVED};
 use crate::motion::Spring;
-use crate::paint::{self, Button, Can, Decor, Frame, Look};
+use crate::paint::{self, Button, Can, Decor, Frame, Label, Look};
 use crate::picture::{self, Picture, Shape};
 use crate::pointer::Action;
 use crate::queue::Queue;
+use crate::rest::Rest;
 pub use crate::window::Memory;
-use crate::window::{Buffer, Commit, Fill, Window, MIN};
+use crate::window::{least, Buffer, Commit, Fill, Window};
 use meecho_display_proto::{
     self as proto, button, mods, state, Event, Fault, Request, Role, FORMAT_ARGB8888,
     FORMAT_XRGB8888, NOTCH, SUBPIXEL,
@@ -50,6 +52,8 @@ const PATIENCE: u64 = 3_000_000;
 const ASK: u64 = 1_000_000;
 /// How long the places of windows from before a fall are kept for them.
 const KEEP: u64 = 30_000_000;
+/// The longest wait for the dark, in seconds.
+const MAX_REST: u32 = 24 * 60 * 60;
 
 /// The sides of a window, a set of bits.
 const LEFT: u8 = 1;
@@ -80,6 +84,20 @@ fn pieces(text: &[u8]) -> impl Iterator<Item = (u32, [u8; proto::TITLE_PIECE])> 
         piece[..part.len()].copy_from_slice(part);
         (at as u32, piece)
     })
+}
+
+/// Where a window goes in another scale: around the same middle, as large as it
+/// was in points, and all of it to be seen if there is room.
+fn rescaled(r: Rect, from: Scale, to: Scale, work: Rect) -> Rect {
+    let room = paint::room(work);
+    let size = |v: i32, room: i32, min: i32| to.px(from.points(v)).min(room).max(min);
+    let (w, h) = (size(r.w, room.0, least().0), size(r.h, room.1, least().1));
+    let within = |v: i32, low: i32, high: i32| v.min(high).max(low);
+    let left = work.x + paint::EDGE;
+    let top = work.y + paint::bar_height();
+    let x = within(r.x + (r.w - w) / 2, left, work.right() - paint::EDGE - w);
+    let y = within(r.y + (r.h - h) / 2, top, work.bottom() - paint::EDGE - h);
+    Rect::new(x, y, w, h)
 }
 
 /// A client's slot in `Desk::clients`.
@@ -151,6 +169,11 @@ pub struct Desk<M> {
     saved_until: u64,
     /// Windows have moved since `layout` was last called.
     rearranged: bool,
+    /// The user has chosen since `new_scale` was last called.
+    rescaled: bool,
+    rest: Rest,
+    /// The key that has ended the dark, until it is let go.
+    waker: Option<u16>,
 
     x: i32,
     y: i32,
@@ -172,6 +195,7 @@ pub struct Desk<M> {
 
     focus: Option<Name>,
     keyboard: Keyboard,
+    clip: Clip,
     /// The keys whose press the focus has seen: their release is its too.
     delivered: KeySet,
     /// The order of the windows, top first, when Alt-Tab began, and which of
@@ -217,6 +241,9 @@ impl<M: Memory> Desk<M> {
             saved: Vec::new(),
             saved_until: 0,
             rearranged: false,
+            rescaled: false,
+            rest: Rest::default(),
+            waker: None,
             x: width / 2,
             y: height / 2,
             cursor_shown: true,
@@ -232,6 +259,7 @@ impl<M: Memory> Desk<M> {
             zone_opacity: 0,
             focus: None,
             keyboard: Keyboard::default(),
+            clip: Clip::default(),
             delivered: KeySet::default(),
             cycle: None,
             shell: None,
@@ -439,15 +467,15 @@ impl<M: Memory> Desk<M> {
         }
     }
 
-    /// Do what a client asks.  `import` makes the memory of a new buffer, of
-    /// so many bytes, from what came along with the request.  A fault is told
-    /// to the client, and the caller hangs up.
+    /// Do what a client asks.  `import` makes memory of so many bytes from what
+    /// came along with the request; true: it is to be written to, else only to
+    /// be read.  A fault is told to the client, and the caller hangs up.
     pub fn request(
         &mut self,
         client: ClientId,
         r: Option<Request>,
         now: u64,
-        import: impl FnOnce(usize) -> Option<M>,
+        import: impl FnOnce(usize, bool) -> Option<M>,
     ) -> Result<(), Fault> {
         self.obey(client, r, now, import).map_err(|(fault, object)| {
             self.tell(client, Event::Error { fault: fault as u32, object });
@@ -460,7 +488,7 @@ impl<M: Memory> Desk<M> {
         client: ClientId,
         r: Option<Request>,
         now: u64,
-        import: impl FnOnce(usize) -> Option<M>,
+        import: impl FnOnce(usize, bool) -> Option<M>,
     ) -> Result<(), (Fault, u32)> {
         let Some(c) = self.clients.get_mut(client).and_then(Option::as_mut) else { return Ok(()) };
         let r = r.ok_or((Fault::Request, 0))?;
@@ -475,6 +503,7 @@ impl<M: Memory> Desk<M> {
                 width: self.width as u32,
                 height: self.height as u32,
                 refresh: self.refresh,
+                scale: paint::scale().percent(),
             });
             return Ok(());
         }
@@ -527,7 +556,7 @@ impl<M: Memory> Desk<M> {
                 {
                     return Err((Fault::Limit, id));
                 }
-                let memory = import(len).ok_or((Fault::Buffer, id))?;
+                let memory = import(len, false).ok_or((Fault::Buffer, id))?;
                 let buffer = Rc::new(Buffer {
                     id,
                     width: width as i32,
@@ -574,7 +603,7 @@ impl<M: Memory> Desk<M> {
                 let i = window(id)?;
                 let side = |v: u32, none: i32| if v == 0 { none } else { v.min(MAX_SIDE) as i32 };
                 let w = &mut self.windows[i];
-                w.min = (side(min_width, 0).max(MIN.0), side(min_height, 0).max(MIN.1));
+                w.min = (side(min_width, 0).max(least().0), side(min_height, 0).max(least().1));
                 w.max = (side(max_width, i32::MAX), side(max_height, i32::MAX));
                 w.max = (w.max.0.max(w.min.0), w.max.1.max(w.min.1));
                 self.letter(i);
@@ -592,6 +621,44 @@ impl<M: Memory> Desk<M> {
                 }
                 self.shell = Some(client);
                 self.shell_changes();
+            }
+            // What has come along is taken in any case: it is not to be there
+            // for the next request.
+            Request::Copy { surface, len } => {
+                let len = len as usize;
+                if !(1..=proto::CLIP_MAX).contains(&len) {
+                    return Err((Fault::Buffer, surface));
+                }
+                let memory = import(len, false).ok_or((Fault::Buffer, surface))?;
+                window(surface)?;
+                if self.focus == Some((client, surface)) && self.clip.may_copy((client, surface), now) {
+                    let mut text = vec![0; len];
+                    // SAFETY: import() has given at least `len` bytes, and the
+                    // copy is ours alone: its owner may write there still.
+                    unsafe { memory.pixels().cast::<u8>().copy_to_nonoverlapping(text.as_mut_ptr(), len) };
+                    if self.clip.set(text) {
+                        self.tell_clip();
+                    }
+                }
+            }
+            Request::Paste { surface, serial, size } => {
+                let size = size as usize;
+                if !(1..=proto::CLIP_MAX).contains(&size) {
+                    return Err((Fault::Buffer, surface));
+                }
+                let memory = import(size, true).ok_or((Fault::Buffer, surface))?;
+                window(surface)?;
+                let mut len = 0;
+                if self.focus == Some((client, surface)) && self.clip.may_paste((client, surface), now) {
+                    let text = self.clip.text();
+                    if text.len() <= size {
+                        len = text.len();
+                        // SAFETY: import() has given `size` bytes to write to.
+                        unsafe { memory.pixels().cast::<u8>().cast_mut().copy_from_nonoverlapping(text.as_ptr(), len) };
+                    }
+                }
+                let version = if len == 0 { 0 } else { self.clip.version() };
+                self.tell(client, Event::Pasted { serial, len: len as u32, version });
             }
             Request::Tell { at, len, text } => {
                 if gather(&mut c.telling, at as usize, len as usize, &text).map_err(|f| (f, 0))? {
@@ -617,6 +684,16 @@ impl<M: Memory> Desk<M> {
                 }
             }
             Request::NextLayout => self.keyboard.next_layout(),
+            Request::SetScale { percent } => {
+                let scale = Scale::from_percent(percent).ok_or((Fault::Request, percent))?;
+                self.set_scale(scale, now);
+            }
+            Request::SetRest { seconds } => {
+                if seconds > MAX_REST {
+                    return Err((Fault::Request, seconds));
+                }
+                self.rest.set(seconds, now);
+            }
             Request::Quit => self.quit = true,
         }
         Ok(())
@@ -660,7 +737,7 @@ impl<M: Memory> Desk<M> {
 
     fn create_window(&mut self, client: ClientId, id: u32, width: u32, height: u32) {
         let (w, h) = (width.min(MAX_SIDE) as i32, height.min(MAX_SIDE) as i32);
-        let (w, h) = (w.max(MIN.0), h.max(MIN.1));
+        let (w, h) = (w.max(least().0), h.max(least().1));
         // Around the middle, each a step further, so that all can be reached.
         let step = self.cascade % 8 * 48 - 96;
         self.cascade = (self.cascade + 1) % 8;
@@ -670,7 +747,7 @@ impl<M: Memory> Desk<M> {
         let scaled = self.shell != Some(client) && paint::scale() != Scale::Normal;
         let (w, h) = if scaled {
             let room = paint::room(work);
-            (w.min(room.0.max(MIN.0)), h.min(room.1.max(MIN.1)))
+            (w.min(room.0.max(least().0)), h.min(room.1.max(least().1)))
         } else {
             requested
         };
@@ -712,15 +789,15 @@ impl<M: Memory> Desk<M> {
 
     /// The part of the screen that panels leave to the windows.
     fn work(&self) -> Rect {
-        let mut r = self.screen();
+        let (mut top, mut bottom) = (0, self.height);
         for w in self.windows.iter().filter(|w| w.role == Some(Role::Panel) && w.there()) {
             if w.place.y <= 0 {
-                r.cut_top(w.place.bottom());
+                top = top.max(w.place.bottom());
             } else {
-                r.cut_bottom(self.height - w.place.y);
+                bottom = bottom.min(w.place.y);
             }
         }
-        r
+        Rect::new(0, top, self.width, (bottom - top).max(0))
     }
 
     /// The room for windows has changed: those that fill it still do.
@@ -739,6 +816,69 @@ impl<M: Memory> Desk<M> {
                 self.rearranged = true;
             }
         }
+    }
+
+    /// Everything in another scale.  The clients hear of it first and of their
+    /// new sizes then; the shell makes its surfaces anew by itself.
+    fn set_scale(&mut self, scale: Scale, now: u64) {
+        let old = paint::scale();
+        if scale == old {
+            return;
+        }
+        // Nothing that is under way has its size any more.
+        if self.zone != Fill::None {
+            self.aim_at(Fill::None, now);
+        }
+        if let Grab::Button(..) | Grab::Move { .. } | Grab::Size { .. } = self.grab {
+            self.grab = Grab::Ground;
+        }
+        (self.hot, self.click) = (None, None);
+        paint::set_scale(scale);
+        self.decor.rescale();
+        let shapes = [Shape::Arrow, Shape::Wide, Shape::High, Shape::Falling, Shape::Rising];
+        self.cursors = shapes.map(|s| picture::pointer(s, self.height));
+        for id in 0..self.clients.len() {
+            if self.clients[id].as_ref().is_some_and(|c| c.greeted && c.minor >= 5) {
+                self.tell(id, Event::Scale { percent: scale.percent() });
+            }
+        }
+        // The panel will be back in its new height in a moment.
+        let work = self.work();
+        let thick = |v: i32| scale.px(old.points(v));
+        let (top, bottom) = (thick(work.y), self.height - thick(self.height - work.bottom()));
+        let work = Rect::new(0, top, self.width, bottom - top);
+        for i in 0..self.windows.len() {
+            let w = &mut self.windows[i];
+            w.label = Label::default();
+            let knows = w.client.and_then(|c| self.clients[c].as_ref()).is_some_and(|c| c.minor >= 5);
+            if w.is_window() && knows {
+                let fit = |v: i32| if v == i32::MAX { v } else { scale.px(old.points(v)).min(MAX_SIDE as i32) };
+                w.min = (fit(w.min.0).max(least().0), fit(w.min.1).max(least().1));
+                w.max = (fit(w.max.0), fit(w.max.1));
+                let floats = if w.fill == Fill::None { w.place } else { w.restore };
+                let (from, was) = match w.before {
+                    Some((from, was, put)) if put == floats => (from, was),
+                    _ => (old, floats),
+                };
+                let to = if from == scale { was } else { rescaled(was, from, scale, work) };
+                w.before = Some((from, was, to));
+                w.restore = to;
+                if w.fill == Fill::None {
+                    w.send(to, now);
+                    self.ask_size(i);
+                }
+            }
+            self.letter(i);
+        }
+        self.refit(now);
+        (self.rearranged, self.rescaled) = (true, true);
+        self.damage_screen(self.screen());
+        self.look_under_pointer(now);
+    }
+
+    /// The scale, if the user has chosen one since the last call.
+    pub fn new_scale(&mut self) -> Option<Scale> {
+        std::mem::take(&mut self.rescaled).then(paint::scale)
     }
 
     /// Make a surface a part of the shell, or move one that is.
@@ -870,7 +1010,7 @@ impl<M: Memory> Desk<M> {
         // Nobody else is about to change its size: it has the client's.
         let settled = !first && w.obeyed == w.serial && w.asked == (w.place.w, w.place.h);
         let fresh = first && w.returns.is_none();
-        let size = (size.0.max(MIN.0), size.1.max(MIN.1));
+        let size = (size.0.max(least().0), size.1.max(least().1));
         if w.fill == Fill::None && !held && size != w.asked && (fresh || settled) {
             w.asked = size;
             w.put(Rect::new(w.place.x, w.place.y, size.0, size.1));
@@ -1024,8 +1164,29 @@ impl<M: Memory> Desk<M> {
 
     // Input.
 
+    /// Somebody is there.  True if the screen was dark: a press is then for
+    /// nobody.
+    fn stir(&mut self, time: u64) -> bool {
+        let shade = self.rest.stir(time);
+        if shade > 0 {
+            self.damage_screen(self.screen());
+        }
+        shade == 255
+    }
+
+    /// Seconds without input until the screen goes dark.
+    pub fn rest(&self) -> u32 {
+        self.rest.seconds()
+    }
+
+    pub fn set_rest(&mut self, seconds: u32, now: u64) {
+        self.rest.set(seconds.min(MAX_REST), now);
+    }
+
     pub fn pointer_action(&mut self, time: u64, action: Action) {
+        let was_dark = self.stir(time);
         match action {
+            Action::Wheel(_) | Action::Button { pressed: true, .. } if was_dark => {}
             Action::Motion { dx, dy } => self.motion(time, dx, dy),
             Action::Wheel(notches) => {
                 self.look_under_pointer(time);
@@ -1195,6 +1356,9 @@ impl<M: Memory> Desk<M> {
         }
         if let (Grab::Client, Some((client, surface))) = (self.grab, self.pointer) {
             let (x, y) = self.pointer_on(client, surface);
+            if pressed {
+                self.note_press((client, surface), time);
+            }
             self.tell(client, Event::Button { surface, time, button, pressed, x, y });
             self.ask_client(client, time);
         }
@@ -1414,12 +1578,21 @@ impl<M: Memory> Desk<M> {
         self.focus = to;
         self.rearranged = true;
         self.delivered = KeySet::default();
+        self.clip.forget_press();
         if let Some((client, surface)) = to {
             self.tell(client, Event::Focus { surface, time, gained: true, mods });
+            self.tell_clip();
         }
     }
 
     pub fn key(&mut self, time: u64, key: u16, pressed: bool) -> Command {
+        if self.stir(time) && pressed {
+            self.waker = Some(key);
+        }
+        if self.waker == Some(key) {
+            self.waker = self.waker.filter(|_| pressed);
+            return Command::None;
+        }
         if !self.keyboard.change(key, pressed) {
             return Command::None;
         }
@@ -1445,12 +1618,44 @@ impl<M: Memory> Desk<M> {
         if let Some((client, surface)) = self.focus {
             let mine = if pressed { self.delivered.insert(key) } else { self.delivered.remove(key) };
             if mine {
+                // Ctrl alone asks for nothing yet.
+                if pressed && !(usage::LEFT_CTRL..=usage::RIGHT_GUI).contains(&key) {
+                    self.note_press((client, surface), time);
+                }
                 let key = KEY_PAGE | key as u32;
                 self.tell(client, Event::Key { surface, time, key, pressed, mods });
                 self.ask_client(client, time);
             }
         }
         Command::None
+    }
+
+    /// The user has pressed something for the client: what it does with the
+    /// clipboard now is the user's wish, if it has the keyboard as well.
+    fn note_press(&mut self, name: Name, time: u64) {
+        if self.focus == Some(name) {
+            self.clip.pressed(name, time);
+        }
+    }
+
+    /// Tell the one with the keyboard which text there is.
+    fn tell_clip(&mut self) {
+        let version = self.clip.version();
+        let Some((client, _)) = self.focus else { return };
+        if let Some(c) = self.client(client).filter(|c| c.minor >= 4) {
+            c.out.push(Event::Clip { version });
+        }
+    }
+
+    /// The text in the clipboard, if it has changed since the last call.
+    pub fn new_clip(&mut self) -> Option<&[u8]> {
+        self.clip.news()
+    }
+
+    /// What it was before the server fell.
+    pub fn expect_clip(&mut self, text: Vec<u8>) {
+        self.clip.set(text);
+        self.clip.news();
     }
 
     fn tell_shell(&mut self, e: Event) {
@@ -1540,6 +1745,9 @@ impl<M: Memory> Desk<M> {
     /// Bring everything that moves to where it is at `now`, and see who has
     /// not answered.
     pub fn tick(&mut self, now: u64) {
+        if self.rest.tick(now) {
+            self.damage_screen(self.screen());
+        }
         let mut i = 0;
         while i < self.windows.len() {
             let w = &mut self.windows[i];
@@ -1588,14 +1796,15 @@ impl<M: Memory> Desk<M> {
 
     /// Something moves by itself: a frame is wanted at every beat.
     pub fn moves(&self) -> bool {
-        self.zone_fade.is_some() || self.windows.iter().any(Window::moves)
+        self.rest.moves() || self.zone_fade.is_some() || self.windows.iter().any(Window::moves)
     }
 
     /// When `tick` has something to find out, if nothing moves.
     pub fn deadline(&self) -> Option<u64> {
         let waiting = self.clients.iter().flatten().filter(|c| !c.hung);
         let answer = waiting.filter_map(|c| c.asked).map(|t| t + PATIENCE).min();
-        answer.into_iter().chain((!self.saved.is_empty()).then_some(self.saved_until)).min()
+        let known = answer.into_iter().chain(self.rest.deadline());
+        known.chain((!self.saved.is_empty()).then_some(self.saved_until)).min()
     }
 
     // The places of the windows, for the server that comes after a fall.
@@ -1632,7 +1841,7 @@ impl<M: Memory> Desk<M> {
     pub fn expect(&mut self, saved: Vec<Saved>, now: u64) {
         let sane = |r: Rect| {
             let side = |v: i32, min: i32| v.clamp(min, MAX_SIDE as i32);
-            self.reachable(Rect::new(r.x, r.y, side(r.w, MIN.0), side(r.h, MIN.1)))
+            self.reachable(Rect::new(r.x, r.y, side(r.w, least().0), side(r.h, least().1)))
         };
         self.saved = saved
             .into_iter()
@@ -1691,6 +1900,9 @@ impl<M: Memory> Desk<M> {
     /// Something has changed on the screen, or somebody waits for a frame
     /// that changes nothing.
     pub fn wants_frame(&self) -> bool {
+        if self.rest.sleeps() {
+            return false;
+        }
         !self.damage.is_empty()
             || self.windows.iter().any(|w| !w.minimised && w.commit.is_some_and(|c| c.frame == 0))
     }
@@ -1701,9 +1913,15 @@ impl<M: Memory> Desk<M> {
         let damage = std::mem::take(&mut self.damage);
         let looks: Vec<Look> = self.windows.iter().map(|w| self.look(w)).collect();
         for r in damage.rects() {
-            self.compose_rect(canvas, *r, &looks);
+            if !self.rest.is_dark() {
+                self.compose_rect(canvas, *r, &looks);
+            }
+            if self.rest.shade() > 0 {
+                canvas.wash(*r, self.rest.shade() << 24);
+            }
         }
         drop(looks);
+        self.rest.has_drawn();
         // One that nobody sees waits until somebody does.
         let seen = self.windows.iter_mut().filter(|w| !w.minimised);
         for c in seen.filter_map(|w| w.commit.as_mut()) {
@@ -1793,12 +2011,19 @@ impl<M: Memory> Desk<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
-    struct Plain(Vec<u32>);
+    /// Shared, for the test to look into what was written there.
+    #[derive(Clone)]
+    struct Plain(Rc<Vec<Cell<u32>>>);
     impl Memory for Plain {
         fn pixels(&self) -> *const u32 {
-            self.0.as_ptr()
+            self.0.as_ptr().cast()
         }
+    }
+
+    fn plain(word: u32, len: usize) -> Plain {
+        Plain(Rc::new(vec![Cell::new(word); len.div_ceil(4)]))
     }
 
     const W: i32 = 640;
@@ -1829,7 +2054,7 @@ mod tests {
         }
 
         fn ask(&mut self, c: ClientId, r: Request) -> Result<(), Fault> {
-            self.desk.request(c, Some(r), 5, |len| Some(Plain(vec![0xff00_0000 | len as u32; len / 4])))
+            self.desk.request(c, Some(r), 5, |len, _| Some(plain(0xff00_0000 | len as u32, len)))
         }
 
         /// A greeted client with a surface 1 of one colour, and its buffer 1.
@@ -2568,7 +2793,7 @@ mod tests {
         let mut id = 100;
         let mut shell = None;
         for _ in 0..if cfg!(debug_assertions) { 900 } else { 9000 } {
-            match dice(17) {
+            match dice(18) {
                 14 => match shell {
                     None => shell = Some(s.shell()),
                     Some(c) if dice(4) == 0 => {
@@ -2589,6 +2814,12 @@ mod tests {
                         }
                     }
                 },
+                17 => {
+                    if let Some(c) = shell.filter(|_| dice(4) == 0) {
+                        let percent = Scale::ALL[dice(4) as usize].percent();
+                        s.ask(c, Request::SetScale { percent }).unwrap();
+                    }
+                }
                 15 if shell.is_some() => {
                     let c = shell.unwrap();
                     use proto::Action::*;
@@ -2600,7 +2831,7 @@ mod tests {
                 0 if clients.len() < 5 => {
                     let format = if dice(3) == 0 { FORMAT_ARGB8888 } else { FORMAT_XRGB8888 };
                     let c = s.connect(PID);
-                    s.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: dice(4).min(1) }).unwrap();
+                    s.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: [0, 1, 5, 5][dice(4) as usize] }).unwrap();
                     let (w, h) = (dice(700) + 1, dice(400) + 1);
                     s.ask(c, Request::CreateSurface { surface: 1, width: w, height: h }).unwrap();
                     s.buffer(c, 1, w, h, format);
@@ -2645,6 +2876,139 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_rests_and_the_first_press_only_wakes_it() {
+        let mut s = Stand::new();
+        let shell = s.shell();
+        let c = s.window(200, 100, FORMAT_XRGB8888);
+        s.settle();
+        s.events(c);
+        // Nobody has asked for it yet.
+        assert_eq!(s.desk.deadline(), None);
+        s.ask(shell, Request::SetRest { seconds: 60 }).unwrap();
+        s.desk.pointer_action(s.now + 10_000_000, Action::Motion { dx: 1, dy: 0 });
+        let begins = s.now + 70_000_000;
+        assert!((begins..begins + 20_000).contains(&s.desk.deadline().unwrap()));
+        s.show();
+        let bright = s.frame.clone();
+        let draw = |s: &mut Stand, now| {
+            s.now = now;
+            s.desk.tick(now);
+            let mut canvas = Canvas::new(&mut s.frame, W, H, W as usize).unwrap();
+            s.n += 1;
+            s.desk.compose(&mut canvas, s.n)
+        };
+        draw(&mut s, begins - 1);
+        assert!(!s.desk.moves());
+        // Darker and darker; a hand on the mouse stops it, and nothing is lost.
+        draw(&mut s, begins + 700_000);
+        assert!(s.desk.moves() && s.frame.iter().zip(&bright).all(|(a, b)| (a >> 8 & 255) <= (b >> 8 & 255)));
+        s.desk.pointer_action(s.now, Action::Motion { dx: 0, dy: 0 });
+        s.show();
+        let begins = s.now + 60_000_000;
+        draw(&mut s, begins + 700_000);
+        draw(&mut s, begins + 2_000_000);
+        assert!(s.frame.iter().all(|p| p & 0xffffff == 0));
+        assert!(!s.desk.moves() && s.desk.deadline().is_none());
+        // Whatever a program draws, there is no frame.
+        s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 9, resize: 0 }).unwrap();
+        assert!(!s.desk.wants_frame());
+        s.events(c);
+        s.desk.key(s.now, usage::DOWN, true);
+        s.desk.key(s.now, usage::DOWN, true);
+        s.desk.key(s.now, usage::DOWN, false);
+        assert!(s.events(c).iter().all(|e| !matches!(e, Event::Key { .. })));
+        assert!(s.desk.wants_frame());
+        s.show();
+        s.desk.key(s.now, usage::DOWN, true);
+        assert!(s.events(c).iter().any(|e| matches!(e, Event::Key { .. })));
+        // A click ends it too and does nothing else.
+        s.ask(shell, Request::SetRest { seconds: 1 }).unwrap();
+        draw(&mut s, begins + 9_000_000);
+        assert!(!s.desk.wants_frame());
+        s.press(1, true);
+        s.press(1, false);
+        assert!(s.events(c).iter().all(|e| !matches!(e, Event::Button { .. })) && !s.desk.rest.sleeps());
+        s.show();
+        assert_eq!(s.ask(shell, Request::SetRest { seconds: 1 << 30 }), Err(Fault::Request));
+    }
+
+    #[test]
+    fn everything_follows_the_scale() {
+        let set = |s: &mut Stand, c, percent| {
+            s.ask(c, Request::SetScale { percent }).unwrap();
+            s.settle();
+        };
+        let told = |s: &mut Stand, c| {
+            let of = |e: &Event| match *e {
+                Event::Scale { percent } => Some(vec![percent as i32]),
+                Event::Resize { width, height, .. } => Some(vec![width as i32, height as i32]),
+                _ => None,
+            };
+            s.events(c).iter().filter_map(of).collect::<Vec<_>>()
+        };
+        let mut s = Stand::new();
+        let (a, b) = (s.window(200, 150, FORMAT_XRGB8888), s.window(301, 201, FORMAT_XRGB8888));
+        let old = s.connect(PID);
+        s.ask(old, Request::Hello { magic: proto::MAGIC, major: 1, minor: 4 }).unwrap();
+        s.ask(old, Request::CreateSurface { surface: 1, width: 180, height: 90 }).unwrap();
+        s.buffer(old, 1, 180, 90, FORMAT_XRGB8888);
+        s.ask(old, Request::Commit { surface: 1, buffer: 1, seq: 1, resize: 0 }).unwrap();
+        let shell = s.shell();
+        // Of a fixed size, and as large as the screen.
+        let fixed = Request::Limits { surface: 1, min_width: 200, min_height: 150, max_width: 200, max_height: 150 };
+        s.ask(a, fixed).unwrap();
+        let i = s.desk.find((b, 1)).unwrap();
+        let (first, free) = (s.at(a), s.at(b));
+        s.desk.set_fill(i, Fill::Screen, s.now);
+        s.obey(b, 2);
+        s.settle();
+        [a, b, old].into_iter().for_each(|c| drop(s.events(c)));
+
+        assert_eq!(s.desk.new_scale(), None);
+        set(&mut s, shell, 150);
+        assert_eq!(s.desk.new_scale(), Some(Scale::Larger));
+        // Not the same news twice.
+        set(&mut s, shell, 150);
+        assert_eq!(s.desk.new_scale(), None);
+        assert_eq!(told(&mut s, a), [vec![150], vec![300, 225]]);
+        assert_eq!(told(&mut s, old), Vec::<Vec<i32>>::new());
+        assert_eq!((s.at(old).w, s.at(old).h), (180, 90));
+        // The panel is still the old one, the bar is not.
+        assert_eq!(told(&mut s, b), [vec![150], vec![W, H - 40 - 51]]);
+        assert_eq!(s.at(b), Rect::new(0, 51, W, H - 40 - 51));
+        let to = s.at(a);
+        assert!((to.x + to.w / 2 - first.x - first.w / 2).abs() <= 1, "{first:?} {to:?}");
+        // The new panel: the old goes when it is there.
+        s.part(shell, 2, Role::Panel, Rect::new(0, H - 60, W, 60));
+        assert_eq!(s.at(b).bottom(), H - 60);
+        s.ask(shell, Request::DestroySurface { surface: 1 }).unwrap();
+        s.settle();
+        assert_eq!(s.at(b).bottom(), H - 60);
+
+        // Too large for the screen: as much as there is.  And back.
+        set(&mut s, shell, 200);
+        let r = s.at(a);
+        assert_eq!((r.w, r.h), (400, 300));
+        s.desk.set_fill(s.desk.find((b, 1)).unwrap(), Fill::None, s.now);
+        s.settle();
+        let r = s.at(b);
+        assert!(r.h < 402 && r.y >= 68 && r.bottom() < H - 60 && r.right() < W && r.x > 0, "{r:?}");
+        set(&mut s, shell, 125);
+        set(&mut s, shell, 100);
+        assert_eq!((s.at(a), s.at(b)), (first, free));
+        // What the user has done meanwhile counts.
+        set(&mut s, shell, 200);
+        let i = s.desk.find((a, 1)).unwrap();
+        let r = Rect::new(120, 90, 400, 300);
+        s.desk.move_to(i, r);
+        set(&mut s, shell, 100);
+        assert_eq!(s.at(a), Rect::new(220, 165, 200, 150));
+
+        assert_eq!(s.ask(a, Request::SetScale { percent: 150 }), Err(Fault::Shell));
+        assert_eq!(s.ask(shell, Request::SetScale { percent: 130 }), Err(Fault::Request));
+    }
+
+    #[test]
     fn faults() {
         let mut s = Stand::new();
         let c = s.connect(PID);
@@ -2680,8 +3044,8 @@ mod tests {
         assert_eq!(s.ask(c, buffer(10, 10, 40, FORMAT_XRGB8888)), Ok(()));
         assert_eq!(s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 0, resize: 0 }), Ok(()));
         assert_eq!(s.ask(c, Request::DestroyBuffer { buffer: 1 }), Err(Fault::Object), "in use");
-        assert_eq!(s.desk.request(c, None, 0, |_| None), Err(Fault::Request));
-        let lost = s.desk.request(c, Some(buffer(1, 1, 4, 0)), 0, |_| None);
+        assert_eq!(s.desk.request(c, None, 0, |_, _| None), Err(Fault::Request));
+        let lost = s.desk.request(c, Some(buffer(1, 1, 4, 0)), 0, |_, _| None);
         assert_eq!(lost, Err(Fault::Object));
         s.show();
         s.desk.disconnect(c, 0);
@@ -2758,6 +3122,8 @@ mod tests {
             Request::Place { surface: 1, role: Role::Menu, x: 0, y: 0 },
             Request::Place { surface: 2, role: Role::Panel, x: 0, y: 0 },
             Request::NextLayout,
+            Request::SetScale { percent: 150 },
+            Request::SetRest { seconds: 1 },
             Request::Quit,
         ] {
             let c = s.guest(OTHER);
@@ -2874,7 +3240,7 @@ mod tests {
         let c = s.guest(OTHER);
         // A real zeroed mapping, never painted, with most of each row padding.
         let full = buffer_request(1, 1, (MAX_BYTES / 65536) as u32, 65536);
-        s.desk.request(c, Some(full), 5, |len| Some(Plain(vec![0; len / 4]))).unwrap();
+        s.desk.request(c, Some(full), 5, |len, _| Some(plain(0, len))).unwrap();
         let other = s.guest(OTHER);
         s.refuse(other, buffer_request(1, 1, 1, 4), Fault::Limit, good);
         s.ask(c, Request::DestroyBuffer { buffer: 1 }).unwrap();
@@ -2887,7 +3253,7 @@ mod tests {
         s.refuse(other, full, Fault::Limit, good);
         s.settle();
         let other = s.guest(OTHER);
-        assert_eq!(s.desk.request(other, Some(full), 5, |_| None), Err(Fault::Buffer));
+        assert_eq!(s.desk.request(other, Some(full), 5, |_, _| None), Err(Fault::Buffer));
         s.still_works(good);
     }
 
@@ -2910,6 +3276,150 @@ mod tests {
             s.ask(c, Request::CreateSurface { surface: 1, width: 1, height: 1 }).unwrap();
             s.refuse(c, r, fault, good);
         }
+    }
+
+    impl Stand {
+        fn copy(&mut self, c: ClientId, text: &[u8], now: u64) -> Result<(), Fault> {
+            let m = plain(0, text.len());
+            for (i, b) in text.iter().enumerate() {
+                let w = &m.0[i / 4];
+                w.set(w.get() | (*b as u32) << (i % 4 * 8));
+            }
+            let mut taken = false;
+            let r = Request::Copy { surface: 1, len: text.len() as u32 };
+            let r = self.desk.request(c, Some(r), now, |_, write| {
+                assert!(!write);
+                taken = true;
+                Some(m)
+            });
+            assert!(taken || r.is_err(), "what came along is left for the next request");
+            r
+        }
+
+        /// The text, or None: nothing was to be had.
+        fn paste(&mut self, c: ClientId, size: u32, now: u64) -> Option<String> {
+            self.events(c);
+            let m = plain(0, size as usize);
+            let r = Request::Paste { surface: 1, serial: 5, size };
+            let given = m.clone();
+            self.desk.request(c, Some(r), now, |_, write| write.then_some(given)).unwrap();
+            let bytes: Vec<u8> = m.0.iter().flat_map(|w| w.get().to_le_bytes()).collect();
+            match self.events(c)[..] {
+                [Event::Pasted { serial: 5, len: 0, version: 0 }] => {
+                    assert!(bytes.iter().all(|b| *b == 0), "told of nothing and given it");
+                    None
+                }
+                [Event::Pasted { serial: 5, len, version }] if version != 0 => {
+                    let (text, rest) = bytes.split_at(len as usize);
+                    assert!(rest.iter().all(|b| *b == 0));
+                    Some(String::from_utf8(text.to_vec()).unwrap())
+                }
+                ref e => panic!("{e:?}"),
+            }
+        }
+
+        fn type_at(&mut self, key: u16, now: u64) {
+            self.desk.key(now, key, true);
+            self.desk.key(now, key, false);
+        }
+    }
+
+    const V: u16 = 0x19;
+
+    #[test]
+    fn a_copy_is_pasted_elsewhere() {
+        let mut s = Stand::new();
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        s.type_at(V, 1_000);
+        s.events(a);
+        s.copy(a, "жук".as_bytes(), 2_000).unwrap();
+        assert_eq!(s.events(a), [Event::Clip { version: 1 }]);
+        assert_eq!(s.desk.new_clip(), Some("жук".as_bytes()));
+        assert_eq!(s.desk.new_clip(), None);
+        s.desk.disconnect(a, 3_000);
+        let b = s.window(200, 100, FORMAT_XRGB8888);
+        assert!(s.events(b).contains(&Event::Clip { version: 1 }), "told with the focus");
+        s.type_at(V, 4_000);
+        assert_eq!(s.paste(b, 4, 5_000), None, "no room for it");
+        s.type_at(V, 6_000);
+        assert_eq!(s.paste(b, 100, 7_000).as_deref(), Some("жук"));
+    }
+
+    #[test]
+    fn the_clipboard_answers_only_to_the_user() {
+        let mut s = Stand::new();
+        s.desk.expect_clip(b"secret".to_vec());
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        let b = s.window(200, 100, FORMAT_XRGB8888);
+        assert_eq!(s.top(), b);
+        // The keyboard alone is not enough, and Ctrl alone is no wish.
+        assert_eq!(s.paste(b, 100, 1_000), None);
+        s.type_at(usage::LEFT_CTRL, 1_000);
+        assert_eq!(s.paste(b, 100, 1_000), None);
+        // The press is for the one, not for the other.
+        s.type_at(V, 2_000);
+        assert_eq!(s.paste(a, 100, 2_000), None);
+        s.copy(a, b"forged", 2_000).unwrap();
+        // It is good once, and not for ever.
+        assert_eq!(s.paste(b, 100, 2_000).as_deref(), Some("secret"));
+        assert_eq!(s.paste(b, 100, 2_000), None);
+        s.type_at(V, 3_000);
+        assert_eq!(s.paste(b, 100, 3_000 + 3_000_000), None);
+        // It does not come back with the keyboard.
+        s.type_at(V, 7_000_000);
+        s.now = 7_000_000;
+        s.desk.choose((a, 1), s.now);
+        s.desk.choose((b, 1), s.now);
+        assert_eq!(s.paste(b, 100, 7_000_000), None);
+        // Keys with Super are the server's, whoever has the keyboard.
+        s.desk.key(8_000_000, usage::LEFT_GUI, true);
+        s.type_at(usage::UP, 8_000_000);
+        s.desk.key(8_000_000, usage::LEFT_GUI, false);
+        assert_eq!(s.paste(b, 100, 8_000_000), None);
+        // One copy for one press.
+        s.type_at(V, 9_000_000);
+        s.copy(b, b"one", 9_000_000).unwrap();
+        s.copy(b, b"two", 9_000_000).unwrap();
+        assert_eq!(s.paste(b, 100, 9_000_000).as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_click_is_a_wish_too() {
+        let mut s = Stand::new();
+        s.desk.expect_clip(b"text".to_vec());
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        let r = s.at(a);
+        s.now = 1_000;
+        // On the bar it is about the window.
+        s.go(r.x + 50, r.y - 10);
+        s.press(button::LEFT, true);
+        s.press(button::LEFT, false);
+        assert_eq!(s.paste(a, 100, s.now), None);
+        s.go(r.x + 50, r.y + 50);
+        s.press(button::LEFT, true);
+        s.press(button::LEFT, false);
+        assert_eq!(s.paste(a, 100, s.now).as_deref(), Some("text"));
+    }
+
+    #[test]
+    fn bad_clips() {
+        let mut s = Stand::new();
+        let a = s.window(200, 100, FORMAT_XRGB8888);
+        s.type_at(V, 1_000);
+        s.copy(a, b"\xff\xfe", 1_000).unwrap();
+        assert_eq!(s.desk.new_clip(), None, "it is no text");
+        let max = proto::CLIP_MAX as u32;
+        for r in [
+            Request::Copy { surface: 1, len: 0 },
+            Request::Copy { surface: 1, len: max + 1 },
+            Request::Paste { surface: 1, serial: 1, size: 0 },
+            Request::Paste { surface: 1, serial: 1, size: max + 1 },
+        ] {
+            assert_eq!(s.ask(a, r), Err(Fault::Buffer));
+        }
+        assert_eq!(s.ask(a, Request::Copy { surface: 2, len: 5 }), Err(Fault::Object));
+        let r = Request::Paste { surface: 1, serial: 1, size: 9 };
+        assert_eq!(s.desk.request(a, Some(r), 5, |_, _| None), Err(Fault::Buffer));
     }
 
     #[test]

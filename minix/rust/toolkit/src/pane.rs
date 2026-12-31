@@ -65,7 +65,7 @@ impl Pane {
     /// For the surface of this name, which is made already.  With `alpha` it
     /// can be seen through: see `Ui::set_ground`.
     pub fn new(surface: u32, size: (i32, i32), alpha: bool) -> Pane {
-        // Explicitly placed surfaces (panel, popups) use screen pixels.
+        // Points are pixels.
         Self::at_scale(surface, size, alpha, Scale::Normal)
     }
 
@@ -103,6 +103,16 @@ impl Pane {
     pub fn resize(&mut self, size: (i32, i32)) {
         self.dirty |= size != self.size;
         self.size = size;
+    }
+
+    /// The desktop has another scale: draw all of it anew.  The size that goes
+    /// with it comes by itself.
+    pub fn set_scale(&mut self, scale: Scale) {
+        self.ui.set_scale(scale);
+        self.near = scale.px(NEAR);
+        let (w, h) = self.size;
+        self.pages.iter_mut().for_each(|p| p.stale.add(Rect::new(0, 0, w, h)));
+        self.dirty = true;
     }
 
     /// The pointer is on it.
@@ -143,13 +153,31 @@ impl Pane {
             // One at a time: what cannot be drawn is not to be piled up.
             self.held = Some((key, (due + REPEAT).max(t)));
             self.press(key, say);
+            self.exchange(d, say)?;
         }
         if self.sent.is_some_and(|s| t > s + LOST) {
             (self.sent, self.silent) = (None, true);
         }
         let due = self.wake().is_some_and(|w| t >= w);
         if (self.dirty || due) && self.sent.is_none() {
+            self.ui.can_paste = d.can_paste();
             self.show(d, say)?;
+        }
+        Ok(())
+    }
+
+    /// Give to the clipboard and take from it what the last passes have asked
+    /// for.  The text comes before the next event: letters typed after Ctrl-V
+    /// stay after it.
+    fn exchange(&mut self, d: &mut Display, say: Say) -> io::Result<()> {
+        if let Some(text) = self.ui.copied.take() {
+            d.copy(self.surface, &text)?;
+        }
+        if let Some(id) = self.ui.asks.take() {
+            if let Some(text) = d.paste(self.surface)? {
+                self.ui.pasted = Some((id, text));
+                self.pass(self.input(), say);
+            }
         }
         Ok(())
     }
@@ -176,7 +204,17 @@ impl Pane {
     }
 
     /// Take in an event, if it is for this surface.
-    pub fn take(&mut self, e: Event, say: Say) {
+    pub fn take(&mut self, d: &mut Display, e: Event, say: Say) -> io::Result<()> {
+        if let Event::Clip { .. } = e {
+            // A menu may be open that offers to paste.
+            self.dirty = true;
+        }
+        self.ui.can_paste = d.can_paste();
+        self.hear(e, say);
+        self.exchange(d, say)
+    }
+
+    fn hear(&mut self, e: Event, say: Say) {
         if let Event::Released { buffer } = e {
             let mine = self.pages.iter_mut().filter(|p| p.buffer.id() == buffer);
             if mine.map(|p| p.buffer.release(buffer)).count() > 0 && std::mem::take(&mut self.blocked) {

@@ -5,6 +5,8 @@
  * tables the firmware leaves in memory.  The value sits in the DSDT's
  * bytecode, but in the one form everybody uses - Name (_S5_, Package {a, b,
  * ...}) with constants - so it is found by its name, without an interpreter.
+ * Everything else that ACPI has to say - the battery, the lid, the
+ * temperature - takes one, and is the acpi service's (minix/drivers/power/acpi).
  *
  * The tables are read while the loader's map of the first 4 GiB is in place:
  * the memory they lie in is not RAM to the kernel's own map.
@@ -258,6 +260,8 @@ acpi_init(phys_bytes rsdp_pa)
 	}
 	if (fadt == NULL)
 		return;
+	/* For the acpi service, which reads the rest. */
+	machine.acpi_rsdp = vir2phys(__UNCONST(rsdp));
 
 	dsdt = HAS(fadt, x_dsdt) ? table(fadt->x_dsdt) : NULL;
 	if (dsdt == NULL)

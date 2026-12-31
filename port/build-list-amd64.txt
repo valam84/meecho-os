@@ -58,6 +58,7 @@ minix/drivers/clock/readclock
 minix/drivers/bus/pci
 minix/drivers/storage/virtio_blk
 minix/drivers/storage/ahci
+minix/drivers/storage/nvme
 minix/drivers/system/random
 minix/net/uds
 minix/net/lwip

@@ -163,12 +163,14 @@ dir.readclock.drv:= minix/drivers/clock/readclock
 # The keyboard and mouse of a PC: PS/2, or USB ones the firmware makes look so.
 PROGRAMS+=		pckbd
 dir.pckbd:=	minix/drivers/hid/pckbd
-# The disks: SATA behind an AHCI controller, or virtio in a virtual machine,
-# both found through the PCI server.
+# The disks: SATA behind an AHCI controller, NVMe, or virtio in a virtual
+# machine, all found through the PCI server.
 PROGRAMS+=		pci
 dir.pci:=	minix/drivers/bus/pci
 PROGRAMS+=		ahci
 dir.ahci:=	minix/drivers/storage/ahci
+PROGRAMS+=		nvme
+dir.nvme:=	minix/drivers/storage/nvme
 PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does
@@ -221,6 +223,25 @@ ETCSRC.system.conf.d/radeon= \
 	${NETBSDSRCDIR}/minix/drivers/video/radeon/radeon.conf
 ETC+=			gputest
 ETCSRC.gputest=	${NETBSDSRCDIR}/minix/drivers/video/radeon/gputest.sh
+# The RTL8723BE Wi-Fi card and wifitest, which lists the networks it hears.
+# Only when asked for: RAMDISK_WIFI names a directory outside the tree with
+# the card's firmware, rtl8723befw_36.bin, and the licence that must go
+# wherever it goes, LICENCE.rtlwifi-firmware.txt.  Nothing starts it by
+# itself.
+.if !empty(RAMDISK_WIFI)
+RAMDISK_DEFINES+=	-DRAMDISK_WIFI=1
+PROGRAMS+=		rtl8723be
+dir.rtl8723be:=	minix/drivers/net/rtl8723be
+ETC+=			system.conf.d/rtl8723be
+ETCSRC.system.conf.d/rtl8723be= \
+	${NETBSDSRCDIR}/minix/drivers/net/rtl8723be/rtl8723be.conf
+ETC+=			wifitest
+ETCSRC.wifitest=	${NETBSDSRCDIR}/minix/drivers/net/rtl8723be/wifitest.sh
+.for f in rtl8723befw_36.bin LICENCE.rtlwifi-firmware.txt
+ETC+=			firmware/${f}
+ETCSRC.firmware/${f}=	${RAMDISK_WIFI}/${f}
+.endfor
+.endif
 # And the driver that has the screen in place of fb, when screen(sh) says so.
 PROGRAMS+=		radeon_fb
 dir.radeon_fb:=	minix/drivers/video/radeon_fb

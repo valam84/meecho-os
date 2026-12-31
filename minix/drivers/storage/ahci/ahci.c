@@ -128,6 +128,7 @@ static struct {
 	int nr_cmds;		/* maximum number of commands per port */
 	int has_ncq;		/* NCQ support flag */
 	int has_clo;		/* CLO support flag */
+	int has_64bit;		/* reaches memory above 4 GB */
 
 	int irq;		/* IRQ number */
 	int hook_id;		/* IRQ hook ID */
@@ -841,7 +842,7 @@ static void ct_set_prdt(u8_t *ct, prd_t *prdt, int nr_prds)
 
 	for (i = 0; i < nr_prds; i++, prdt++) {
 		*p++ = prdt->vp_addr;
-		*p++ = 0;
+		*p++ = (u64_t)prdt->vp_addr >> 32;
 		*p++ = 0;
 		*p++ = prdt->vp_size - 1;
 	}
@@ -900,6 +901,7 @@ static void port_set_cmd(struct port_state *ps, int cmd, cmd_fis_t *fis,
 		((packet != NULL) ? AHCI_CL_ATAPI : 0) |
 		((size / sizeof(u32_t)) << AHCI_CL_CFL_SHIFT);
 	cl[2] = ps->ct_phys[cmd];
+	cl[3] = (u64_t)ps->ct_phys[cmd] >> 32;
 }
 
 /*===========================================================================*
@@ -1132,6 +1134,18 @@ static int setup_prdt(struct port_state *ps, endpoint_t endpt,
 			dprintf(V_ERR, ("%s: bad physical address from %d\n",
 				ahci_portname(ps), endpt));
 			return EINVAL;
+		}
+
+		/* The caller's memory, which may be anywhere. */
+		if (!hba_state.has_64bit && (u64_t)prdt[nr_prds].vp_addr +
+		    prdt[nr_prds].vp_size > 0x100000000ULL) {
+			static int told;
+
+			if (!told++)
+				printf("%s: this controller cannot reach "
+				    "memory above 4 GB; boot with "
+				    "maxmem=3072\n", ahci_portname(ps));
+			return EIO;
 		}
 
 		nr_prds++;
@@ -1957,10 +1971,10 @@ static void port_alloc(struct port_state *ps)
 	}
 
 	/* Tell the controller about some of the physical addresses. */
-	port_write(ps, AHCI_PORT_FBU, 0);
+	port_write(ps, AHCI_PORT_FBU, (u64_t)ps->fis_phys >> 32);
 	port_write(ps, AHCI_PORT_FB, ps->fis_phys);
 
-	port_write(ps, AHCI_PORT_CLBU, 0);
+	port_write(ps, AHCI_PORT_CLBU, (u64_t)ps->cl_phys >> 32);
 	port_write(ps, AHCI_PORT_CLB, ps->cl_phys);
 
 	/* Enable FIS receive. */
@@ -2153,6 +2167,7 @@ static void ahci_init(int devind)
 	/* Note that we currently use only one command anyway. */
 	cap = hba_read(AHCI_HBA_CAP);
 	hba_state.has_ncq = !!(cap & AHCI_HBA_CAP_SNCQ);
+	hba_state.has_64bit = !!(cap & AHCI_HBA_CAP_S64A);
 	hba_state.has_clo = !!(cap & AHCI_HBA_CAP_SCLO);
 	hba_state.nr_cmds = MIN(NR_CMDS,
 		((cap >> AHCI_HBA_CAP_NCS_SHIFT) & AHCI_HBA_CAP_NCS_MASK) + 1);

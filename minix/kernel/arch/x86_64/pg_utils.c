@@ -125,14 +125,7 @@ add_memmap(kinfo_t *cbi, u64_t addr, u64_t len)
 {
 	int m;
 
-	/*
-	 * The ceiling is VM's, not the kernel's: phys_bytes is 64 bits here
-	 * and the memory map has always carried 64-bit values, but VM hands
-	 * out physical pages through the two-level, 32-bit page tables of
-	 * servers/vm/pt.c. Showing it memory it cannot address would not
-	 * fail, it would quietly wrap. See <machine/memory.h>, where the
-	 * limit is named, and port/PORTING-LOG.md, stage 4 group 1.
-	 */
+	/* VM can count no further; see <machine/memory.h>. */
 	if (addr >= VM_MAX_PHYS_MEM)
 		return;
 	if (addr + len > VM_MAX_PHYS_MEM)

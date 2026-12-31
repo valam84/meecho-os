@@ -2724,6 +2724,11 @@ static int ahci_ioctl(devminor_t minor, unsigned long request,
 		return sys_safecopyto(endpt, grant, 0,
 			(vir_bytes) &ps->open_count, sizeof(ps->open_count));
 
+	case DIOCBLKSIZE:
+		val = ps->sector_size;
+		return sys_safecopyto(endpt, grant, 0, (vir_bytes) &val,
+			sizeof(val));
+
 	case DIOCFLUSH:
 		if (ps->state != STATE_GOOD_DEV || (ps->flags & FLAG_BARRIER))
 			return EIO;

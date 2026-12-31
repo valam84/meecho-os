@@ -4,7 +4,7 @@
  *     /dev/mem		- absolute memory
  *     /dev/kmem	- kernel virtual memory
  *     /dev/null	- null device (data sink)
- *     /dev/boot	- boot device loaded from boot image 
+ *     /dev/boot	- the file the boot loader brought beside the boot images
  *     /dev/zero	- null byte stream generator
  *     /dev/imgrd	- boot image RAM disk
  *
@@ -61,6 +61,7 @@ static int m_block_close(devminor_t minor);
 static int m_block_ioctl(devminor_t minor, unsigned long request, endpoint_t
 	endpt, cp_grant_id_t grant, endpoint_t user_endpt);
 static int m_block_flush(devminor_t minor);
+static void map_boot_module(void);
 static int m_block_discard(devminor_t minor, u64_t pos, u64_t len);
 
 /* Entry points to the CHARACTER part of this driver. */
@@ -164,10 +165,42 @@ static int sef_cb_init_fresh(int type, sef_init_info_t *UNUSED(info))
 
   m_vaddrs[MEM_DEV] = (vir_bytes) MAP_FAILED; /* we are not mapping this in. */
 
+  map_boot_module();
+
   chardriver_announce();
   blockdriver_announce(type);
 
   return(OK);
+}
+
+/*===========================================================================*
+ *				map_boot_module				     *
+ *===========================================================================*/
+static void map_boot_module(void)
+{
+/* The kernel says "bootmod=address:size" when the boot loader brought a file
+ * beside the boot images; it is /dev/boot, to be read and not written.
+ */
+  char value[40], *end;
+  unsigned long base, size;
+  void *mem;
+
+  if (env_get_param("bootmod", value, sizeof(value)) != OK) return;
+  base = strtoul(value, &end, 0);
+  if (*end != ':') return;
+  size = strtoul(end + 1, NULL, 0);
+
+  if (size == 0 || base % PAGE_SIZE != 0) {
+	printf("memory: cannot use the boot module at %s\n", value);
+	return;
+  }
+  mem = vm_map_phys(SELF, (void *) base, roundup(size, PAGE_SIZE));
+  if (mem == MAP_FAILED) {
+	printf("memory: cannot map the boot module at %s\n", value);
+	return;
+  }
+  m_vaddrs[BOOT_DEV] = (vir_bytes) mem;
+  m_geom[BOOT_DEV].dv_size = size;
 }
 
 /*===========================================================================*
@@ -464,6 +497,9 @@ static ssize_t m_block_transfer(
   if ((dv = m_block_part(minor)) == NULL) return(ENXIO);
   dv_size = dv->dv_size;
   dev_vaddr = m_vaddrs[minor];
+
+  if (minor == BOOT_DEV && do_write)
+	return EACCES;
 
   if (ex64hi(position) != 0)
 	return OK;	/* Beyond EOF */

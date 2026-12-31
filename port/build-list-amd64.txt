@@ -114,6 +114,8 @@ minix/commands/umount
 minix/usr.bin/grep
 minix/usr.bin/winrun
 minix/usr.sbin/diskctl
+minix/usr.sbin/parttab
+minix/usr.sbin/treecmp
 minix/usr.sbin/mkfs.mfs/v3
 external/historical/nawk/bin
 usr.bin/basename

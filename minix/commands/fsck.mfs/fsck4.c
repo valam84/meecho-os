@@ -176,34 +176,59 @@ static void *xalloc(size_t n);
  *				the device				     *
  *===========================================================================*/
 /*
- * One block of cache, which is what turns this program from slow into fast:
- * an inode table of thirty thousand inodes is a thousand blocks, and read
- * without it that is thirty thousand trips to the driver instead.  The same
- * one block serves the directory walk, which reads a block per entry.
+ * A little cache, which is what turns this program from slow into fast: an
+ * inode table of thirty thousand inodes is a thousand blocks, and read without
+ * it that is thirty thousand trips to the driver instead.  The directory walk
+ * asks for a block per entry and needs one block of it.  Whoever asks for the
+ * block after the last gets a run read ahead: the inode table and the bitmaps
+ * of a large disk are hundreds of megabytes, read from end to end.
  */
-static uint64_t cached_blk = (uint64_t) -1;
+#define AHEAD	64
+static uint64_t cached_blk;		/* the first block it has */
+static unsigned int cached_n;		/* and how many */
 static char *cached_buf;
+
+/* Where the block is, until the next read; NULL if it cannot be read. */
+static const char *get_block(uint64_t blk)
+{
+	unsigned int n = 1;
+	ssize_t r;
+
+	if (blk - cached_blk < cached_n)
+		return cached_buf + (blk - cached_blk) * bsize;
+
+	if (cached_buf == NULL)
+		cached_buf = xalloc(AHEAD * bsize);
+
+	if (cached_n > 0 && blk == cached_blk + cached_n &&
+	    blk + AHEAD <= nblocks)
+		n = AHEAD;
+
+	cached_n = 0;
+	r = pread(fd, cached_buf, n * bsize, (off_t) blk * bsize);
+	if (n > 1 && r != (ssize_t) (n * bsize)) {
+		/* Something in there is bad; this block may well not be. */
+		n = 1;
+		r = pread(fd, cached_buf, bsize, (off_t) blk * bsize);
+	}
+	if (r != (ssize_t) (n * bsize)) {
+		problem("cannot read block %"PRIu64" (%zd)", blk, r);
+		return NULL;
+	}
+	cached_blk = blk;
+	cached_n = n;
+
+	return cached_buf;
+}
 
 static int read_block(uint64_t blk, void *buf)
 {
-	ssize_t r;
+	const char *p;
 
-	if (blk == cached_blk) {
-		memcpy(buf, cached_buf, bsize);
-		return 1;
-	}
-
-	r = pread(fd, buf, bsize, (off_t) blk * bsize);
-	if (r != (ssize_t) bsize) {
-		problem("cannot read block %"PRIu64" (%zd)", blk, r);
+	if ((p = get_block(blk)) == NULL)
 		return 0;
-	}
 
-	if (cached_buf == NULL)
-		cached_buf = xalloc(bsize);
-
-	memcpy(cached_buf, buf, bsize);
-	cached_blk = blk;
+	memcpy(buf, p, bsize);
 
 	return 1;
 }
@@ -221,9 +246,9 @@ static int write_block(uint64_t blk, const void *buf)
 		return 0;
 	}
 
-	/* Keep the one block of cache truthful. */
-	if (blk == cached_blk)
-		memcpy(cached_buf, buf, bsize);
+	/* Keep the cache truthful. */
+	if (blk - cached_blk < cached_n)
+		memcpy(cached_buf + (blk - cached_blk) * bsize, buf, bsize);
 
 	changed = 1;
 
@@ -280,12 +305,9 @@ static uint64_t inode_block(uint32_t ino)
 
 static int inode_read(uint32_t ino, struct mfs4_inode *ip)
 {
-	static char *buf = NULL;
+	const char *buf;
 
-	if (buf == NULL)
-		buf = xalloc(bsize);
-
-	if (!read_block(inode_block(ino), buf))
+	if ((buf = get_block(inode_block(ino))) == NULL)
 		return 0;
 
 	memcpy(ip, buf + ((ino - 1) % ipb) * isize, sizeof(*ip));
@@ -1306,56 +1328,85 @@ static void pass4_orphans(void)
  *			pass 5: the bitmaps				     *
  *===========================================================================*/
 /*
+ * What the word at the given bit of a bitmap should be: a word of ours, which
+ * begins bit_offset bits earlier.  Bit 0 is always set; past the end is zero.
+ */
+static uint32_t map_word(const uint32_t *ours, uint64_t bit, uint64_t nbits,
+	uint64_t bit_offset)
+{
+	uint64_t from = bit + bit_offset;
+	unsigned int shift = from % 32;
+	uint32_t word;
+
+	if (bit >= nbits)
+		return 0;
+
+	word = ours[from / 32] >> shift;
+	if (shift != 0 && nbits - bit > 32 - shift)
+		word |= ours[from / 32 + 1] << (32 - shift);
+	if (nbits - bit < 32)
+		word &= ((uint32_t) 1 << (nbits - bit)) - 1;
+
+	return bit == 0 ? word | 1 : word;
+}
+
+/*
  * Compare a bitmap on the disk with the one this program built, and write
  * ours over it if they differ.  A bitmap is a summary of what the inodes
- * say, so where they disagree the inodes are right by construction.
+ * say, so where they disagree the inodes are right by construction.  A word
+ * at a time: a disk of a terabyte has a quarter of a billion bits.
  */
 static void check_bitmap(const char *what, uint64_t first_blk,
 	uint32_t nmapblocks, const uint32_t *ours, uint64_t nbits,
 	uint64_t bit_offset)
 {
-	uint32_t *disk;
-	uint64_t i, wrong = 0;
-	size_t mapbytes;
-	uint32_t b;
+	uint32_t *disk, b, diff, want;
+	uint64_t bit, wrong = 0;
+	size_t i, words = bsize / sizeof(uint32_t);
+	int repair, changes;
 
-	mapbytes = (size_t) nmapblocks * bsize;
-	disk = xalloc(mapbytes);
+	disk = xalloc(bsize);
 
-	for (b = 0; b < nmapblocks; b++) {
-		if (!read_block(first_blk + b, (char *) disk + b * bsize)) {
-			free(disk);
-			return;
+	/* Once to count, and once more to repair. */
+	for (repair = 0; repair <= 1; repair++) {
+		for (b = 0; b < nmapblocks; b++) {
+			if (!read_block(first_blk + b, disk))
+				goto out;
+
+			bit = (uint64_t) b * bsize * 8;
+			changes = 0;
+			for (i = 0; i < words; i++, bit += 32) {
+				want = map_word(ours, bit, nbits, bit_offset);
+				if ((diff = disk[i] ^ want) == 0)
+					continue;
+				disk[i] = want;
+				changes = 1;
+
+				/* Nobody minds what is past the end. */
+				if (bit >= nbits)
+					diff = 0;
+				else if (nbits - bit < 32)
+					diff &= ((uint32_t) 1 <<
+					    (nbits - bit)) - 1;
+				if (!repair)
+					for (; diff != 0; diff &= diff - 1)
+						wrong++;
+			}
+
+			if (repair && changes)
+				(void) write_block(first_blk + b, disk);
 		}
+
+		if (repair || wrong == 0)
+			break;
+
+		problem("the %s bitmap disagrees with the inodes in %"PRIu64
+		    " place(s)", what, wrong);
+
+		if (!ask("rebuild it"))
+			break;
 	}
-
-	for (i = 0; i < nbits; i++) {
-		int mine = (i == 0) ? 1 : bit_get(ours, i + bit_offset);
-		int theirs = bit_get(disk, i);
-
-		if (mine != theirs)
-			wrong++;
-	}
-
-	if (wrong == 0) {
-		free(disk);
-		return;
-	}
-
-	problem("the %s bitmap disagrees with the inodes in %"PRIu64" place(s)",
-	    what, wrong);
-
-	if (ask("rebuild it")) {
-		memset(disk, 0, mapbytes);
-		for (i = 0; i < nbits; i++)
-			if (i == 0 || bit_get(ours, i + bit_offset))
-				bit_set(disk, i);
-
-		for (b = 0; b < nmapblocks; b++)
-			(void) write_block(first_blk + b,
-			    (char *) disk + b * bsize);
-	}
-
+out:
 	free(disk);
 }
 

@@ -6,7 +6,9 @@ SUBDIR+=	fbdctl
 SUBDIR+=	fwimport
 SUBDIR+=	mkfs.mfs
 SUBDIR+=	mkproto
+SUBDIR+=	parttab
 SUBDIR+=	sntp
+SUBDIR+=	treecmp
 SUBDIR+=	usbrole
 
 # Only the AArch64 kernel is handed its boot images as one archive, and the

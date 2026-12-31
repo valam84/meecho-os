@@ -58,6 +58,10 @@ d--755 0 0
 		ping ---755 0 0 ping
 #ifdef __x86_64__
 		netstart ---755 0 0 etc/netstart
+		diskstart ---755 0 0 etc/diskstart
+		parttab ---755 0 0 parttab
+		treecmp ---755 0 0 treecmp
+		meecho-install ---755 0 0 etc/meecho-install
 		dhcpcd ---755 0 0 dhcpcd
 		route ---755 0 0 route
 #endif

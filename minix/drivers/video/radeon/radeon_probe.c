@@ -23,6 +23,8 @@ look_crtc(struct radeon *rd, int i)
 		return;
 	c->htotal = (rd32(rd, CRTC_H_TOTAL + o) & 0x3fff) + 1;
 	c->vtotal = (rd32(rd, CRTC_V_TOTAL + o) & 0x3fff) + 1;
+	v = rd32(rd, CRTC_H_BLANK_START_END + o);
+	c->hactive = (v & 0x3fff) - (v >> 16 & 0x3fff);
 	v = rd32(rd, CRTC_V_BLANK_START_END + o);
 	c->vactive = (v & 0x3fff) - (v >> 16 & 0x3fff);
 	c->grph = rd32(rd, GRPH_ENABLE + o) & 1;
@@ -86,6 +88,9 @@ radeon_look(struct radeon *rd)
 		    rd->crtc[i].surf - rd->vram_start)
 			rd->cur = i;
 	}
+	rd->width = rd->scr_width;
+	rd->height = rd->scr_height;
+	rd->pitch = rd->scr_pitch;
 	rd->mhz = rd->cur < 0 ? 0 : frame_rate(rd, &rd->crtc[rd->cur]);
 	return 0;
 }
@@ -159,11 +164,18 @@ radeon_report(struct radeon *rd)
 			    c->yend, c->pitch, (unsigned long long)c->surf,
 			    c->grph, c->ctl, c->swap);
 			radeon_say("  view %ux%u scaler %u update %x flip %x "
-			    "irq %x/%x\n", c->view >> 16, c->view & 0xffff,
+			    "irq %x/%x over %x/%x\n", c->view >> 16, c->view & 0xffff,
 			    c->scaler, c->update,
 			    rd32(rd, GRPH_FLIP_CONTROL + c->off),
 			    rd32(rd, INT_MASK + c->off),
-			    rd32(rd, VBLANK_STATUS + c->off));
+			    rd32(rd, VBLANK_STATUS + c->off),
+			    rd32(rd, EXT_OVERSCAN_LEFT_RIGHT + c->off),
+			    rd32(rd, EXT_OVERSCAN_TOP_BOTTOM + c->off));
+			radeon_say("  panel %ux%u, buffer %x priority %x/%x\n",
+			    c->hactive, c->vactive,
+			    rd32(rd, DC_LB_MEMORY_SPLIT + c->off),
+			    rd32(rd, PRIORITY_A_CNT + c->off),
+			    rd32(rd, PRIORITY_B_CNT + c->off));
 		}
 		dig = rd32(rd, DIG_BE_CNTL + crtc_off[i]);
 		v = rd32(rd, DC_HPD1_INT_STATUS + 12 * i);

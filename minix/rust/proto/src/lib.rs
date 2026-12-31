@@ -78,6 +78,9 @@ pub mod mods {
     pub const SUPER: u32 = 8;
     pub const CAPS_LOCK: u32 = 16;
     pub const NUM_LOCK: u32 = 32;
+    /// The user has chosen the second of the two keyboard layouts, the same
+    /// for all programs.  What the layouts are is the client's.
+    pub const SECOND_LAYOUT: u32 = 64;
 }
 
 pub mod button {

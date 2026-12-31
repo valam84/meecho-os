@@ -634,3 +634,14 @@ arch_fb_ioctl(int minor, unsigned long request, endpoint_t ep,
 	default:		return ENOTTY;
 	}
 }
+
+/* This part asks for no interrupts, and leaves the screen as it is. */
+void
+arch_fb_intr(int UNUSED(minor), unsigned int UNUSED(mask))
+{
+}
+
+void
+arch_fb_exit(int UNUSED(minor))
+{
+}

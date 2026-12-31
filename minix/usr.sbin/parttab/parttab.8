@@ -1,0 +1,45 @@
+.Dd December 31, 2026
+.Dt PARTTAB 8
+.Os
+.Sh NAME
+.Nm parttab
+.Nd show the partitions of a disk, find one, or make those of a new system
+.Sh SYNOPSIS
+.Nm
+.Cm list
+.Nm
+.Cm show | check | write
+.Ar disk
+.Nm
+.Cm inodes
+.Ar partition
+.Nm
+.Cm find
+.Ar id
+.Sh DESCRIPTION
+.Bl -tag -width "find id"
+.It Cm list
+The names of the disks this machine has, one to a line.
+.It Cm show Ar disk
+What is on the disk, for a person to recognize it by.
+.It Cm check Ar disk
+Say why the system cannot be installed on this disk, if it cannot.
+.It Cm write Ar disk
+.Em Forget all that is on the disk
+and give it a new table (GPT) with the four partitions of an installed system:
+the boot loader's second stage for BIOS machines, the EFI system partition,
+the kernel and its boot images, and the root.
+Prints the number (GUID) of the root partition.
+.It Cm inodes Ar partition
+For how many files a root on this partition is to be made.
+.It Cm find Ar id
+The device name of the partition with this number.
+.El
+.Pp
+.Xr meecho-install 8
+is what
+.Cm check
+and
+.Cm write
+are for; the start-up script calls
+.Cm find .

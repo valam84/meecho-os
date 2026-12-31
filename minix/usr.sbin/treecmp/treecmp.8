@@ -1,0 +1,25 @@
+.Dd December 31, 2026
+.Dt TREECMP 8
+.Os
+.Sh NAME
+.Nm treecmp
+.Nd is one directory tree the copy of another?
+.Sh SYNOPSIS
+.Nm
+.Op Fl x Ar name
+.Ar original copy
+.Sh DESCRIPTION
+Compares every file, symbolic link, device and directory of
+.Ar original
+with what has the same name in
+.Ar copy :
+the kind, what is in it, and, but for links, owner and mode.
+Prints the names of those that differ, and then exits with 1.
+What only
+.Ar copy
+has is not looked at, nor is
+.Ar name ,
+an entry of the top directory.
+.Pp
+.Xr meecho-install 8
+reads an installed system back with it.

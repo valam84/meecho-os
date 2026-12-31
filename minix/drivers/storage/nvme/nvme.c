@@ -957,6 +957,7 @@ nvme_ioctl(devminor_t minor, unsigned long request, endpoint_t endpt,
 {
 	struct device *dv;
 	struct ns *ns;
+	int size;
 
 	if ((ns = map_minor(minor, &dv)) == NULL)
 		return ENXIO;
@@ -965,6 +966,10 @@ nvme_ioctl(devminor_t minor, unsigned long request, endpoint_t endpt,
 	case DIOCOPENCT:
 		return sys_safecopyto(endpt, grant, 0,
 		    (vir_bytes)&ns->open_count, sizeof(ns->open_count));
+	case DIOCBLKSIZE:
+		size = 1 << ns->lba_shift;
+		return sys_safecopyto(endpt, grant, 0, (vir_bytes)&size,
+		    sizeof(size));
 	}
 	return ENOTTY;
 }

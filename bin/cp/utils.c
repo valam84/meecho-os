@@ -364,12 +364,19 @@ copy_special(struct stat *from_stat, int exists)
 int
 setfile(struct stat *fs, int fd)
 {
-	int rval/* MINIX:, islink*/;
+	int rval, islink;
 
 	rval = 0;
-#if !defined(__minix)
 	islink = S_ISLNK(fs->st_mode);
-#endif /* !defined(__minix) */
+#if defined(__minix)
+	/*
+	 * lchown() and lchmod() follow links here, so they would change what
+	 * the link points to: a file of the running system, for a link with
+	 * an absolute path in a tree that is being copied.
+	 */
+	if (islink)
+		return (fd == 0 && set_utimes(to.p_path, fs));
+#endif /* defined(__minix) */
 	fs->st_mode &= S_ISUID | S_ISGID | S_IRWXU | S_IRWXG | S_IRWXO;
 
 	/*

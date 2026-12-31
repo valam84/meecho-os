@@ -1,5 +1,5 @@
 /* The little that console programs want of the remaining system DLLs. */
-#include "winrun.h"
+#include "gui.h"
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +122,7 @@ const struct export ntdll_exports[] = {
 	END
 };
 
-/* ---- advapi32: no registry yet, no Windows access rights ---- */
+/* ---- advapi32: no Windows access rights ---- */
 
 static W BOOL GetUserNameW(wc *buf, u32 *room);
 
@@ -166,12 +166,31 @@ CheckTokenMembership(HANDLE token, void *sid, BOOL *member)
 	*member = geteuid() == 0;	/* it is always the administrators */
 	return 1;
 }
-static W u32 no_key(void) { return ERROR_FILE_NOT_FOUND; }
-static W u32 success(void) { return 0; }
 static W u8 random_bytes(void *buf, u32 n) { arc4random_buf(buf, n); return 1; }
 static W BOOL ProcessPrng(void *buf, u64 n) { arc4random_buf(buf, n); return 1; }
 
+static W BOOL
+AllocateAndInitializeSid(const u8 *authority, u8 count, u32 a, u32 b,
+    u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u8 **out)
+{
+	u32 sub[] = { a, b, c, d, e, f, g, h };
+	u8 *p;
+
+	if (!authority || !out || count > 8)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!(p = malloc(8 + count * 4)))
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	p[0] = 1;
+	p[1] = count;
+	memcpy(p + 2, authority, 6);
+	memcpy(p + 8, sub, count * 4);
+	*out = p;
+	return 1;
+}
+static W void *FreeSid(void *sid) { free(sid); return NULL; }
+
 const struct export advapi32_exports[] = {
+	F(AllocateAndInitializeSid), F(FreeSid),
 	F(GetUserNameA), F(GetUserNameW), { "OpenProcessToken", not_supported },
 	{ "AdjustTokenPrivileges", not_supported },
 	{ "LookupPrivilegeValueA", not_supported },
@@ -181,9 +200,7 @@ const struct export advapi32_exports[] = {
 	{ "SetFileSecurityW", not_supported },
 	{ "InitializeSecurityDescriptor", yes },
 	{ "SetSecurityDescriptorDacl", yes },
-	{ "RegOpenKeyExA", no_key }, { "RegOpenKeyExW", no_key },
-	{ "RegQueryValueExA", no_key }, { "RegQueryValueExW", no_key },
-	{ "RegCloseKey", success }, { "SystemFunction036", random_bytes },
+	{ "SystemFunction036", random_bytes },
 	F(ProcessPrng),
 	END
 };
@@ -250,7 +267,32 @@ static W BOOL same_text(const char *from, char *to)
 { strcpy(to, from); return 1; }
 
 
+static W int
+wsprintfW(wc *buf, const wc *fmt, ...)
+{
+	__builtin_ms_va_list ap;
+	char *f = dup8(fmt), text[4096];
+	size_t n;
+
+	__builtin_ms_va_start(ap, fmt);
+	format_buffer(text, sizeof(text), f, ap, 1);
+	__builtin_ms_va_end(ap);
+	free(f);
+	n = to16(text, strlen(text), buf, 1023);
+	if (n > 1023)
+		n = 1023;
+	buf[n] = 0;
+	return n;
+}
+
+static W BOOL
+MessageBeep(u32 type)
+{
+	return (isatty(2) && write(2, "\a", 1) == 1) || fail(ERROR_NOT_SUPPORTED);
+}
+
 const struct export user32_exports[] = {
+	F(wsprintfW), F(MessageBeep),
 	F(wsprintfA), F(CharUpperW), F(CharLowerW), F(CharNextA), F(CharPrevA),
 	F(CharPrevExA), { "CharToOemA", same_text }, { "OemToCharA", same_text },
 	END
@@ -353,7 +395,18 @@ SHGetFolderPathA(HANDLE w, int which, HANDLE token, u32 flags, char *buf)
 	return 0;
 }
 
+static W void
+DragAcceptFiles(HANDLE h, BOOL accept)
+{
+	struct window *w;
+	LOCKED;
+
+	if ((w = window_of(h)))
+		w->exstyle = (w->exstyle & ~0x10u) | (accept ? 0x10 : 0);
+}
+
 const struct export shell32_exports[] = {
+	F(DragAcceptFiles),
 	F(CommandLineToArgvW), F(PathIsRelativeA), F(PathIsRelativeW),
 	F(GetUserProfileDirectoryW), F(SHGetFolderPathW), F(SHGetFolderPathA),
 	END
@@ -478,6 +531,68 @@ CoUninitialize(void)
 		me->com_depth--;
 }
 
+static W void *CoTaskMemAlloc(u64 size) { return w_alloc(size, 0); }
+static W void CoTaskMemFree(void *p) { w_free(p); }
+
+/* IDropTarget starts with the three IUnknown methods. Keep one
+ * reference for each registration. No cross-process transfers yet. */
+struct target {
+	struct target *next;
+	HANDLE h;
+	void *object;
+};
+static struct target *targets;
+typedef W u32 (*ref_method)(void *);
+
+static W u32
+RegisterDragDrop(HANDLE h, void *object)
+{
+	struct target *t;
+	struct window *w = window_of(h);
+
+	if (!w || w->q != my_queue())
+		return 0x80040102;	/* DRAGDROP_E_INVALIDHWND */
+	if (!object)
+		return 0x80070057;
+	if (!me->com_depth || !me->sta)
+		return 0x8007000e;
+	{
+		LOCKED;
+		for (t = targets; t; t = t->next)
+			if (t->h == h)
+				return 0x80040101;
+		if (!(t = malloc(sizeof(*t))))
+			return 0x8007000e;
+		*t = (struct target){ targets, h, object };
+		targets = t;
+	}
+	(*(ref_method **)object)[1](object);
+	return 0;
+}
+
+W u32
+RevokeDragDrop(HANDLE h)
+{
+	struct target **p, *t;
+	void *object;
+
+	{
+		LOCKED;
+		for (p = &targets; (t = *p) && t->h != h; p = &t->next)
+			;
+		if (!t)
+			return 0x80040100;
+		*p = t->next;
+		object = t->object;
+		free(t);
+	}
+	(*(ref_method **)object)[2](object);
+	return 0;
+}
+
 const struct export ole32_exports[] = {
+	F(RegisterDragDrop), F(RevokeDragDrop),
+	{ "OleInitialize", CoInitialize }, { "OleUninitialize", CoUninitialize },
+	F(CoTaskMemAlloc), F(CoTaskMemFree),
 	F(CoInitialize), F(CoInitializeEx), F(CoUninitialize), END
 };

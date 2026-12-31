@@ -762,6 +762,7 @@ mouse_message(struct queue *q, struct window *root, const struct input *in)
 		unlock(NULL);
 		return;
 	}
+	cursor_enter(root);
 	pointer = (POINT){ root->r.left + p.x, root->r.top + p.y };
 	if (in->kind == IN_BUTTON) {
 		static const u8 bit[] = { 0, 1, 2, 0x10 };

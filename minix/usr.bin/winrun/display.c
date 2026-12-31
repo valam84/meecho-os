@@ -55,10 +55,11 @@ struct surface {
 	u32 serial;		/* of the size it has asked for */
 	int w, h;		/* and that size */
 	int limits[4];
+	u32 cursor;
 };
 
 int screen_w = 1024, screen_h = 768;
-static int sock = -1, minor;
+static int sock = -1, minor, server_minor;
 static u32 last_id, ping;	/* ping: not answered yet, plus one */
 static int gone;		/* for good */
 
@@ -141,7 +142,8 @@ dial(void)
 		sock = -1;
 		return 0;
 	}
-	minor = MIN(DISPLAY_MINOR, p.a[1]);
+	server_minor = p.a[1];
+	minor = MIN(DISPLAY_MINOR, server_minor);
 	screen_w = p.a[2];
 	screen_h = p.a[3];
 	return 1;
@@ -298,6 +300,19 @@ limit_surface(struct window *w, int min_w, int min_h, int max_w, int max_h)
 		tell_limits(s);
 }
 
+/* This outgoing request adds no new events: still accept only 1.3 input. */
+void
+cursor_surface(struct window *w, u32 shape)
+{
+	struct surface *s = w->surface;
+
+	if (!s || shape == s->cursor)
+		return;
+	s->cursor = shape;
+	if (s->open && server_minor >= 7)
+		SAY(0x15, s->id, 0, shape);
+}
+
 static void
 tell_surface(struct window *w)
 {
@@ -305,6 +320,8 @@ tell_surface(struct window *w)
 
 	SAY(CREATE_SURFACE, s->id, 0, s->bm->w, s->bm->h);
 	s->open = 1;
+	if (server_minor >= 7 && s->cursor)
+		SAY(0x15, s->id, 0, s->cursor);
 	title_surface(w);
 	tell_limits(s);
 	s->damage = (RECT){ 0, 0, s->bm->w, s->bm->h };

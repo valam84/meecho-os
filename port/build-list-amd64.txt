@@ -114,6 +114,7 @@ minix/commands/sysenv
 minix/commands/umount
 minix/usr.bin/grep
 external/mit/freetype/lib/libfreetype
+external/mit/libpng
 minix/usr.bin/winrun
 minix/usr.sbin/diskctl
 minix/usr.sbin/parttab

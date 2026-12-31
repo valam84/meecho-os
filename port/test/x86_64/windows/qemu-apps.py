@@ -51,7 +51,11 @@ def run(m, app):
 	# and stderr must not change the screen used to detect the window.
 	# /N prevents the uninstaller from spawning a detached copy in /tmp.
 	arg = " /N" if app.name.lower() == "uninstall.exe" else ""
-	m.type("displayd 2>/tmp/d & sleep 6; /usr/bin/" + app.name + arg +
+	editor = app.name.lower() == "akelpad.exe"
+	if editor:
+		m.type("echo original >/tmp/edit.txt\n")
+		arg = " edit.txt"
+	m.type("cd /tmp; displayd 2>/tmp/d & sleep 6; /usr/bin/" + app.name + arg +
 	    " >/tmp/app 2>&1; echo status=$? >>/tmp/app\n")
 	time.sleep(4)
 	_, _, empty = m.picture()
@@ -69,9 +73,14 @@ def run(m, app):
 		opened = visible()
 		if opened:
 			m.shot("opened")
-			m.key("tab")
+			if editor:
+				m.key("ctrl-a")
+				m.type("meecho")
+				m.key("ctrl-s")
+			else:
+				m.key("tab")
 			time.sleep(.8)
-			m.shot("tab")
+			m.shot("saved" if editor else "tab")
 			m.key("alt-f4")
 			time.sleep(2)
 	except RuntimeError:
@@ -84,7 +93,11 @@ def run(m, app):
 	m.shot("exit")
 	if not opened or status >= 126 or re.search(r"SIGSEGV|Segmentation fault", out):
 		raise RuntimeError("window=%s exit=%d\n%s" % (opened, status, out[-800:]))
-	print("ok    %s window, Tab, Alt-F4, exit=%d" % (app.name, status))
+	if editor:
+		m.type("cat /tmp/edit.txt; echo\n")
+		m.wait(r"^meecho$")
+	print("ok    %s window, %s, Alt-F4, exit=%d" %
+	    (app.name, "saved edit" if editor else "Tab", status))
 
 
 def main():

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1324,7 +1325,7 @@ SearchPathOf(const char *path, const char *name, const char *ext, u32 room,
 	if (asprintf(&full, "%s%s", name, ext != NULL &&
 	    strchr(name, '.') == NULL ? ext : "") < 0)
 		die("out of memory");
-	u = search_program(full, path);
+	u = search_file(full, path, 0);
 	free(full);
 	if (u == NULL) {
 		*len = 0;
@@ -1349,7 +1350,121 @@ SearchPathA(const char *path, const char *name, const char *ext, u32 room,
 	return len;
 }
 
+static W u32
+SearchPathW(const wc *path, const wc *name, const wc *ext, u32 room,
+    wc *buf, wc **part)
+{
+	char *dirs = dup8(path), *n = dup8(name), *suffix = dup8(ext);
+	char *full, *u, *win, *base = n;
+	u32 len, i;
+
+	for (i = 0; n[i]; i++)
+		if (n[i] == '\\' || n[i] == '/')
+			base = n + i + 1;
+	if (asprintf(&full, "%s%s", n, suffix && !strchr(base, '.') ? suffix : "") < 0)
+		die("out of memory");
+	u = search_file(full, dirs, 0);
+	free(full);
+	free(dirs);
+	free(n);
+	free(suffix);
+	if (!u)
+		return fail(ERROR_FILE_NOT_FOUND);
+	win = *u == '/' ? win_path(u) : full_path(u);
+	len = give16(win, buf, room);
+	if (part && len < room) {
+		for (i = len; i && buf[i - 1] != '\\'; i--)
+			;
+		*part = buf + i;
+	}
+	free(u);
+	free(win);
+	return len;
+}
+
+static char *
+trim(char *s)
+{
+	size_t n;
+
+	s += strspn(s, " \t");
+	n = strlen(s);
+	while (n && strchr(" \t\r\n", s[n - 1]))
+		s[--n] = 0;
+	return s;
+}
+
+static u32
+profile(const wc *file, const wc *section, const wc *key, int fallback,
+    wc *out, u32 room)
+{
+	char *s, *path, *line = NULL, *group = dup8(section), *name = dup8(key);
+	size_t cap = 0, n;
+	u32 used = 0, result = fallback;
+	FILE *f;
+	int active = 0;
+
+	s = dup8(file);
+	path = unix_path(s ? s : "win.ini");
+	free(s);
+	f = fopen(path, "r");
+	free(path);
+	while (f && getline(&line, &cap, f) >= 0) {
+		char *p = trim(line), *end;
+
+		if (*p == '[' && (end = strchr(p, ']')) != NULL) {
+			*end = 0;
+			p = trim(p + 1);
+			active = group && !strcasecmp(group, p);
+			if (!out || !*p)
+				continue;
+			n = to16(p, strlen(p) + 1, out + used, room - 1 - used);
+			if (n >= room - used) {
+				used = room - 2;
+				out[used] = 0;
+				break;
+			}
+			used += n;
+		} else if (active && name && *p != ';' && (end = strchr(p, '='))) {
+			*end = 0;
+			if (!strcasecmp(trim(p), name)) {
+				p = trim(end + 1);
+				if (*p)
+					result = strtol(p, NULL, 0);
+				break;
+			}
+		}
+	}
+	if (f)
+		fclose(f);
+	free(line);
+	free(group);
+	free(name);
+	if (out) {
+		out[used] = 0;
+		if (used == room - 2)
+			out[used + 1] = 0;
+		return used;
+	}
+	return result;
+}
+
+static W u32
+GetPrivateProfileIntW(const wc *section, const wc *key, int def, const wc *file)
+{
+	return profile(file, section, key, def, NULL, 0);
+}
+
+static W u32
+GetPrivateProfileSectionNamesW(wc *out, u32 room, const wc *file)
+{
+	if (!out || room < 2)
+		return 0;
+	return profile(file, NULL, NULL, 0, out, room);
+}
+
 const struct export file_exports[] = {
+	F(GetPrivateProfileIntW), F(GetPrivateProfileSectionNamesW),
 	F(CreateFileA), F(CreateFileW), F(ReadFile), F(WriteFile),
 	F(CloseHandle), F(SetFilePointer), F(SetFilePointerEx),
 	F(SetEndOfFile), F(FlushFileBuffers), F(GetFileSize),
@@ -1377,6 +1492,6 @@ const struct export file_exports[] = {
 	F(FindFirstFileExW), F(FindNextFileA), F(FindNextFileW), F(FindClose),
 	F(FindFirstStreamW), F(AreFileApisANSI), F(SetFileApisToOEM),
 	F(LockFile), F(LockFileEx), F(UnlockFileEx),
-	{ "UnlockFile", LockFile }, F(SearchPathA),
+	{ "UnlockFile", LockFile }, F(SearchPathA), F(SearchPathW),
 	END
 };

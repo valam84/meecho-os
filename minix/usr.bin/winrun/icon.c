@@ -2,6 +2,7 @@
  * a one-bit AND mask. Keep the original samples for scaled drawing. */
 #include "gui.h"
 #include <stdlib.h>
+#include <png.h>
 #include <string.h>
 
 struct icon {
@@ -25,6 +26,130 @@ new_icon(int w, int h)
 	i->h = i->cy = h;
 	name_thing(i, G_ICON);
 	return i;
+}
+
+static HANDLE
+png_icon(const u8 *data, u32 size, HANDLE module, int cx, int cy, u32 flags)
+{
+	png_image image = { .version = PNG_IMAGE_VERSION };
+	struct icon *i;
+	u32 *pixels, k;
+
+	if (!png_image_begin_read_from_memory(&image, data, size))
+		return NULL;
+	image.format = PNG_FORMAT_BGRA;
+	if (image.width > 4096 || image.height > 4096 ||
+	    !(pixels = malloc(PNG_IMAGE_SIZE(image)))) {
+		png_image_free(&image);
+		return NULL;
+	}
+	if (!png_image_finish_read(&image, NULL, pixels, 0, NULL)) {
+		png_image_free(&image);
+		free(pixels);
+		return NULL;
+	}
+	i = new_icon(image.width, image.height);
+	png_image_free(&image);
+	free(i->pixels);
+	i->pixels = pixels;
+	i->alpha = 1;
+	i->t.stock = !!(flags & 0x8000);
+	i->module = module;
+	i->source = data;
+	i->cx = cx ? cx : i->w;
+	i->cy = cy ? cy : i->h;
+	for (k = 0; k < (u32)(i->w * i->h); k++)
+		i->mask[k] = !(pixels[k] >> 24);
+	return i->t.h;
+}
+
+struct icon_info {
+	int icon;
+	u32 x, y;
+	HANDLE mask, color;
+};
+
+static W HANDLE
+CreateIconIndirect(const struct icon_info *info)
+{
+	struct bitmap *c, *m;
+	struct icon *i;
+	int w, h, x, y;
+	LOCKED;
+
+	if (!info || !info->icon)
+		return fail(ERROR_NOT_SUPPORTED), NULL;
+	m = thing_of(info->mask, G_BITMAP);
+	c = thing_of(info->color, G_BITMAP);
+	if (!m || (info->color && !c))
+		return fail(ERROR_INVALID_HANDLE), NULL;
+	w = m->w;
+	h = c ? m->h : m->h / 2;
+	if (!h || w > 4096 || h > 4096 || (c && (w != c->w || h != c->h)))
+		return fail(ERROR_INVALID_PARAMETER), NULL;
+	i = new_icon(w, h);
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++) {
+			int k = y * w + x;
+			u32 v = c ? pixel_of(c, x, y) : pixel_of(m, x, y + h);
+
+			if (c && c->bpp == 32) {
+				v = FIELD(u32, c->bits, c->stride * y + x * 4);
+				if (v >> 24)
+					i->alpha = 1;
+			}
+			i->pixels[k] = v;
+			i->mask[k] = !!pixel_of(m, x, y);
+		}
+	return i->t.h;
+}
+
+static W BOOL
+GetIconInfo(HANDLE h, struct icon_info *info)
+{
+	struct icon *i;
+	struct bitmap *m, *c;
+	int x, y;
+	LOCKED;
+
+	if (!info || !(i = thing_of(h, G_ICON)))
+		return fail(ERROR_INVALID_HANDLE);
+	m = new_bitmap(i->cx, i->cy, 1);
+	c = new_bitmap(i->cx, i->cy, 32);
+	if (!m || !c) {
+		if (m)
+			free_bitmap(m);
+		if (c)
+			free_bitmap(c);
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	}
+	for (y = 0; y < c->h; y++)
+		for (x = 0; x < c->w; x++) {
+			int k = y * i->h / c->h * i->w + x * i->w / c->w;
+
+			mix_pixel(m, x, y, i->mask[k] ? 0xffffff : 0, 255);
+			FIELD(u32, c->bits, c->stride * y + x * 4) = i->pixels[k];
+		}
+	*info = (struct icon_info){ 1, c->w / 2, c->h / 2,
+	    name_thing(m, G_BITMAP), name_thing(c, G_BITMAP) };
+	return 1;
+}
+
+static W HANDLE
+CopyIcon(HANDLE h)
+{
+	struct icon *i, *copy;
+	LOCKED;
+
+	if (!(i = thing_of(h, G_ICON)))
+		return fail(ERROR_INVALID_HANDLE), NULL;
+	copy = new_icon(i->w, i->h);
+	memcpy(copy->pixels, i->pixels, i->w * i->h * 4);
+	memcpy(copy->mask, i->mask, i->w * i->h);
+	copy->alpha = i->alpha;
+	copy->cx = i->cx;
+	copy->cy = i->cy;
+	return copy->t.h;
 }
 
 static HANDLE
@@ -91,6 +216,8 @@ load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 		while ((i = next_thing(G_ICON, &index)) != NULL)
 			if (i->t.stock && i->module == m && i->source == p)
 				return i->t.h;
+	if (!png_sig_cmp(p, 0, 8))
+		return png_icon(p, size, m, cx, cy, flags);
 	w = FIELD(int, p, 4);
 	h = FIELD(int, p, 8) / 2;
 	bpp = FIELD(u16, p, 14);
@@ -228,6 +355,7 @@ static W BOOL DrawIcon(HANDLE dc, int x, int y, HANDLE h)
 { return DrawIconEx(dc, x, y, h, 32, 32, 0, NULL, 3); }
 
 const struct export icon_exports[] = {
+	F(CreateIconIndirect), F(GetIconInfo), F(CopyIcon),
 	F(LoadIconW), F(LoadIconA), F(DestroyIcon), F(DrawIcon), F(DrawIconEx),
 	END
 };

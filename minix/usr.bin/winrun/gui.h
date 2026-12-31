@@ -37,7 +37,7 @@ void	rgn_move(struct region *, int, int);
 RECT	rgn_box(const struct region *);
 
 /* Things with a handle.  The numbers of the first ones are Windows'. */
-enum { G_PEN = 1, G_BRUSH, G_DC, G_FONT = 6, G_BITMAP, G_REGION,
+enum { G_PEN = 1, G_BRUSH, G_DC, G_PALETTE = 5, G_FONT = 6, G_BITMAP, G_REGION,
     G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER, G_MENU, G_CURSOR };
 struct thing {
 	int type;
@@ -120,7 +120,7 @@ struct dc {
 		struct brush *brush;
 		struct font *font;
 		u32 text, back, dc_pen, dc_brush;
-		int opaque, rop, align, poly, stretch, mode, extra;
+		int opaque, rop, align, poly, stretch, mode, extra, direction;
 		POINT at, worg, vorg, borg;
 		SIZE wext, vext;
 	} s;
@@ -313,6 +313,8 @@ struct bitmap *shown_bitmap(struct window *);
 void	open_surface(struct window *);
 void	close_surface(struct window *);
 void	size_surface(struct window *);
+void	cursor_surface(struct window *, u32);
+void	cursor_enter(struct window *);
 void	title_surface(struct window *);
 void	limit_surface(struct window *, int, int, int, int);
 void	present(int);			/* 1: whatever the hurry */
@@ -357,6 +359,7 @@ W BOOL	DestroyMenu(HANDLE);
 W BOOL	ShowScrollBar(HANDLE, int, BOOL);
 W int	SetScrollInfo(HANDLE, int, const int *, BOOL);
 W BOOL	DrawIconEx(HANDLE, int, int, HANDLE, int, int, u32, HANDLE, u32);
+W HANDLE LoadCursorW(HANDLE, const wc *);
 HANDLE	load_icon(HANDLE, const wc *, int, int, u32);
 void	draw_bars(struct window *, struct dc *);
 int	bar_mouse(struct window *, u32, int, int);

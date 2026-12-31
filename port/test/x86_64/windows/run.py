@@ -35,7 +35,7 @@ WORK = os.path.join(os.environ.get("OBJ", os.path.expanduser("~/obj-amd64")),
 # MinGW's POSIX model can pull libwinpthread-1.dll into the TLS test.
 # The guest provides Win32 threads itself.
 CC = shutil.which("x86_64-w64-mingw32-gcc-win32") or "x86_64-w64-mingw32-gcc"
-TESTS = ["hello", "crt", "files", "process", "threads", "gui", "widgets", "loader"]
+TESTS = ["hello", "crt", "files", "process", "threads", "gui", "widgets", "loader", "settings"]
 
 SCRIPT = """cd /usr/tests/minix-posix; mkdir w; cp *.exe w; cd w
 for p in %s; do
@@ -43,6 +43,15 @@ for p in %s; do
 	echo "rc=$?"; cat $p.out
 	echo "== end"
 done
+if [ -f settings.exe ]; then
+	echo "== concurrent"
+	./settings.exe a & first=$!
+	./settings.exe b & second=$!
+	wait $first; echo "a=$?"
+	wait $second; echo "b=$?"
+	./settings.exe -; echo "verify=$?"
+	echo "== end"
+fi
 if [ -f loader.exe ]; then
 	echo "== probe"; ./loader.exe probe; echo "rc=$?"; echo "== end"
 	echo "== shift"; ./loader.exe shift; echo "rc=$?"; echo "== end"
@@ -74,6 +83,8 @@ def main():
 			res = [WORK + t + ".o"]
 			subprocess.check_call(["x86_64-w64-mingw32-windres",
 			    HERE + t + ".rc", "-O", "coff", "-o", res[0]])
+		if t == "settings":
+			res.extend(["-lole32", "-lversion", "-ladvapi32", "-lcomctl32", "-lshell32", "-lshlwapi", "-lcomdlg32"])
 		if t == "loader":
 			res.extend(["-lcomctl32", "-lole32"])
 		subprocess.check_call([CC, "-O2", "-Wall",
@@ -130,6 +141,13 @@ def main():
 
 	if guest.returncode:
 		check("QEMU", False, "guest command failed or timed out\n" + out[-600:])
+	if "settings" in TESTS:
+		check("concurrent", part.get("concurrent") == "a=0\nb=0\nverify=0\n",
+		    part.get("concurrent", out))
+		check("settings", bool(re.fullmatch(r"rc=0\n[1-9]\d* checks, 0 failed\n",
+		    part.get("settings", ""))), part.get("settings", out))
+		if only:
+			return bad != 0
 	if "loader" in TESTS:
 		check("probe", part.get("probe") == "rc=0\n", part.get("probe", out))
 		for name, code, diagnostic in [("lazy", 127, "CoInitialize (imm32.dll)"),

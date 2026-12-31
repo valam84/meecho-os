@@ -25,6 +25,10 @@
 			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
 #endif
 #if defined(__x86_64__)
+			e1000 ---644 0 0 etc/system.conf.d/e1000
+			rtl8139 ---644 0 0 etc/system.conf.d/rtl8139
+			rtl8169 ---644 0 0 etc/system.conf.d/rtl8169
+			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
 			radeon ---644 0 0 etc/system.conf.d/radeon
 			radeon_fb ---644 0 0 etc/system.conf.d/radeon_fb
 			uds ---644 0 0 etc/system.conf.d/uds

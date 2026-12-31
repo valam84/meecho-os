@@ -9,6 +9,7 @@
 #include <minix/drivers.h>
 #include <minix/netdriver.h>
 
+#include <sys/mman.h>
 #include <machine/pci.h>
 #include <assert.h>
 
@@ -27,7 +28,7 @@
 
 typedef struct re_desc
 {
-	u32_t status;		/* command/status */
+	volatile u32_t status;	/* command/status */
 	u32_t vlan;		/* VLAN */
 	u32_t addr_low;		/* low 32-bits of physical buffer address */
 	u32_t addr_high;	/* high 32-bits of physical buffer address */
@@ -79,7 +80,8 @@ typedef struct re {
 	phys_bytes p_rx_desc;	/* Rx descriptor buffer physical */
 
 	/* Tx */
-	int re_tx_head;
+	int re_tx_head;		/* the next one to fill */
+	int re_tx_tail;		/* the oldest one not yet sent */
 	struct {
 		int ret_busy;
 		phys_bytes ret_buf;
@@ -98,63 +100,90 @@ typedef struct re {
 
 static re_t re_state;
 
-static unsigned my_inb(u16_t port)
+/*
+ * The registers are the same through the card's I/O ports and through its
+ * memory window.  The window is taken where there is one: every port access
+ * is a call to the kernel, and there are several per packet.
+ */
+#ifndef RE_RD8		/* the stand in port/test/rtl8169 has its own */
+#define RE_RD8(p)	(*(volatile u8_t *)(p))
+#define RE_RD16(p)	(*(volatile u16_t *)(p))
+#define RE_RD32(p)	(*(volatile u32_t *)(p))
+#define RE_WR8(p, v)	(*(volatile u8_t *)(p) = (v))
+#define RE_WR16(p, v)	(*(volatile u16_t *)(p) = (v))
+#define RE_WR32(p, v)	(*(volatile u32_t *)(p) = (v))
+#endif
+#define RE_REGS_SIZE	0x100
+
+static u8_t *re_regs;			/* the window, or NULL */
+
+static unsigned rl_inb(port_t port, int offset)
 {
-	u32_t value;
+	u32_t value = 0;
 	int s;
-	if ((s = sys_inb(port, &value)) != OK)
+
+	if (re_regs != NULL)
+		return RE_RD8(re_regs + offset);
+	if ((s = sys_inb(port + offset, &value)) != OK)
 		printf("RTL8169: warning, sys_inb failed: %d\n", s);
 	return value;
 }
-static unsigned my_inw(u16_t port)
+static unsigned rl_inw(port_t port, int offset)
 {
-	u32_t value;
+	u32_t value = 0;
 	int s;
-	if ((s = sys_inw(port, &value)) != OK)
+
+	if (re_regs != NULL)
+		return RE_RD16(re_regs + offset);
+	if ((s = sys_inw(port + offset, &value)) != OK)
 		printf("RTL8169: warning, sys_inw failed: %d\n", s);
 	return value;
 }
-static unsigned my_inl(u16_t port)
+static unsigned rl_inl(port_t port, int offset)
 {
-	u32_t value;
+	u32_t value = 0;
 	int s;
-	if ((s = sys_inl(port, &value)) != OK)
+
+	if (re_regs != NULL)
+		return RE_RD32(re_regs + offset);
+	if ((s = sys_inl(port + offset, &value)) != OK)
 		printf("RTL8169: warning, sys_inl failed: %d\n", s);
 	return value;
 }
-#define rl_inb(port, offset)	(my_inb((port) + (offset)))
-#define rl_inw(port, offset)	(my_inw((port) + (offset)))
-#define rl_inl(port, offset)	(my_inl((port) + (offset)))
 
-static void my_outb(u16_t port, u8_t value)
+static void rl_outb(port_t port, int offset, u8_t value)
 {
 	int s;
 
-	if ((s = sys_outb(port, value)) != OK)
+	if (re_regs != NULL)
+		RE_WR8(re_regs + offset, value);
+	else if ((s = sys_outb(port + offset, value)) != OK)
 		printf("RTL8169: warning, sys_outb failed: %d\n", s);
 }
-static void my_outw(u16_t port, u16_t value)
+static void rl_outw(port_t port, int offset, u16_t value)
 {
 	int s;
 
-	if ((s = sys_outw(port, value)) != OK)
+	if (re_regs != NULL)
+		RE_WR16(re_regs + offset, value);
+	else if ((s = sys_outw(port + offset, value)) != OK)
 		printf("RTL8169: warning, sys_outw failed: %d\n", s);
 }
-static void my_outl(u16_t port, u32_t value)
+static void rl_outl(port_t port, int offset, u32_t value)
 {
 	int s;
 
-	if ((s = sys_outl(port, value)) != OK)
+	if (re_regs != NULL)
+		RE_WR32(re_regs + offset, value);
+	else if ((s = sys_outl(port + offset, value)) != OK)
 		printf("RTL8169: warning, sys_outl failed: %d\n", s);
 }
-#define rl_outb(port, offset, value)	(my_outb((port) + (offset), (value)))
-#define rl_outw(port, offset, value)	(my_outw((port) + (offset), (value)))
-#define rl_outl(port, offset, value)	(my_outl((port) + (offset), (value)))
 
 static int rl_init(unsigned int instance, netdriver_addr_t *addr,
 	uint32_t *caps, unsigned int *ticks);
 static int rl_probe(re_t *rep, unsigned int skip);
 static void rl_init_buf(re_t *rep);
+static void rl_init_ring(re_t *rep);
 static void rl_init_hw(re_t *rep, netdriver_addr_t *addr,
 	unsigned int instance);
 static void rl_reset_hw(re_t *rep);
@@ -243,7 +272,7 @@ static void rl_stop(void)
 	rl_outb(rep->re_base_port, RL_CR, RL_CR_RST);
 }
 
-static void mdio_write(u16_t port, int regaddr, int value)
+static void mdio_write(port_t port, int regaddr, int value)
 {
 	int i;
 
@@ -262,7 +291,7 @@ static void mdio_write(u16_t port, int regaddr, int value)
 	}
 }
 
-static int mdio_read(u16_t port, int regaddr)
+static int mdio_read(port_t port, int regaddr)
 {
 	int i, value = -1;
 
@@ -399,9 +428,10 @@ static void rl_set_mode(unsigned int mode,
  *===========================================================================*/
 static int rl_probe(re_t *rep, unsigned int skip)
 {
-	int r, devind;
-	u16_t vid, did;
-	u32_t bar;
+	int i, r, devind, ioflag;
+	u16_t vid, did, cr;
+	u32_t bar, size;
+	u64_t base;
 	u8_t ilr;
 #if VERBOSE
 	const char *dname;
@@ -428,11 +458,37 @@ static int rl_probe(re_t *rep, unsigned int skip)
 #endif
 
 	pci_reserve(devind);
+
+	/*
+	 * The memory window: BAR 1 on the PCI chips, BAR 2 on the PCI
+	 * Express ones, whose BAR 1 does not exist.
+	 */
+	re_regs = NULL;
+	for (i = 1; i <= 2 && re_regs == NULL; i++) {
+		if (pci_get_bar64(devind, PCI_BAR + i * 4, &base, &size,
+		    &ioflag) != OK || ioflag || base == 0 ||
+		    size < RE_REGS_SIZE)
+			continue;
+		re_regs = vm_map_phys(SELF, (void *)(uintptr_t)base, size);
+		if (re_regs == MAP_FAILED)
+			re_regs = NULL;
+	}
+
 	bar = pci_attr_r32(devind, PCI_BAR) & 0xffffffe0;
-	if (bar < 0x400) {
+	if (re_regs == NULL && bar < 0x400) {
 		panic("base address is not properly configured");
 	}
 	rep->re_base_port = bar;
+
+	/*
+	 * The firmware turns these on for a card it means to boot from, and
+	 * only then.  Without bus mastering the card is configured, reports
+	 * a link, and never moves a packet.
+	 */
+	cr = pci_attr_r16(devind, PCI_CR);
+	cr |= PCI_CR_MAST_EN | (re_regs != NULL ? PCI_CR_MEM_EN :
+	    PCI_CR_IO_EN);
+	pci_attr_w16(devind, PCI_CR, cr);
 
 	ilr = pci_attr_r8(devind, PCI_ILR);
 	rep->re_irq = ilr;
@@ -450,7 +506,6 @@ static int rl_probe(re_t *rep, unsigned int skip)
 static void rl_init_buf(re_t *rep)
 {
 	size_t rx_bufsize, tx_bufsize, rx_descsize, tx_descsize, tot_bufsize;
-	struct re_desc *desc;
 	phys_bytes buf;
 	char *mallocbuf;
 	int d;
@@ -488,42 +543,57 @@ static void rl_init_buf(re_t *rep)
 	buf += tx_descsize;
 	mallocbuf += tx_descsize;
 
-	desc = rep->re_rx_desc;
 	for (d = 0; d < N_RX_DESC; d++) {
 		/* Setting Rx buffer */
 		rep->re_rx[d].ret_buf = buf;
 		rep->re_rx[d].v_ret_buf = mallocbuf;
 		buf += rx_bufsize;
 		mallocbuf += rx_bufsize;
-
-		/* Setting Rx descriptor */
-		if (d == (N_RX_DESC - 1)) /* Last descriptor: set EOR bit */
-			desc->status = DESC_EOR | DESC_OWN |
-			    (RX_BUFSIZE & DESC_RX_LENMASK);
-		else
-			desc->status = DESC_OWN |
-			    (RX_BUFSIZE & DESC_RX_LENMASK);
-
-		desc->addr_low =  rep->re_rx[d].ret_buf;
-		desc++;
 	}
-	desc = rep->re_tx_desc;
 	for (d = 0; d < N_TX_DESC; d++) {
-		rep->re_tx[d].ret_busy = FALSE;
 		rep->re_tx[d].ret_buf = buf;
 		rep->re_tx[d].v_ret_buf = mallocbuf;
 		buf += tx_bufsize;
 		mallocbuf += tx_bufsize;
-
-		/* Setting Tx descriptor */
-		desc->addr_low =  rep->re_tx[d].ret_buf;
-		desc++;
 	}
-	rep->re_tx_busy = 0;
 
 	/* Dump Tally Counter buffer */
 	rep->dtcc_buf = buf;
 	rep->v_dtcc_buf = (re_dtcc *)mallocbuf;
+}
+
+/*===========================================================================*
+ *				rl_init_ring				     *
+ *===========================================================================*/
+static void rl_init_ring(re_t *rep)
+{
+/* Give the card every receive buffer and take back every transmit one.  A
+ * reset card starts at the first descriptor of both rings, and so must we;
+ * packets that were waiting to be sent are lost, as on a wire.
+ */
+	re_desc *desc;
+	int d;
+
+	desc = rep->re_rx_desc;
+	for (d = 0; d < N_RX_DESC; d++, desc++) {
+		desc->addr_low = rep->re_rx[d].ret_buf;
+		desc->addr_high = 0;
+		desc->vlan = 0;
+		desc->status = (d == N_RX_DESC - 1 ? DESC_EOR : 0) | DESC_OWN |
+		    (RX_BUFSIZE & DESC_RX_LENMASK);
+	}
+	rep->re_rx_head = 0;
+
+	desc = rep->re_tx_desc;
+	for (d = 0; d < N_TX_DESC; d++, desc++) {
+		desc->addr_low = rep->re_tx[d].ret_buf;
+		desc->addr_high = 0;
+		desc->vlan = 0;
+		desc->status = d == N_TX_DESC - 1 ? DESC_EOR : 0;
+		rep->re_tx[d].ret_busy = FALSE;
+	}
+	rep->re_tx_head = rep->re_tx_tail = 0;
+	rep->re_tx_busy = 0;
 }
 
 /*===========================================================================*
@@ -688,7 +758,8 @@ static void rl_reset_hw(re_t *rep)
 	rl_outb(port, RL_CR, RL_CR_RST);
 	SPIN_UNTIL(!(rl_inb(port, RL_CR) & RL_CR_RST), 1000000);
 	if (rl_inb(port, RL_CR) & RL_CR_RST)
-		printf("rtl8169: reset failed to complete");
+		printf("rtl8169: reset failed to complete\n");
+	rl_init_ring(rep);
 	rl_outw(port, RL_ISR, 0xFFFF);
 
 	/* Get Model and MAC info */
@@ -765,7 +836,7 @@ static void rl_reset_hw(re_t *rep)
 	t = mdio_read(port, MII_CTRL) | MII_CTRL_ANE | MII_CTRL_RAN;
 	mdio_write(port, MII_CTRL, t);
 
-	rl_outw(port, RL_9346CR, RL_9346CR_EEM_CONFIG);	/* Unlock */
+	rl_outb(port, RL_9346CR, RL_9346CR_EEM_CONFIG);	/* Unlock */
 
 	switch (rep->re_mac) {
 	case RL_TCR_HWVER_RTL8169S:
@@ -784,6 +855,24 @@ static void rl_reset_hw(re_t *rep)
 
 	rl_outw(port, RL_INTRMITIGATE, 0x00);
 
+	/*
+	 * From the 8168G on (the 8106EUS among them) a gate stands between
+	 * the PHY and the receiver, and other drivers leave it shut.
+	 */
+	if ((rl_inl(port, RL_TCR) & (RL_TCR_HWVER_AM | RL_TCR_HWVER_BM)) >=
+	    RL_TCR_HWVER_RTL8168G)
+		rl_outl(port, RL_MISC, rl_inl(port, RL_MISC) &
+		    ~RL_MISC_RXDV_GATED);
+
+	/*
+	 * Where the rings are, before the card is let near them: a receiver
+	 * switched on first would have the addresses the last system left.
+	 */
+	rl_outl(port, RL_RDSAR_HI, 0x00);	/* For 64 bit */
+	rl_outl(port, RL_RDSAR_LO, rep->p_rx_desc);
+	rl_outl(port, RL_TNPDS_HI, 0x00);	/* For 64 bit */
+	rl_outl(port, RL_TNPDS_LO, rep->p_tx_desc);
+
 	t = rl_inb(port, RL_CR);
 	rl_outb(port, RL_CR, t | RL_CR_RE | RL_CR_TE);
 
@@ -791,16 +880,12 @@ static void rl_reset_hw(re_t *rep)
 	rl_outw(port, RL_RMS, RX_BUFSIZE);	/* Maximum rx packet size */
 	t = rl_inl(port, RL_RCR) & RX_CONFIG_MASK;
 	rl_outl(port, RL_RCR, RL_RCR_RXFTH_UNLIM | RL_RCR_MXDMA_1024 | t);
-	rl_outl(port, RL_RDSAR_LO, rep->p_rx_desc);
-	rl_outl(port, RL_RDSAR_HI, 0x00);	/* For 64 bit */
 
 	/* Initialize Tx */
 	rl_outw(port, RL_ETTHR, 0x3f);		/* No early transmit */
 	rl_outl(port, RL_TCR, RL_TCR_MXDMA_2048 | RL_TCR_IFG_STD);
-	rl_outl(port, RL_TNPDS_LO, rep->p_tx_desc);
-	rl_outl(port, RL_TNPDS_HI, 0x00);	/* For 64 bit */
 
-	rl_outw(port, RL_9346CR, RL_9346CR_EEM_NORMAL);	/* Lock */
+	rl_outb(port, RL_9346CR, RL_9346CR_EEM_NORMAL);	/* Lock */
 
 	rl_outw(port, RL_MPC, 0x00);
 	rl_outw(port, RL_MULINT, rl_inw(port, RL_MULINT) & 0xF000);
@@ -900,7 +985,6 @@ static void rl_rec_mode(re_t *rep)
 static ssize_t rl_recv(struct netdriver_data *data, size_t max)
 {
 	int index;
-	port_t port;
 	unsigned totlen, packlen;
 	re_desc *desc;
 	u32_t rxstat;
@@ -908,51 +992,35 @@ static ssize_t rl_recv(struct netdriver_data *data, size_t max)
 
 	rep = &re_state;
 
-	port = rep->re_base_port;
-
-	if (rl_inb(port, RL_CR) & RL_CR_BUFE)
-		return SUSPEND; /* Receive buffer is empty, suspend */
-
 	index = rep->re_rx_head;
-	desc = rep->re_rx_desc;
-	desc += index;
 
 	for (;;) {
+		desc = &rep->re_rx_desc[index];
 		rxstat = desc->status;
 
-		if (rxstat & DESC_OWN)
+		if (rxstat & DESC_OWN) {
+			rep->re_rx_head = index;
 			return SUSPEND;
+		}
 
-		if (rxstat & DESC_RX_CRC)
-			netdriver_stat_ierror(1);
-
-		if ((rxstat & (DESC_FS | DESC_LS)) == (DESC_FS | DESC_LS))
+		/*
+		 * A whole packet that arrived intact.  Anything else - an
+		 * error, a piece of something longer than a buffer, a length
+		 * that cannot be - is what a bad cable or another machine
+		 * can send, and is dropped.
+		 */
+		totlen = rxstat & DESC_RX_LENMASK;
+		if ((rxstat & (DESC_FS | DESC_LS)) == (DESC_FS | DESC_LS) &&
+		    !(rxstat & DESC_RX_RES) &&
+		    totlen >= NDEV_ETH_PACKET_MIN + NDEV_ETH_PACKET_CRC &&
+		    totlen <= RX_BUFSIZE)
 			break;
 
-#if VERBOSE
-		printf("rl_recv: packet is fragmented\n");
-#endif
-		/* Fix the fragmented packet */
-		if (index == N_RX_DESC - 1) {
-			desc->status = DESC_EOR | DESC_OWN |
-			    (RX_BUFSIZE & DESC_RX_LENMASK);
+		netdriver_stat_ierror(1);
+		desc->status = (index == N_RX_DESC - 1 ? DESC_EOR : 0) |
+		    DESC_OWN | (RX_BUFSIZE & DESC_RX_LENMASK);
+		if (++index == N_RX_DESC)
 			index = 0;
-			desc = rep->re_rx_desc;
-		} else {
-			desc->status = DESC_OWN |
-			    (RX_BUFSIZE & DESC_RX_LENMASK);
-			index++;
-			desc++;
-		}
-		/* Loop until we get correct packet */
-	}
-
-	totlen = rxstat & DESC_RX_LENMASK;
-	if (totlen < 8 || totlen > 2 * NDEV_ETH_PACKET_MAX) {
-		/* Someting went wrong */
-		printf("rl_recv: bad length (%u) in status 0x%08x\n",
-			totlen, rxstat);
-		panic(NULL);
 	}
 
 	/* Should subtract the CRC */
@@ -1015,7 +1083,7 @@ static int rl_send(struct netdriver_data *data, size_t size)
 	assert(tx_head < N_TX_DESC);
 	rep->re_tx_head = tx_head;
 
-	rl_outl(rep->re_base_port, RL_TPPOLL, RL_TPPOLL_NPQ);
+	rl_outb(rep->re_base_port, RL_TPPOLL, RL_TPPOLL_NPQ);
 
 	return OK;
 }
@@ -1129,10 +1197,6 @@ static void rl_do_reset(re_t *rep)
 	rl_reset_hw(rep);
 	rl_rec_mode(rep);
 
-	rep->re_tx_head = 0;
-	if (rep->re_tx[rep->re_tx_head].ret_busy)
-		rep->re_tx_busy--;
-	rep->re_tx[rep->re_tx_head].ret_busy = FALSE;
 	rep->re_send_int = TRUE;
 }
 
@@ -1327,12 +1391,22 @@ static void rl_intr(unsigned int __unused mask)
 
 	rep = &re_state;
 
+	/*
+	 * The card is silenced while its causes are read, and opened again
+	 * after.  An interrupt that is a message (MSI) is sent when a cause
+	 * appears where there was none; one that arrives between the reading
+	 * and the clearing would leave a cause standing and no message ever
+	 * again.  Opening the mask over a standing cause sends one.
+	 */
+	rl_outw(rep->re_base_port, RL_IMR, 0);
+
 	/* Run interrupt handler at driver level. */
 	rl_handler(rep);
 
 	/* Reenable interrupts for this hook. */
 	if ((s = sys_irqenable(&rep->re_hook_id)) != OK)
 		printf("RTL8169: error, couldn't enable interrupts: %d\n", s);
+	rl_outw(rep->re_base_port, RL_IMR, RE_INTR_MASK);
 
 	/* Perform tasks based on the flagged conditions. */
 	rl_check_ints(rep);
@@ -1343,15 +1417,15 @@ static void rl_intr(unsigned int __unused mask)
  *===========================================================================*/
 static void rl_handler(re_t *rep)
 {
-	int i, port, tx_head, tx_tail, link_up;
+	int tx_tail, link_up;
+	port_t port;
 	u16_t isr;
-	re_desc *desc;
 
 	port = rep->re_base_port;
 
 	/* Ack interrupt */
 	isr = rl_inw(port, RL_ISR);
-	if(!isr)
+	if (!isr || isr == 0xffff)	/* not ours, or the card is gone */
 		return;
 	rl_outw(port, RL_ISR, isr);
 	rep->interrupts++;
@@ -1369,6 +1443,7 @@ static void rl_handler(re_t *rep)
 		 */
 		link_up = !(!(rl_inb(port, RL_PHYSTAT) & RL_STAT_LINK));
 		if (link_up != rep->re_link_up) {
+			rep->re_link_up = link_up;
 			rep->re_report_link = TRUE;
 			rep->re_got_int = TRUE;
 		}
@@ -1387,44 +1462,20 @@ static void rl_handler(re_t *rep)
 			netdriver_stat_oerror(1);
 		isr &= ~(RL_ISR_TDU | RL_ISR_TER | RL_ISR_TOK);
 
-		/* Transmit completed */
-		tx_head = rep->re_tx_head;
-		tx_tail = tx_head+1;
-		if (tx_tail >= N_TX_DESC)
-			tx_tail = 0;
-		for (i = 0; i < 2 * N_TX_DESC; i++) {
-			if (!rep->re_tx[tx_tail].ret_busy) {
-				/* Strange, this buffer is not in-use.
-				 * Increment tx_tail until tx_head is
-				 * reached (or until we find a buffer that
-				 * is in-use.
-				 */
-				if (tx_tail == tx_head)
-					break;
-				if (++tx_tail >= N_TX_DESC)
-					tx_tail = 0;
-				assert(tx_tail < N_TX_DESC);
-				continue;
-			}
-			desc = rep->re_tx_desc;
-			desc += tx_tail;
-			if (desc->status & DESC_OWN) {
-				/* Buffer is not yet ready */
-				break;
-			}
+		/* Transmit completed: take back what the card has sent. */
+		while (rep->re_tx_busy > 0) {
+			tx_tail = rep->re_tx_tail;
+			if (rep->re_tx_desc[tx_tail].status & DESC_OWN)
+				break;		/* not sent yet */
 
 			rep->re_tx[tx_tail].ret_busy = FALSE;
 			rep->re_tx_busy--;
-
-			if (++tx_tail >= N_TX_DESC)
-				tx_tail = 0;
-			assert(tx_tail < N_TX_DESC);
+			rep->re_tx_tail = (tx_tail + 1) % N_TX_DESC;
 
 			rep->re_send_int = TRUE;
 			rep->re_got_int = TRUE;
 			rep->re_tx_alive = TRUE;
 		}
-		assert(i < 2 * N_TX_DESC);
 	}
 
 	/* Ignore Reserved Interrupt */

@@ -261,6 +261,7 @@ impl Server {
         let mut desk = Desk::new(screen.width as i32, screen.height as i32, screen.refresh);
         desk.expect(leash.windows(), now());
         desk.expect_clip(leash.clip());
+        desk.set_rest(leash.rest(), now());
         Ok(Server {
             leash,
             check_shell: o.desktop.then_some(0),
@@ -312,6 +313,9 @@ impl Server {
             }
             if let Some(s) = self.desk.new_scale() {
                 self.leash.save_scale(s.percent());
+            }
+            if self.desk.rest() != self.leash.rest() {
+                self.leash.save_rest(self.desk.rest());
             }
             if let Some(text) = self.desk.new_clip() {
                 self.leash.save_clip(text);

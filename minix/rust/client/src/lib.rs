@@ -149,6 +149,7 @@ impl Display {
             | Request::Tell { .. } => 2,
             Request::Copy { .. } | Request::Paste { .. } => 4,
             Request::SetScale { .. } => 5,
+            Request::SetRest { .. } => 6,
             _ => 0,
         };
         if self.minor < since {

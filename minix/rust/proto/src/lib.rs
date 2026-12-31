@@ -70,6 +70,11 @@
 //! that has heard `Scale` draws in the new one from then on; the size that goes
 //! with it follows as a `Resize`, also for a surface whose size is fixed.
 //!
+//! **Rest.**  After some time without input the screen goes dark; how long, the
+//! shell says (`SetRest`), and until it does the screen stays as it is.  In the
+//! dark no frame is shown, so no `Shown` comes, as for a window that is put
+//! away.  The key or the button that ends it is for nobody.
+//!
 //! **Input.**  Events are for the surface they name and carry the time at
 //! which the device gave them.  The keyboard belongs to the surface that was
 //! clicked or shown last, the wheel to the one under the pointer.  When `Focus` is
@@ -83,7 +88,7 @@ pub const MAJOR: u32 = 1;
 /// 2 adds the shell. 3 authenticates it and limits resources per process.
 /// Neither changes the size of messages. Object names are connection-local.
 /// 4 adds the clipboard. 5 adds the scale.
-pub const MINOR: u32 = 5;
+pub const MINOR: u32 = 6;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -240,6 +245,8 @@ pub enum Request {
     Paste { surface: u32, serial: u32, size: u32 },
     /// The shell's: everything in this scale from now on.
     SetScale { percent: u32 },
+    /// The shell's: dark after so many seconds without input; 0: never.
+    SetRest { seconds: u32 },
 }
 
 /// The most bytes that the clipboard holds.
@@ -353,6 +360,7 @@ const TELL: u16 = 0x10;
 const COPY: u16 = 0x11;
 const PASTE: u16 = 0x12;
 const SET_SCALE: u16 = 0x13;
+const SET_REST: u16 = 0x14;
 
 const WELCOME: u16 = 0x81;
 const ERROR: u16 = 0x82;
@@ -443,6 +451,7 @@ impl Request {
                 raw(PASTE, surface, 0, [serial as i32, size as i32, 0, 0])
             }
             Request::SetScale { percent } => raw(SET_SCALE, 0, 0, [percent as i32, 0, 0, 0]),
+            Request::SetRest { seconds } => raw(SET_REST, 0, 0, [seconds as i32, 0, 0, 0]),
         }
     }
 
@@ -481,6 +490,7 @@ impl Request {
             COPY => Request::Copy { surface: id, len: a0 },
             PASTE => Request::Paste { surface: id, serial: a0, size: a1 },
             SET_SCALE => Request::SetScale { percent: a0 },
+            SET_REST => Request::SetRest { seconds: a0 },
             _ => return None,
         })
     }
@@ -644,6 +654,7 @@ mod tests {
             Request::Copy { surface: 3, len: 77 },
             Request::Paste { surface: 3, serial: 9, size: CLIP_MAX as u32 },
             Request::SetScale { percent: 125 },
+            Request::SetRest { seconds: 600 },
         ];
         for r in all {
             assert_eq!(Request::decode(&r.encode()), Some(r));

@@ -7,6 +7,7 @@ pub mod fb;
 pub mod input;
 pub mod mem;
 pub mod socket;
+pub mod time;
 
 /// `eprintln!`, but a message that cannot be written is only lost:
 /// `eprintln!` panics, and a full disk under a log would end the server.

@@ -127,6 +127,8 @@ d--755 0 0
 			displayd ---755 0 0 displayd
 			windemo ---755 0 0 windemo
 			uidemo ---755 0 0 uidemo
+			shell ---755 0 0 shell
+			desktop ---755 0 0 etc/desktop
 			desktest ---755 0 0 etc/desktest
 #endif
 #endif

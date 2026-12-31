@@ -317,6 +317,11 @@ impl Ui {
         t
     }
 
+    /// Where the pointer is, if it is on the window.
+    pub fn pointer(&self) -> Option<(i32, i32)> {
+        self.input.pointer
+    }
+
     /// Say that `id` can have the keyboard; whether it has it.
     pub fn takes_focus(&mut self, id: Id) -> bool {
         if self.listens() {

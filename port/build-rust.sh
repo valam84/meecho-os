@@ -18,7 +18,7 @@ if [ "${DESTDIR:-$HOME/dest-amd64}/usr/lib/libc.a" -nt \
 	rm -rf "$CARGO_TARGET_DIR"
 fi
 bash "$PORT/rust/cargo" build --release
-for p in displayd windemo uidemo; do
+for p in displayd windemo uidemo shell; do
 	mkdir -p "$OBJ/$p"
 	"$STRIP" -o "$OBJ/$p/$p" \
 	    "$OBJ/target/x86_64-unknown-meecho/release/$p"

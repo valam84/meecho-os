@@ -202,9 +202,18 @@ static vir_bytes findhole(int pages)
 	vir_bytes vmin, vmax;
 	vir_bytes holev = NO_MEM;
 	int holesize = -1;
+	static vir_bytes window = VM_OWN_MMAPSTEP;
 
 	vmin = VM_OWN_MMAPBASE;
-	vmax = VM_OWN_MMAPTOP;
+
+	/*
+	 * A window that is nearly full takes long to search, and one that is
+	 * full stops the system, so widen it well before.
+	 */
+	if((vir_bytes) vm_self_pages * VM_PAGE_SIZE > window / 4 * 3 &&
+	   vmin + window < VM_OWN_MMAPTOP)
+		window += VM_OWN_MMAPSTEP;
+	vmax = vmin + window;
 
 	/* Input sanity check. */
 	assert(vmin + VM_PAGE_SIZE >= vmin);
@@ -1227,9 +1236,9 @@ void pt_init(void)
 #endif
 #if defined(__i386__)
 	int global_bit_ok = 0;
-	u32_t mypdbr; /* Page Directory Base Register (cr3) value */
+	phys_bytes mypdbr; /* Page Directory Base Register (cr3) value */
 #else
-	u32_t myttbr;
+	phys_bytes myttbr;
 #endif
 
 #if ARCH_VM_KERNEL_IN_PROC_PT

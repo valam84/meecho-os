@@ -19,10 +19,10 @@
 #define UMA_VIDEO_RAM_END          0xBFFFF
 
 /*
- * How much physical memory the kernel hands on.  The limit is VM's - the
- * bitmap of free pages in servers/vm/alloc.c covers 4 GiB - and it is the
- * same one aarch64 has; see <aarch64/memory.h> there.
+ * How much physical memory the kernel hands on: what VM's bitmap of free pages
+ * covers (servers/vm/alloc.c), at 2 MiB of it for these 64 GiB.  The kernel
+ * itself could map 500 GiB.
  */
-#define VM_MAX_PHYS_MEM 0x100000000UL
+#define VM_MAX_PHYS_MEM 0x1000000000UL
 
 #endif /* _AMD64_MEMORY_H */

@@ -1417,7 +1417,7 @@ static void get_usage_info_vm(struct vm_usage_info *vui)
 {
 	memset(vui, 0, sizeof(*vui));
 	vui->vui_total = kernel_boot_info.vm_allocated_bytes +
-		get_vm_self_pages() * VM_PAGE_SIZE;
+		(vir_bytes) get_vm_self_pages() * VM_PAGE_SIZE;
 	/* All of VM's pages are actually mapped in. */
 	vui->vui_virtual = vui->vui_mvirtual = vui->vui_total;
 }

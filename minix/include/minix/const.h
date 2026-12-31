@@ -96,7 +96,7 @@
  * namely low mem below 1M, 1M-16M, and mem after 16M. More chunks are needed
  * for DOS MINIX.
 */
-#define NR_MEMS            16
+#define NR_MEMS            40
 
 #define CLICK2ABS(v) ((v) << CLICK_SHIFT)
 #define ABS2CLICK(a) ((a) >> CLICK_SHIFT)

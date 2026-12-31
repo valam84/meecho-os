@@ -1,12 +1,13 @@
 /*
- * kernel32: waiting, locks, slots, time.  A program has one thread so far, so
- * a lock is free whenever it is asked for, and waiting for something only
- * another thread could bring is said aloud instead of waited for.
+ * kernel32: events, mutexes, semaphores, waiting for them and for threads,
+ * processes and files; time.  A wait that nothing can end, because no other
+ * thread is left, is said aloud instead of waited for.
  */
 #include "winrun.h"
 #include <sys/time.h>
 #include <errno.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,181 +15,101 @@
 #include <unistd.h>
 
 #define EPOCH		116444736000000000LL
-#define FOREVER		0xffffffff
 #define TIMEOUT		258
 #define WAIT_FAILED	0xffffffff
 
-/* CRITICAL_SECTION: 40 bytes; LockCount at 8, RecursionCount, owner. */
-static W void
-InitializeCriticalSection(u8 *c)
+/*
+ * Everything a thread can wait for is an object, and whoever waits for some of
+ * them hangs a note on each.  One lock for all of it: these are the slow ways
+ * to wait, and programs that are in a hurry use the locks of lock.c.
+ */
+struct note {
+	struct note *next;
+	pthread_cond_t *bell;
+};
+
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* The object has changed: let those who wait for it look again. */
+static void
+ring(struct object *o)
 {
-	memset(c, 0, 40);
-	FIELD(int, c, 8) = -1;
+	struct note *n;
+
+	for (n = o->notes; n != NULL; n = n->next)
+		pthread_cond_signal(n->bell);
 }
-static W BOOL InitializeCriticalSectionAndSpinCount(u8 *c, u32 spin)
-{ InitializeCriticalSection(c); return 1; }
-static W BOOL InitializeCriticalSectionEx(u8 *c, u32 spin, u32 flags)
-{ InitializeCriticalSection(c); return 1; }
-
-static W void
-EnterCriticalSection(u8 *c)
-{
-	FIELD(int, c, 12)++;
-	FIELD(u64, c, 16) = FIELD(u64, teb, 0x48);
-}
-static W BOOL TryEnterCriticalSection(u8 *c)
-{ EnterCriticalSection(c); return 1; }
-
-static W void
-LeaveCriticalSection(u8 *c)
-{
-	if (--FIELD(int, c, 12) == 0)
-		FIELD(u64, c, 16) = 0;
-}
-static W void DeleteCriticalSection(u8 *c) { }
-
-static W void InitializeSRWLock(u64 *l) { *l = 0; }
-static W void AcquireSRWLock(u64 *l)
-{
-	if (*l != 0)
-		unsupported("a lock that this thread already holds");
-	*l = 1;
-}
-static W void ReleaseSRWLock(u64 *l) { *l = 0; }
-static W u8 TryAcquireSRWLock(u64 *l) { return *l == 0 && (*l = 1); }
-/* Readers share, and nobody else can be writing. */
-static W void AcquireSRWLockShared(u64 *l) { }
-static W void ReleaseSRWLockShared(u64 *l) { }
-static W void WakeNobody(void *c) { }
-
-static W BOOL
-InitOnceExecuteOnce(u64 *once, W BOOL (*f)(u64 *, void *, void **),
-    void *arg, void **context)
-{
-	if (*once != 2) {
-		if (!f(once, arg, context))
-			return 0;
-		*once = 2;
-	}
-	return 1;
-}
-
-/* A singly linked list with its count: no other thread, no trick. */
-static W void InitializeSListHead(u64 *h) { h[0] = h[1] = 0; }
-static W void *InterlockedPushEntrySList(u64 *h, u64 *e)
-{ e[0] = h[1]; h[1] = (u64)e; h[0]++; return (void *)e[0]; }
-static W void *InterlockedFlushSList(u64 *h)
-{ void *e = (void *)h[1]; h[0] = h[1] = 0; return e; }
-
-/* ---- thread and fibre slots ---- */
-
-static u64 tls_taken, fls_taken;
-static void *fls[64];
-
-static u32
-take_slot(u64 *taken, void **slots)
-{
-	u32 i;
-
-	for (i = 0; i < 64; i++)
-		if (!(*taken >> i & 1)) {
-			*taken |= 1ULL << i;
-			slots[i] = NULL;
-			return i;
-		}
-	fail(ERROR_NOT_ENOUGH_MEMORY);
-	return 0xffffffff;
-}
-
-#define tls_values	(&FIELD(void *, teb, 0x1480))
-
-static W u32 TlsAlloc(void) { return take_slot(&tls_taken, tls_values); }
-static W u32 FlsAlloc(void *callback) { return take_slot(&fls_taken, fls); }
-
-static W void *
-TlsGetValue(u32 i)
-{
-	if (i >= 64)
-		return fail(ERROR_INVALID_PARAMETER), NULL;
-	last_error = 0;
-	return tls_values[i];
-}
-
-static W BOOL
-TlsSetValue(u32 i, void *v)
-{
-	if (i >= 64)
-		return fail(ERROR_INVALID_PARAMETER);
-	tls_values[i] = v;
-	return 1;
-}
-
-static W BOOL
-TlsFree(u32 i)
-{
-	if (i >= 64 || !(tls_taken >> i & 1))
-		return fail(ERROR_INVALID_PARAMETER);
-	tls_taken &= ~(1ULL << i);
-	return 1;
-}
-
-static W void *
-FlsGetValue(u32 i)
-{
-	if (i >= 64)
-		return fail(ERROR_INVALID_PARAMETER), NULL;
-	last_error = 0;
-	return fls[i];
-}
-
-static W BOOL
-FlsSetValue(u32 i, void *v)
-{
-	if (i >= 64)
-		return fail(ERROR_INVALID_PARAMETER);
-	fls[i] = v;
-	return 1;
-}
-
-static W BOOL
-FlsFree(u32 i)
-{
-	if (i >= 64 || !(fls_taken >> i & 1))
-		return fail(ERROR_INVALID_PARAMETER);
-	fls_taken &= ~(1ULL << i);
-	return 1;
-}
-
-/* ---- events, mutexes, semaphores ---- */
 
 static HANDLE
-sync_object(enum kind kind, int manual, int signalled, int limit)
+sync_object(enum kind kind, const char *name, int manual, int signalled,
+    int limit)
 {
-	struct object *o = new_object(kind);
+	struct object *o;
+	HANDLE h;
+	LOCKED;
 
+	if (name != NULL && (o = named_object(name)) != NULL) {
+		if (o->kind != kind)
+			return fail(ERROR_INVALID_HANDLE), NULL;
+		h = new_handle(o);
+		last_error = ERROR_ALREADY_EXISTS;
+		return h;
+	}
+	o = new_object(kind);
 	o->manual = manual;
 	o->signalled = signalled;
 	o->limit = limit;
+	if (kind == H_MUTEX && signalled) {
+		o->owner = my_id;
+		o->signalled = 1;
+	}
+	if (name != NULL && (o->name = strdup(name)) == NULL)
+		die("out of memory");
 	last_error = 0;
 	return new_handle(o);
 }
 
+static HANDLE
+sync_object16(enum kind kind, const wc *name, int manual, int on, int limit)
+{
+	char *n = name != NULL ? dup8(name) : NULL;
+	HANDLE h = sync_object(kind, n, manual, on, limit);
+
+	free(n);
+	return h;
+}
+
+/* Names are this process' own: no other one finds the object by them. */
 static W HANDLE CreateEventA(void *sa, BOOL manual, BOOL on, const char *name)
-{ return sync_object(H_EVENT, manual, on != 0, 1); }
+{ return sync_object(H_EVENT, name, manual, on != 0, 1); }
 static W HANDLE CreateEventW(void *sa, BOOL manual, BOOL on, const wc *name)
-{ return sync_object(H_EVENT, manual, on != 0, 1); }
-/*
- * A mutex one thread asks for is that thread's: always ready.  The limit is
- * how many times it holds it.
- */
+{ return sync_object16(H_EVENT, name, manual, on != 0, 1); }
+static W HANDLE CreateEventExW(void *sa, const wc *name, u32 flags, u32 access)
+{ return sync_object16(H_EVENT, name, flags & 1, flags >> 1 & 1, 1); }
 static W HANDLE CreateMutexA(void *sa, BOOL own, const char *name)
-{ return sync_object(H_MUTEX, 1, 1, own != 0); }
+{ return sync_object(H_MUTEX, name, 0, own != 0, 1); }
 static W HANDLE CreateMutexW(void *sa, BOOL own, const wc *name)
-{ return sync_object(H_MUTEX, 1, 1, own != 0); }
-static W HANDLE CreateSemaphoreA(void *sa, int n, int max, const char *name)
-{ return sync_object(H_SEMAPHORE, 0, n, max); }
-static W HANDLE CreateSemaphoreW(void *sa, int n, int max, const wc *name)
-{ return sync_object(H_SEMAPHORE, 0, n, max); }
+{ return sync_object16(H_MUTEX, name, 0, own != 0, 1); }
+static W HANDLE CreateMutexExW(void *sa, const wc *name, u32 flags, u32 access)
+{ return sync_object16(H_MUTEX, name, 0, flags & 1, 1); }
+
+static W HANDLE
+CreateSemaphoreA(void *sa, int n, int max, const char *name)
+{
+	if (max <= 0 || n < 0 || n > max)
+		return fail(ERROR_INVALID_PARAMETER), NULL;
+	return sync_object(H_SEMAPHORE, name, 0, n, max);
+}
+static W HANDLE
+CreateSemaphoreW(void *sa, int n, int max, const wc *name)
+{
+	if (max <= 0 || n < 0 || n > max)
+		return fail(ERROR_INVALID_PARAMETER), NULL;
+	return sync_object16(H_SEMAPHORE, name, 0, n, max);
+}
+static W HANDLE CreateSemaphoreExW(void *sa, int n, int max, const wc *name,
+    u32 flags, u32 access)
+{ return CreateSemaphoreW(sa, n, max, name); }
 
 static BOOL
 set_event(HANDLE h, int on)
@@ -197,7 +118,11 @@ set_event(HANDLE h, int on)
 
 	if (o == NULL)
 		return 0;
+	pthread_mutex_lock(&mutex);
 	o->signalled = on;
+	if (on)
+		ring(o);
+	pthread_mutex_unlock(&mutex);
 	return 1;
 }
 static W BOOL SetEvent(HANDLE h) { return set_event(h, 1); }
@@ -207,31 +132,126 @@ static W BOOL
 ReleaseMutex(HANDLE h)
 {
 	struct object *o = object_of(h, H_MUTEX);
+	int mine;
 
 	if (o == NULL)
 		return 0;
-	if (o->limit == 0)
-		return fail(288);		/* ERROR_NOT_OWNER */
-	o->limit--;
-	return 1;
+	pthread_mutex_lock(&mutex);
+	mine = o->signalled > 0 && o->owner == my_id;
+	if (mine && --o->signalled == 0) {
+		o->owner = 0;
+		ring(o);
+	}
+	pthread_mutex_unlock(&mutex);
+	return mine || fail(288);		/* ERROR_NOT_OWNER */
 }
 
 static W BOOL
 ReleaseSemaphore(HANDLE h, int n, int *before)
 {
 	struct object *o = object_of(h, H_SEMAPHORE);
+	int was, ok;
 
 	if (o == NULL)
 		return 0;
-	if (n <= 0 || n > o->limit - o->signalled)
+	if (n <= 0)
+		return fail(ERROR_INVALID_PARAMETER);
+	pthread_mutex_lock(&mutex);
+	was = o->signalled;
+	if ((ok = n <= o->limit - was)) {
+		o->signalled += n;
+		ring(o);
+	}
+	pthread_mutex_unlock(&mutex);
+	if (!ok)
 		return fail(298);		/* ERROR_TOO_MANY_POSTS */
 	if (before != NULL)
-		*before = o->signalled;
-	o->signalled += n;
+		*before = was;
 	return 1;
 }
 
-/* Is it ready?  -1: nothing in this process will ever make it so. */
+/* Called by a thread that ends, with its number: what it held is free. */
+static void
+abandon(struct object *o, void *id)
+{
+	if (o->kind == H_MUTEX && o->signalled > 0 &&
+	    o->owner == *(const u32 *)id) {
+		o->signalled = o->owner = 0;
+		o->abandoned = 1;
+		ring(o);
+	}
+}
+
+void
+thread_ended(struct object *o, u32 code, u32 id)
+{
+	lock();
+	pthread_mutex_lock(&mutex);
+	each_object(abandon, &id);
+	o->status = code;
+	o->done = 1;
+	running--;
+	ring(o);
+	pthread_mutex_unlock(&mutex);
+	unlock(NULL);
+}
+
+/* A new thread, before anything else: CREATE_SUSPENDED? */
+void
+wait_resumed(struct object *o)
+{
+	pthread_cond_t bell = PTHREAD_COND_INITIALIZER;
+	struct note n = { NULL, &bell }, **p;
+
+	pthread_mutex_lock(&mutex);
+	n.next = o->notes;
+	o->notes = &n;
+	while (o->suspended > 0)
+		pthread_cond_wait(&bell, &mutex);
+	for (p = &o->notes; *p != &n; p = &(*p)->next)
+		;
+	*p = n.next;
+	o->started = 1;
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_destroy(&bell);
+}
+
+static W u32
+ResumeThread(HANDLE h)
+{
+	struct object *o = object_of(h, H_THREAD);
+	int was;
+
+	if (o == NULL)
+		return 0xffffffff;
+	pthread_mutex_lock(&mutex);
+	if ((was = o->suspended) > 0 && --o->suspended == 0)
+		ring(o);
+	pthread_mutex_unlock(&mutex);
+	return was;
+}
+
+/* Only one that has not begun can be held back. */
+static W u32
+SuspendThread(HANDLE h)
+{
+	struct object *o = object_of(h, H_THREAD);
+	int was;
+
+	if (o == NULL)
+		return 0xffffffff;
+	pthread_mutex_lock(&mutex);
+	if (o->started)
+		unsupported("SuspendThread: stopping a thread that runs");
+	was = o->suspended++;
+	pthread_mutex_unlock(&mutex);
+	return was;
+}
+
+/*
+ * Is it ready?  -1: only another thread could make it so.  Processes and
+ * files do not ring: whoever waits for one looks again from time to time.
+ */
 static int
 ready(struct object *o)
 {
@@ -241,19 +261,28 @@ ready(struct object *o)
 	case H_PROCESS:	return reap(o, 0);
 	case H_FILE:	return (o->fd == 0 && key_waits()) ||
 			    poll(&p, 1, 0) != 0;
-	case H_EVENT: case H_MUTEX: case H_SEMAPHORE:
+	case H_THREAD:	return o->done ? 1 : -1;
+	case H_MUTEX:	return o->signalled == 0 || o->owner == my_id ? 1 : -1;
+	case H_EVENT: case H_SEMAPHORE:
 		return o->signalled > 0 ? 1 : -1;
 	default:	return 1;
 	}
 }
 
-static void
+/* Take it.  True for a mutex whose owner ended without giving it back. */
+static int
 take(struct object *o)
 {
+	int abandoned = o->abandoned;
+
 	if ((o->kind == H_EVENT || o->kind == H_SEMAPHORE) && !o->manual)
 		o->signalled--;
-	if (o->kind == H_MUTEX)
-		o->limit++;
+	if (o->kind == H_MUTEX) {
+		o->owner = my_id;
+		o->signalled++;
+	}
+	o->abandoned = 0;
+	return abandoned;
 }
 
 static u64
@@ -265,47 +294,114 @@ milliseconds(void)
 	return (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* One look at all of them: what the wait answers, or -1 for "not yet". */
+static int
+look(struct object **o, u32 n, int all, int *hopeless)
+{
+	int abandoned = 0;
+	u32 i, good, bad;
+
+	for (i = good = bad = 0; i < n; i++) {
+		int r = ready(o[i]);
+
+		if (r > 0 && !all)
+			return take(o[i]) ? 0x80 + i : i;
+		good += r > 0;
+		bad += r < 0;
+	}
+	*hopeless = bad == n || (all && bad > 0);
+	if (good < n)
+		return -1;
+	for (i = 0; i < n; i++)
+		abandoned |= take(o[i]);
+	return abandoned ? 0x80 : 0;
+}
+
 static W u32
 WaitForMultipleObjects(u32 n, const HANDLE *h, BOOL all, u32 ms)
 {
-	u64 start = milliseconds();
+	u64 end = milliseconds() + ms, now_, nap = 1, pause_;
 	struct object *o[64];
-	useconds_t nap = 1000;
-	u32 i, good, hopeless;
+	struct note notes[64], **p;
+	pthread_cond_t bell;
+	pthread_condattr_t a;
+	struct timespec t;
+	int r, hopeless, polled = 0;
+	u32 i;
 
 	if (n == 0 || n > NELEM(o)) {
 		fail(ERROR_INVALID_PARAMETER);
 		return WAIT_FAILED;
 	}
-	for (i = 0; i < n; i++)
-		if ((o[i] = object_of(h[i], 0)) == NULL)
+	lock();
+	for (i = 0; i < n; i++) {
+		if ((o[i] = object_of(h[i], 0)) == NULL) {
+			while (i-- > 0)
+				let_go(o[i]);
+			unlock(NULL);
 			return WAIT_FAILED;
-	if (n == 1 && ms == FOREVER && o[0]->kind == H_PROCESS)
-		return reap(o[0], 1) ? 0 : WAIT_FAILED;
-	for (;;) {
-		for (i = good = hopeless = 0; i < n; i++) {
-			int r = ready(o[i]);
-
-			good += r > 0;
-			hopeless += r < 0;
-			if (r > 0 && !all) {
-				take(o[i]);
-				return i;
-			}
 		}
-		if (good == n) {
-			for (i = 0; i < n; i++)
-				take(o[i]);
-			return 0;
-		}
-		if (ms != FOREVER && milliseconds() - start >= ms)
-			return TIMEOUT;
-		if (ms == FOREVER && (hopeless == n || (all && hopeless)))
-			unsupported("waiting for another thread");
-		usleep(nap);
-		if (nap < 20000)
-			nap *= 2;
+		o[i]->refs++;
+		polled |= o[i]->kind == H_PROCESS || o[i]->kind == H_FILE;
 	}
+	unlock(NULL);
+	if (n == 1 && ms == FOREVER && o[0]->kind == H_PROCESS &&
+	    running == 1) {
+		r = reap(o[0], 1) ? 0 : WAIT_FAILED;
+		goto out;
+	}
+
+	pthread_mutex_lock(&mutex);
+	if ((r = look(o, n, all, &hopeless)) >= 0 || ms == 0) {
+		pthread_mutex_unlock(&mutex);
+		r = r >= 0 ? r : TIMEOUT;
+		goto out;
+	}
+	pthread_condattr_init(&a);
+	pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+	pthread_cond_init(&bell, &a);
+	pthread_condattr_destroy(&a);
+	for (i = 0; i < n; i++) {
+		notes[i] = (struct note){ o[i]->notes, &bell };
+		o[i]->notes = &notes[i];
+	}
+	do {
+		if (ms == FOREVER && hopeless && running == 1)
+			unsupported("waiting for something that nobody is "
+			    "left to bring");
+		now_ = milliseconds();
+		if (ms != FOREVER && now_ >= end) {
+			r = TIMEOUT;
+			break;
+		}
+		pause_ = ms != FOREVER ? end - now_ : 1000000;
+		if (polled && pause_ > nap)
+			pause_ = nap;
+		if (nap < 20)
+			nap *= 2;
+		/* From this very moment: the clock is finer than now_. */
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		t.tv_sec += pause_ / 1000;
+		t.tv_nsec += pause_ % 1000 * 1000000;
+		if (t.tv_nsec >= 1000000000) {
+			t.tv_nsec -= 1000000000;
+			t.tv_sec++;
+		}
+		pthread_cond_timedwait(&bell, &mutex, &t);
+	} while ((r = look(o, n, all, &hopeless)) < 0);
+	for (i = 0; i < n; i++) {
+		for (p = &o[i]->notes; *p != &notes[i]; p = &(*p)->next)
+			;
+		*p = notes[i].next;
+	}
+	pthread_mutex_unlock(&mutex);
+	pthread_cond_destroy(&bell);
+out:
+	lock();
+	for (i = 0; i < n; i++)
+		let_go(o[i]);
+	unlock(NULL);
+	return r;
 }
 
 static W u32
@@ -317,6 +413,19 @@ static W u32 WaitForSingleObjectEx(HANDLE h, u32 ms, BOOL alert)
 { return WaitForMultipleObjects(1, &h, 0, ms); }
 static W u32 WaitForMultipleObjectsEx(u32 n, const HANDLE *h, BOOL all, u32 ms, BOOL alert)
 { return WaitForMultipleObjects(n, h, all, ms); }
+
+static W u32
+SignalObjectAndWait(HANDLE give, HANDLE h, u32 ms, BOOL alert)
+{
+	struct object *o = object_of(give, 0);
+
+	if (o == NULL || !(o->kind == H_EVENT ? SetEvent(give) :
+	    o->kind == H_MUTEX ? ReleaseMutex(give) :
+	    o->kind == H_SEMAPHORE ? ReleaseSemaphore(give, 1, NULL) :
+	    fail(ERROR_INVALID_HANDLE)))
+		return WAIT_FAILED;
+	return WaitForMultipleObjects(1, &h, 0, ms);
+}
 
 static W void
 Sleep(u32 ms)
@@ -330,7 +439,6 @@ Sleep(u32 ms)
 		;
 }
 static W u32 SleepEx(u32 ms, BOOL alert) { Sleep(ms); return 0; }
-static W BOOL SwitchToThread(void) { return 0; }
 
 /* ---- time ---- */
 
@@ -510,33 +618,14 @@ GetTimeZoneInformation(u8 *z)
 	return 0;
 }
 
-static W HANDLE
-no_thread(void *sa, u64 stack, void *f, void *arg, u32 flags, u32 *id)
-{
-	unsupported("CreateThread: programs with several threads do not run yet");
-}
-
 const struct export sync_exports[] = {
-	F(InitializeCriticalSection), F(InitializeCriticalSectionAndSpinCount),
-	F(InitializeCriticalSectionEx), F(EnterCriticalSection),
-	F(TryEnterCriticalSection), F(LeaveCriticalSection),
-	F(DeleteCriticalSection), F(InitializeSRWLock),
-	{ "AcquireSRWLockExclusive", AcquireSRWLock },
-	{ "ReleaseSRWLockExclusive", ReleaseSRWLock },
-	{ "TryAcquireSRWLockExclusive", TryAcquireSRWLock },
-	F(AcquireSRWLockShared), F(ReleaseSRWLockShared),
-	{ "InitializeConditionVariable", InitializeSRWLock },
-	{ "WakeConditionVariable", WakeNobody },
-	{ "WakeAllConditionVariable", WakeNobody },
-	F(InitOnceExecuteOnce), F(InitializeSListHead),
-	F(InterlockedPushEntrySList), F(InterlockedFlushSList),
-	F(TlsAlloc), F(TlsGetValue), F(TlsSetValue), F(TlsFree),
-	F(FlsAlloc), F(FlsGetValue), F(FlsSetValue), F(FlsFree),
-	F(CreateEventA), F(CreateEventW), F(CreateMutexA), F(CreateMutexW),
-	F(CreateSemaphoreA), F(CreateSemaphoreW), F(SetEvent), F(ResetEvent),
-	F(ReleaseMutex), F(ReleaseSemaphore), F(WaitForMultipleObjects),
-	F(WaitForSingleObject), F(WaitForSingleObjectEx),
-	F(WaitForMultipleObjectsEx), F(Sleep), F(SleepEx), F(SwitchToThread),
+	F(CreateEventA), F(CreateEventW), F(CreateEventExW), F(SetEvent),
+	F(ResetEvent), F(CreateMutexA), F(CreateMutexW), F(CreateMutexExW),
+	F(ReleaseMutex), F(CreateSemaphoreA), F(CreateSemaphoreW),
+	F(CreateSemaphoreExW), F(ReleaseSemaphore), F(ResumeThread),
+	F(SuspendThread), F(WaitForMultipleObjects),
+	F(WaitForMultipleObjectsEx), F(WaitForSingleObject),
+	F(WaitForSingleObjectEx), F(SignalObjectAndWait), F(Sleep), F(SleepEx),
 	F(GetSystemTimeAsFileTime),
 	{ "GetSystemTimePreciseAsFileTime", GetSystemTimeAsFileTime },
 	F(GetTickCount), F(GetTickCount64), F(QueryPerformanceCounter),
@@ -544,6 +633,6 @@ const struct export sync_exports[] = {
 	F(SystemTimeToFileTime), F(GetSystemTime), F(GetLocalTime),
 	F(FileTimeToLocalFileTime), F(LocalFileTimeToFileTime),
 	F(CompareFileTime), F(FileTimeToDosDateTime), F(DosDateTimeToFileTime),
-	F(GetTimeZoneInformation), { "CreateThread", no_thread },
+	F(GetTimeZoneInformation),
 	END
 };

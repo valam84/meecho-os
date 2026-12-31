@@ -129,6 +129,7 @@ VirtualAlloc(void *where, u64 size, u32 type, u32 protect)
 	const int prot = PROT_READ | PROT_WRITE | PROT_EXEC;
 	struct region *r;
 	u8 *p, *a;
+	LOCKED;
 
 	if (size == 0 || size > 1ULL << 46)
 		return fail(ERROR_INVALID_PARAMETER), NULL;
@@ -179,6 +180,7 @@ VirtualAlloc(void *where, u64 size, u32 type, u32 protect)
 static W BOOL
 VirtualFree(void *where, u64 size, u32 type)
 {
+	LOCKED;
 	struct region **p, *r = region_at(where);
 
 	if (r == NULL)
@@ -209,6 +211,7 @@ VirtualFree(void *where, u64 size, u32 type)
 static W BOOL
 VirtualProtect(void *where, u64 size, u32 protect, u32 *old)
 {
+	LOCKED;
 	struct region *r = region_at(where);
 
 	if (r == NULL && module_at(where) == NULL)
@@ -230,6 +233,7 @@ VirtualProtect(void *where, u64 size, u32 protect, u32 *old)
 static W u64
 VirtualQuery(const void *where, u8 *out, u64 room)
 {
+	LOCKED;
 	struct region *r = region_at(where);
 	struct module *m = module_at(where);
 	u8 *page = (u8 *)((u64)where & ~(PAGE - 1)), *base, *end;

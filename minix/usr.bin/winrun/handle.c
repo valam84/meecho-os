@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static struct object **table;
@@ -42,6 +43,7 @@ HANDLE
 new_handle(struct object *o)
 {
 	size_t i;
+	LOCKED;
 
 	for (i = 0; i < table_size && table[i] != NULL; i++)
 		;
@@ -56,7 +58,10 @@ struct object *
 object_of(HANDLE h, enum kind kind)
 {
 	size_t i = (size_t)h / 4 - 1;
+	LOCKED;
 
+	if (h == THIS_THREAD && (kind == 0 || kind == H_THREAD))
+		return me->object;
 	if (((size_t)h & 3) != 0 || i >= table_size || table[i] == NULL ||
 	    (kind != 0 && table[i]->kind != kind)) {
 		last_error = ERROR_INVALID_HANDLE;
@@ -78,6 +83,7 @@ handle_of_fd(int fd)
 {
 	struct object *o;
 	size_t i;
+	LOCKED;
 
 	for (i = 0; i < table_size; i++)
 		if (table[i] != NULL && table[i]->kind == H_FILE &&
@@ -93,7 +99,30 @@ handle_of_fd(int fd)
 	return new_handle(o);
 }
 
-static void
+struct object *
+named_object(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < table_size; i++)
+		if (table[i] != NULL && table[i]->kind != H_FILE &&
+		    table[i]->name != NULL && strcmp(table[i]->name, name) == 0)
+			return table[i];
+	return NULL;
+}
+
+void
+each_object(void (*f)(struct object *, void *), void *arg)
+{
+	size_t i;
+
+	for (i = 0; i < table_size; i++)
+		if (table[i] != NULL)
+			f(table[i], arg);
+}
+
+/* Under lock(), like everything that counts references. */
+void
 let_go(struct object *o)
 {
 	if (--o->refs > 0)
@@ -116,8 +145,9 @@ BOOL
 close_handle(HANDLE h)
 {
 	struct object *o;
+	LOCKED;
 
-	if (h == INVALID || h == (HANDLE)-2)
+	if (h == INVALID || h == THIS_THREAD)
 		return 1;
 	if ((o = object_of(h, 0)) == NULL)
 		return 0;
@@ -132,6 +162,7 @@ forget_fd(int fd)
 {
 	struct object *o;
 	size_t i;
+	LOCKED;
 
 	for (i = 0; fd >= 0 && i < table_size; i++)
 		if ((o = table[i]) != NULL && o->kind == H_FILE && o->fd == fd) {
@@ -147,6 +178,7 @@ int
 close_fd(int fd)
 {
 	size_t i;
+	LOCKED;
 
 	if (fd >= 0)
 		for (i = 0; i < table_size; i++)

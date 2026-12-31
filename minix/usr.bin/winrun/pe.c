@@ -15,20 +15,19 @@
 #include <unistd.h>
 
 #define DLL_PROCESS_ATTACH	1
-#define MAX_TLS			64
 #define MAX_IMAGE		(1U << 30)
 
 struct module *modules, *the_program;
-u8 *tls_slots[MAX_TLS];
 static int tls_used;
 static struct module *ready[256];	/* in the order they may be started */
 static int n_ready;
 
 static const struct export *const kernel_tables[] = { file_exports,
-    proc_exports, con_exports, sync_exports, mem_exports, nls_exports,
+    proc_exports, con_exports, sync_exports, lock_exports, thread_exports,
+    mem_exports, nls_exports,
     ntdll_exports, NULL };
 static const struct export *const crt_tables[] = { stdio_exports, crt_exports,
-    math_exports, ntdll_exports, NULL };
+    math_exports, thread_exports, ntdll_exports, NULL };
 static const struct export *const advapi32_tables[] = { advapi32_exports, NULL };
 static const struct export *const user32_tables[] = { user32_exports, NULL };
 static const struct export *const shell32_tables[] = { shell32_exports, NULL };
@@ -493,39 +492,98 @@ bind_imports(struct module *m)
 
 typedef W void (*tls_callback)(void *, u32, void *);
 
-/* Give a module its thread-local block and call its TLS callbacks. */
+/* The thread-local block of module m for one thread, as the file has it. */
+static u8 *
+tls_block(struct module *m)
+{
+	u32 size;
+	u8 *d = at(m, directory(m, 9, &size), 40), *block;
+	u64 first = FIELD(u64, d, 0), len = FIELD(u64, d, 8) - first;
+	u64 zero = FIELD(u32, d, 32);
+
+	if (posix_memalign((void **)&block, 64, len + zero + 64) != 0)
+		die("out of memory");
+	memcpy(block, (void *)first, len);
+	memset(block + len, 0, zero + 64);
+	return block;
+}
+
+/* A new thread gets the blocks of the modules that are here already. */
+void
+make_tls(struct thread *t)
+{
+	struct module *m;
+
+	for (m = modules; m != NULL; m = m->next)
+		if (m->tls != 0)
+			t->tls[m->tls - 1] = tls_block(m);
+}
+
+void
+free_tls(struct thread *t)
+{
+	int i;
+
+	for (i = 0; i < tls_used; i++) {
+		free(t->tls[i]);
+		t->tls[i] = NULL;
+	}
+}
+
 static void
-start_tls(struct module *m, u32 reason)
+call_tls(struct module *m, u32 reason)
 {
 	u32 size, rva = directory(m, 9, &size);
 	tls_callback *call;
-	u64 first, last, zero;
-	u8 *d, *block;
+
+	if (rva != 0 && (call = FIELD(void *, m->base, rva + 24)) != NULL)
+		for (; *call != NULL; call++)
+			(*call)(m->base, reason, NULL);
+}
+
+/* Give a module its thread-local blocks, one in every thread there is. */
+static void
+start_tls(struct module *m)
+{
+	u32 size, rva = directory(m, 9, &size);
+	struct thread *t;
+	u64 first, last;
+	u8 *d;
 
 	if (rva == 0)
 		return;
 	d = at(m, rva, 40);
 	first = FIELD(u64, d, 0);
 	last = FIELD(u64, d, 8);
-	zero = FIELD(u32, d, 32);
-	if (reason == DLL_PROCESS_ATTACH) {
-		if (last < first)
-			die("%s: damaged thread-local block", m->path);
-		if (last != first)
-			at(m, first - (u64)m->base, last - first);
-		if (tls_used == MAX_TLS)
-			die("too many thread-local blocks");
-		if (posix_memalign((void **)&block, 64,
-		    last - first + zero + 64) != 0)
-			die("out of memory");
-		memcpy(block, (void *)first, last - first);
-		memset(block + (last - first), 0, zero + 64);
-		*(u32 *)at(m, FIELD(u64, d, 16) - (u64)m->base, 4) = tls_used;
-		tls_slots[tls_used++] = block;
+	if (last < first)
+		die("%s: damaged thread-local block", m->path);
+	if (last != first)
+		at(m, first - (u64)m->base, last - first);
+	if (tls_used == MAX_TLS)
+		die("too many thread-local blocks");
+	*(u32 *)at(m, FIELD(u64, d, 16) - (u64)m->base, 4) = tls_used;
+	m->tls = ++tls_used;
+	for (t = threads; t != NULL; t = t->next)
+		t->tls[m->tls - 1] = tls_block(m);
+}
+
+typedef W int (*dll_main)(void *, u32, void *);
+
+/* A thread begins (2) or ends (3): every DLL that wants to hears of it. */
+void
+notify_thread(u32 reason)
+{
+	int i;
+
+	for (i = 0; i < n_ready; i++) {
+		struct module *m = ready[reason == 2 ? i : n_ready - 1 - i];
+
+		if (!m->initialised)
+			continue;
+		call_tls(m, reason);
+		if (m != the_program && m->entry != 0 && !m->no_thread_calls)
+			((dll_main)(m->base + m->entry))(m->base, reason, NULL);
 	}
-	if ((call = FIELD(void *, d, 24)) != NULL)
-		for (; *call != NULL; call++)
-			(*call)(m->base, reason, NULL);
 }
 
 /*
@@ -537,6 +595,7 @@ void
 notify_modules(u32 reason)
 {
 	int i;
+	LOCKED;
 
 	for (i = 0; i < n_ready; i++) {
 		struct module *m = ready[reason == DLL_PROCESS_ATTACH ? i :
@@ -545,11 +604,13 @@ notify_modules(u32 reason)
 		if (m->initialised == (reason == DLL_PROCESS_ATTACH))
 			continue;
 		m->initialised = reason == DLL_PROCESS_ATTACH;
-		start_tls(m, reason);
+		if (reason == DLL_PROCESS_ATTACH)
+			start_tls(m);
+		call_tls(m, reason);
 		if (m == the_program || m->entry == 0)
 			continue;
-		if (!((W int (*)(void *, u32, void *))(m->base + m->entry))
-		    (m->base, reason, (void *)1) &&
+		if (!((dll_main)(m->base + m->entry))(m->base, reason,
+		    (void *)1) &&
 		    reason == DLL_PROCESS_ATTACH)
 			die("%s refused to start", m->name);
 	}

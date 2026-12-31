@@ -1,6 +1,7 @@
 /*
- * Стенд службы radeon: настоящие radeon_probe.c, radeon_flip.c, radeon_dma.c
- * и radeon_irq.c против модели карты.
+ * Стенд служб radeon и radeon_fb: настоящие radeon_probe.c, radeon_flip.c,
+ * radeon_dma.c, radeon_irq.c, radeon_mode.c и radeon_show.c против модели
+ * карты.
  *
  * Модель знает то, на чём здесь ошибаются:
  *  - между процессором и видеопамятью стоит HDP: записанное видно карте
@@ -10,6 +11,9 @@
  *    младшей половины; до того стоит бит ожидания;
  *  - DMA исполняет пакеты с кольца, лежащего в видеопамяти;
  *  - прерывание на начало кадра приходит через кольцо IH;
+ *  - размер кадра, область показа и масштабирование берутся с границы кадра,
+ *    и под замком (GRPH_UPDATE, SCL_UPDATE) - прежние: экран видит либо
+ *    настройку прошивки, либо родную, целиком;
  *  - любая запись мимо списка дозволенных регистров - отказ.
  * После каждой пробы все регистры должны быть как были, а кадр прошивки -
  * нетронут и на экране.
@@ -46,6 +50,26 @@ static uint32_t dma_wptr;
 static int fails, checks, lines, green, greens, flips;
 static uint8_t *still;			/* показанный кадр в миг показа */
 static char out[8192];
+
+/* Панель крупнее кадра прошивки: родной размер и показ (radeon_fb). */
+#define NW	640
+#define NH	400
+#define NP	(NW * 4)
+static const uint16_t view[] = {
+	GRPH_X_START, GRPH_Y_START, GRPH_X_END, GRPH_Y_END, GRPH_PITCH,
+	GRPH_SURFACE_OFFSET_X, GRPH_SURFACE_OFFSET_Y, DESKTOP_HEIGHT,
+	VIEWPORT_START, VIEWPORT_SIZE, SCL_SCALER_ENABLE,
+	EXT_OVERSCAN_LEFT_RIGHT, EXT_OVERSCAN_TOP_BOTTOM, PRIORITY_A_CNT,
+	PRIORITY_B_CNT
+};
+#define NVIEW	(sizeof(view) / sizeof(view[0]))
+static const uint32_t native[NVIEW] = {
+	0, 0, NW, NH, NW, 0, 0, NH, 0, NW << 16 | NH, 0, 0, 0,
+	0x11 | PRIORITY_ALWAYS_ON, 0x22 | PRIORITY_ALWAYS_ON
+};
+static uint32_t used[NVIEW];		/* с чем идёт этот кадр */
+static int panel, is_native, natives, guard;
+static uint8_t *native_still;
 
 #define R(r)	reg[(r) / 4]
 
@@ -90,10 +114,48 @@ whole(const uint8_t *f)
 	return runs > 1 ? -1 : g;
 }
 
+/* Настройка, взятая на границе кадра, и что с ней видно. */
+static void
+panel_frame(void)
+{
+	unsigned i, home = 0, nat = 0;
+
+	if (is_native && guard && memcmp(native_still, gpu + shown, NP * NH))
+		bad("рисовали на показанном кадре");
+	if ((R(GRPH_UPDATE + CRTC) & GRPH_UPDATE_LOCK) ||
+	    (R(SCL_UPDATE + CRTC) & SCL_UPDATE_LOCK))
+		return;
+	if (pending && !no_latch) {
+		shown = latched;
+		pending = 0;
+		flips++;
+	}
+	for (i = 0; i < NVIEW; i++) {
+		used[i] = R(view[i] + CRTC);
+		home += used[i] == reg0[(view[i] + CRTC) / 4];
+		nat += used[i] == native[i];
+	}
+	if (!(home == NVIEW && shown == HOME) &&
+	    !(nat == NVIEW && shown != HOME) && !no_latch)
+		bad("на экране смесь настроек: %u от прошивки, %u родных, "
+		    "кадр %x", home, nat, shown);
+	is_native = nat == NVIEW;
+	if (is_native) {
+		natives++;
+		memcpy(native_still, gpu + shown, NP * NH);
+	}
+}
+
 static void
 frame_start(void)
 {
 	int g;
+
+	if (panel) {
+		panel_frame();
+		R(CRTC_STATUS_FRAME_COUNT + CRTC)++;
+		goto interrupt;
+	}
 
 	if (shown != HOME && green && memcmp(still, gpu + shown, PITCH * H))
 		bad("рисовали на показанном кадре");
@@ -116,6 +178,7 @@ frame_start(void)
 	if (shown == HOME)
 		green = 0;
 
+interrupt:
 	if (R(INT_MASK + CRTC) & VBLANK_INT_MASK) {
 		R(VBLANK_STATUS + CRTC) |= VBLANK_OCCURRED;
 		if ((R(IH_RB_CNTL) & 1) && (R(IH_CNTL) & ENABLE_INTR)) {
@@ -220,16 +283,25 @@ radeon_now(void)
 static void
 flush(void)
 {
-	uint32_t *c = (uint32_t *)cpu, *s = (uint32_t *)seen,
-	    *g = (uint32_t *)gpu;
-	size_t i;
+	uint8_t *c = cpu, *s = seen, *g = gpu;
+	uint32_t *cw, *sw, *gw;
+	size_t i, j, page = 4096;
+	int inval = R(HDP_MISC_CNTL) & HDP_FLUSH_INVALIDATE_CACHE;
 
-	for (i = 0; i < VRAM / 4; i++) {
-		if (c[i] != s[i])
-			g[i] = c[i];
-		if (R(HDP_MISC_CNTL) & HDP_FLUSH_INVALIDATE_CACHE)
-			c[i] = g[i];
-		s[i] = c[i];
+	for (i = 0; i < VRAM; i += page) {
+		if (memcmp(c + i, s + i, page) != 0) {
+			cw = (uint32_t *)(c + i);
+			sw = (uint32_t *)(s + i);
+			gw = (uint32_t *)(g + i);
+			for (j = 0; j < page / 4; j++)
+				if (cw[j] != sw[j])
+					gw[j] = cw[j];
+			memcpy(s + i, c + i, page);
+		}
+		if (inval && memcmp(c + i, g + i, page) != 0) {
+			memcpy(c + i, g + i, page);
+			memcpy(s + i, g + i, page);
+		}
 	}
 }
 
@@ -258,10 +330,21 @@ wr32(struct radeon *rd, uint32_t r, uint32_t v)
 		DMA_CNTL, DMA_SEM_INCOMPLETE_TIMER_CNTL,
 		DMA_SEM_WAIT_FAIL_TIMER_CNTL
 	};
-	unsigned i;
+	unsigned i, ok = r == GRPH_UPDATE + CRTC || r == SCL_UPDATE + CRTC;
 
 	(void)rd;
 	radeon_now();
+	for (i = 0; i < NVIEW; i++)
+		ok |= r == (uint32_t)view[i] + CRTC;
+	if (panel && ok) {
+		if (r != GRPH_UPDATE + CRTC && r != SCL_UPDATE + CRTC &&
+		    (!(R(GRPH_UPDATE + CRTC) & GRPH_UPDATE_LOCK) ||
+		    !(R(SCL_UPDATE + CRTC) & SCL_UPDATE_LOCK)))
+			bad("регистр %05x записан без замка", r);
+		R(r) = v & ~(r == GRPH_UPDATE + CRTC ?
+		    GRPH_SURFACE_UPDATE_PENDING : 0);
+		return;
+	}
 	for (i = 0; i < sizeof(may) / sizeof(may[0]); i++)
 		if (may[i] == r)
 			break;
@@ -283,7 +366,9 @@ wr32(struct radeon *rd, uint32_t r, uint32_t v)
 		uint64_t a = (uint64_t)R(GRPH_PRIMARY_SURFACE_ADDRESS_HIGH +
 		    CRTC) << 32 | v;
 
-		if (a < FB_BASE || a - FB_BASE + PITCH * H > VRAM)
+		if (a < FB_BASE || a - FB_BASE + (panel ?
+		    R(GRPH_PITCH + CRTC) * 4 * R(GRPH_Y_END + CRTC) :
+		    PITCH * H) > VRAM)
 			bad("экран мимо видеопамяти: %llx",
 			    (unsigned long long)a);
 		else {
@@ -354,6 +439,8 @@ fresh(void)
 	R(DIG_BE_EN_CNTL + 0xc00) = 1;
 	R(DIG_BE_CNTL + 0xc00) = 0x200;
 	R(DC_HPD1_INT_STATUS + 12) = DC_HPDx_SENSE;
+	R(CRTC_H_BLANK_START_END + CRTC) = 20 << 16 | (20 + W);
+	panel = is_native = natives = guard = 0;
 	memcpy(reg0, reg, sizeof(reg));
 
 	for (i = 0; i < VRAM; i++)
@@ -446,10 +533,256 @@ static void nobody(struct radeon *rd) { rd->scr_addr += 4096; }
 static void small(struct radeon *rd) { rd->vram_bar_size = 1 << 20; }
 static void pitch(struct radeon *rd) { rd->scr_pitch += 64; }
 
+/* Кадр прошивки 320x200, растянутый картой на панель 640x400. */
+static struct radeon
+stretched(void)
+{
+	struct radeon rd = fresh();
+
+	R(CRTC_H_TOTAL + CRTC) = 799;
+	R(CRTC_V_TOTAL + CRTC) = 449;
+	R(CRTC_H_BLANK_START_END + CRTC) = 20 << 16 | (20 + NW);
+	R(CRTC_V_BLANK_START_END + CRTC) = 10 << 16 | (10 + NH);
+	R(SCL_SCALER_ENABLE + CRTC) = 1;
+	R(DESKTOP_HEIGHT + CRTC) = H;
+	R(EXT_OVERSCAN_LEFT_RIGHT + CRTC) = 4 << 16 | 4;
+	R(EXT_OVERSCAN_TOP_BOTTOM + CRTC) = 2 << 16 | 2;
+	R(PRIORITY_A_CNT + CRTC) = 0x11;
+	R(PRIORITY_B_CNT + CRTC) = 0x22;
+	R(DMA_CNTL) = TRAP_ENABLE;
+	memcpy(reg0, reg, sizeof(reg));
+	panel = 1;
+	return rd;
+}
+
+static void
+frames(unsigned n)
+{
+	uint64_t t = now + n * FRAME;
+
+	while (radeon_now() < t)
+		;
+}
+
+static void
+at_home(const char *what)
+{
+	unsigned i;
+
+	frames(2);
+	for (i = 0; i < NVIEW; i++)
+		if (used[i] != reg0[(view[i] + CRTC) / 4])
+			bad("%s: на экране не настройка прошивки (%05x)", what,
+			    view[i]);
+	restored(what);
+}
+
+static uint32_t src[NW * NH];
+
+static int
+screen_is(const uint32_t *p)
+{
+	return memcmp(gpu + shown, p, NP * NH) == 0;
+}
+
+static void
+paint(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint32_t v)
+{
+	uint32_t x, y;
+
+	for (y = y0; y < y0 + h && y < NH; y++)
+		for (x = x0; x < x0 + w && x < NW; x++)
+			src[y * NW + x] = v + x * 7 + y;
+}
+
+static struct radeon_show show;
+static struct radeon_home home;
+static uint64_t by_cpu;
+
+static struct radeon rd;		/* radeon_dma.c помнит адрес */
+
+static void
+begun(int dma)
+{
+	rd = stretched();
+
+	radeon_look(&rd);
+	radeon_want_native(&rd);
+	check(radeon_room(&rd) == NULL, "место для родных кадров");
+	check(rd.width == NW && rd.height == NH && rd.pitch == NP,
+	    "родной размер взят у развёртки");
+	radeon_keep(&rd, &home);
+	paint(0, 0, NW, NH, 0x100000);
+	radeon_show_init(&rd, &show, (uint8_t *)src);
+	radeon_native(&rd, rd.room + RADEON_RING);
+	check(radeon_flip_wait(&rd, 200000) == 0, "родной кадр принят");
+	frames(1);
+	check(is_native && screen_is(src), "и он на экране");
+	if (dma)
+		check(radeon_dma_start(&rd) == 0, "DMA запущено"),
+		    show.dma = 1;
+}
+
+/* 200 кадров разного размера: каждый целиком и по порядку. */
+static void
+shows(int dma)
+{
+	static uint32_t sent[2][NW * NH];
+	struct radeon_area a;
+	uint64_t seq = 0, seen_seq = 0;
+	unsigned i, s, waits = 0, r;
+
+	begun(dma);
+
+	guard = 1;
+	srand(7);
+	while (seq < 200) {
+		if (show.queued) {
+			/* Как в службе: ждать, пока src не освободится. */
+			check(radeon_present(&rd, &show, &a, 999) == -1,
+			    "третий кадр не взят");
+			waits++;
+		}
+		while (show.queued) {
+			radeon_now();
+			r = radeon_progress(&rd, &show);
+			if (r & RADEON_SHOWN) {
+				check(show.seq == ++seen_seq, "по порядку");
+				if (!screen_is(sent[seen_seq & 1]))
+					bad("на экране не кадр %u",
+					    (unsigned)seen_seq);
+			}
+		}
+		seq++;
+		a.n = 0;
+		if (seq % 13 == 0) {
+			paint(0, 0, NW, NH, seq << 16);
+			radeon_area_all(&a);
+		} else for (s = 1 + rand() % (seq % 7 ? 3 : 40); s > 0; s--) {
+			int x = rand() % (NW + 40) - 20,
+			    y = rand() % (NH + 40) - 20;
+			unsigned w = rand() % (seq % 5 ? 60 : NW),
+			    h = rand() % (seq % 5 ? 60 : NH);
+
+			paint(x < 0 ? 0 : x, y < 0 ? 0 : y, x < 0 ?
+			    (x + (int)w > 0 ? x + w : 0) : w, y < 0 ?
+			    (y + (int)h > 0 ? y + h : 0) : h, seq << 16 | s);
+			radeon_area_add(&rd, &a, x, y, w, h);
+		}
+		memcpy(sent[seq & 1], src, sizeof(src));
+		check(radeon_present(&rd, &show, &a, seq) == 0, "кадр взят");
+	}
+	for (i = 0; i < 4 * FRAME; i++) {
+		radeon_now();
+		if (radeon_progress(&rd, &show) & RADEON_SHOWN)
+			if (!screen_is(sent[++seen_seq & 1]))
+				bad("на экране не кадр %u", (unsigned)seen_seq);
+	}
+	check(seen_seq == 200 && show.seq == 200, "показаны все");
+	check(waits > 190, "рисующий идёт со скоростью экрана");
+	if (!dma)
+		by_cpu = show.pixels;
+	else
+		check(show.pixels < by_cpu * 3 / 4, "процессор копирует меньше");
+	check(dma ? show.dmas > 10 : show.dmas == 0, "DMA при большой разнице");
+	guard = 0;
+
+	/* Консоль: прямо на экран, и после смены кадра - тоже. */
+	radeon_show_rest(&rd, &show);
+	paint(5, 100, 301, 16, 0x777777);
+	a.n = 0;
+	radeon_area_add(&rd, &a, 0, 100, NW, 16);
+	radeon_direct(&rd, &show, &a);
+	check(screen_is(src), "консоль видна сразу");
+	a.n = 0;
+	check(radeon_present(&rd, &show, &a, 201) == 0, "пустой кадр");
+	paint(9, 200, 30, 16, 0x555555);
+	radeon_area_add(&rd, &a, 9, 200, 30, 16);
+	radeon_direct(&rd, &show, &a);
+	frames(1);
+	radeon_progress(&rd, &show);
+	check(screen_is(src), "и во время смены кадра");
+	radeon_restore(&rd, &home);
+	at_home(dma ? "показ через DMA" : "показ процессором");
+}
+
+static void
+native_tests(void)
+{
+	struct radeon_area a;
+	unsigned i;
+
+	shows(0);
+	shows(1);
+
+	/* Служба умерла посреди показа: следующая вернёт экран. */
+	begun(1);
+	radeon_irq_start(&rd, 1);
+	radeon_area_all(&a);
+	radeon_present(&rd, &show, &a, 1);
+	check(radeon_restore(&rd, &home) == 0, "возврат после смерти");
+	at_home("возврат после смерти");
+	home.magic = 0;
+	check(radeon_restore(&rd, &home) != 0, "чужая запись не возвращается");
+
+	/* DMA замолчало: кадры идут дальше, их копирует процессор. */
+	begun(1);
+	dma_dead = 1;
+	for (i = 1; i < 6; i++) {
+		/* Первый целиком, дальше понемногу: чего не скопировало DMA,
+		 * то должен вспомнить процессор. */
+		a.n = 0;
+		if (i == 1)
+			radeon_area_all(&a);
+		else
+			radeon_area_add(&rd, &a, 40 * i, 8, 8, 8);
+		paint(i == 1 ? 0 : 40 * i, i == 1 ? 0 : 8, i == 1 ? NW : 8,
+		    i == 1 ? NH : 8, i << 16);
+		check(radeon_present(&rd, &show, &a, i) == 0, "кадр взят");
+		frames(2);
+		radeon_progress(&rd, &show);
+		check(screen_is(src), "кадр цел и без DMA");
+	}
+	check(!show.dma && strstr(out, "the processor copies") != NULL,
+	    "отказ DMA назван");
+	radeon_restore(&rd, &home);
+	at_home("отказ DMA при показе");
+
+	/* Адрес не принят: возврат. */
+	rd = stretched();
+	radeon_look(&rd);
+	radeon_want_native(&rd);
+	radeon_room(&rd);
+	radeon_keep(&rd, &home);
+	no_latch = 1;
+	radeon_show_init(&rd, &show, (uint8_t *)src);
+	radeon_native(&rd, rd.room + RADEON_RING);
+	check(radeon_flip_wait(&rd, 200000) != 0, "отказ замечен");
+	radeon_restore(&rd, &home);
+	no_latch = 0;
+	at_home("родной кадр не принят");
+
+	/* Панель уже показывает кадр прошивки без растяжения. */
+	rd = fresh();
+	radeon_look(&rd);
+	radeon_want_native(&rd);
+	check(rd.width == W && rd.height == H && rd.pitch == PITCH,
+	    "растягивать нечего");
+	/* И бессмысленная развёртка. */
+	rd = stretched();
+	R(CRTC_H_BLANK_START_END + CRTC) = 0x2000;
+	radeon_look(&rd);
+	radeon_want_native(&rd);
+	check(rd.width == W && rd.height == H, "негодная ширина отвергнута");
+	R(CRTC_H_BLANK_START_END + CRTC) = 20 << 16 | (20 + W / 2);
+	radeon_look(&rd);
+	radeon_want_native(&rd);
+	check(rd.width == W && rd.height == H, "панель уже кадра отвергнута");
+}
+
 int
 main(void)
 {
-	struct radeon rd;
 	uint64_t t;
 	unsigned n = 0, i;
 
@@ -457,6 +790,7 @@ main(void)
 	seen = malloc(VRAM);
 	gpu = malloc(VRAM);
 	still = malloc(PITCH * H);
+	native_still = malloc(NP * NH);
 
 	/* Отчёт: только чтение, верные числа, один экран. */
 	rd = fresh();
@@ -530,6 +864,8 @@ main(void)
 	check(strstr(out, "DMA: FAILED: the fill did not end") != NULL,
 	    "DMA молчит - отказ назван");
 	restored("отказ DMA");
+
+	native_tests();
 
 	/* Регистров нет вовсе. */
 	rd = fresh();

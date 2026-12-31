@@ -87,28 +87,11 @@ arch_do_vmctl(register message *m_ptr, struct proc *p)
 		 * two are the same number today only because every address
 		 * space is still ASID 0.
 		 */
-		m_ptr->SVMCTL_VALUE = p->p_seg.p_ttbr & AARCH64_VM_ADDR_MASK;
+		m_ptr->SVMCTL_PTROOT = p->p_seg.p_ttbr & AARCH64_VM_ADDR_MASK;
 		return OK;
 
 	case VMCTL_SETADDRSPACE:
-		/*
-		 * SVMCTL_PTROOT is m1_i3, an int, and the value in it is a
-		 * physical address. On LP64 that matters twice over: a root
-		 * at or above 2 GiB arrives with its sign bit set, and
-		 * assigning it straight to phys_bytes would sign-extend it
-		 * into 0xffffffff_8xxxxxxx. QEMU's virt machine puts RAM at
-		 * 0x4000_0000, so a machine with a gigabyte of memory reaches
-		 * that on its own. The cast through u32_t is what keeps the
-		 * field's 32 bits meaning what VM put in them.
-		 *
-		 * Widening the field would not buy anything yet: VM allocates
-		 * these tables out of memory the kernel already truncates at
-		 * VM_MAX_PHYS_MEM, for the same reason - servers/vm/pt.c
-		 * addresses physical memory in 32 bits. Both ceilings lift
-		 * together, when that file learns about four levels of
-		 * tables. See <machine/memory.h>.
-		 */
-		set_ttbr(p, (phys_bytes)(u32_t)m_ptr->SVMCTL_PTROOT,
+		set_ttbr(p, m_ptr->SVMCTL_PTROOT,
 		    (u64_t *)m_ptr->SVMCTL_PTROOT_V);
 		return OK;
 

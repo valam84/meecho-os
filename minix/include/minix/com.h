@@ -403,7 +403,7 @@
 #define	SVMCTL_MRG_ADDR2	m_krn_lsys_sys_vmctl_memreq.addr2
 #define SVMCTL_MRG_REQUESTOR	m_krn_lsys_sys_vmctl_memreq.requestor
 #define SVMCTL_MAP_VIR_ADDR	m1_p1
-#define SVMCTL_PTROOT		m1_i3
+#define SVMCTL_PTROOT		m1_ull1	/* a physical address */
 #define SVMCTL_PTROOT_V		m1_p1
 
 /* Reply message for VMCTL_KERN_PHYSMAP */

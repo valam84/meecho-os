@@ -118,6 +118,7 @@ int try_deliver_senda(struct proc *caller_ptr, asynmsg_t *table, size_t
 /* start.c */
 void cstart(void);
 char *env_get(const char *key);
+char *get_value(const char *params, const char *key);
 
 /* system.c */
 int get_priv(register struct proc *rc, int proc_type);

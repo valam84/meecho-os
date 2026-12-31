@@ -259,6 +259,19 @@ load_boot_archive(kinfo_t *cbi, phys_bytes start, phys_bytes end)
 	    count);
 }
 
+static phys_bytes max_ram = VM_MAX_PHYS_MEM;
+
+/* maxmem=N: leave what is above N MiB alone. */
+static void
+set_max_ram(kinfo_t *cbi)
+{
+	char *value = get_value(cbi->param_buf, "maxmem");
+	unsigned mib = value != NULL ? (unsigned)atoi(value) : 0;
+
+	if (mib != 0)
+		max_ram = (phys_bytes)MAX(mib, 128) << 20;
+}
+
 /*===========================================================================*
  *				add_ram					     *
  *===========================================================================*/
@@ -280,6 +293,7 @@ add_ram(kinfo_t *cbi, u64_t addr, u64_t len)
 #endif
 	if (addr < UPPER_MEM_END + 1)
 		addr = UPPER_MEM_END + 1;
+	end = MIN(end, max_ram);
 	if (addr >= end)
 		return;
 
@@ -313,6 +327,11 @@ scan_mb1(kinfo_t *cbi, phys_bytes pa)
 	if (!(mbi->flags & MB1_INFO_MMAP))
 		panic("the boot loader gave no memory map");
 
+	if (mbi->flags & MB1_INFO_CMDLINE)
+		parse_bootargs(cbi, boot_ptr(mbi->cmdline),
+		    MULTIBOOT_PARAM_BUF_SIZE);
+	set_max_ram(cbi);
+
 	p = mbi->mmap_addr;
 	end = p + mbi->mmap_length;
 	while (p < end) {
@@ -322,10 +341,6 @@ scan_mb1(kinfo_t *cbi, phys_bytes pa)
 			add_ram(cbi, e->addr, e->len);
 		p += e->size + sizeof(e->size);
 	}
-
-	if (mbi->flags & MB1_INFO_CMDLINE)
-		parse_bootargs(cbi, boot_ptr(mbi->cmdline),
-		    MULTIBOOT_PARAM_BUF_SIZE);
 
 	if (mbi->flags & MB1_INFO_MODS) {
 		mod = boot_ptr(mbi->mods_addr);
@@ -343,6 +358,21 @@ scan_mb2(kinfo_t *cbi, phys_bytes pa)
 	const struct mb2_info *info = boot_ptr(pa);
 	phys_bytes p = pa + sizeof(*info), end = pa + info->total_size;
 
+	/* The command line first: it may say how much memory to use. */
+	while (p + sizeof(struct mb2_tag) <= end) {
+		const struct mb2_tag *tag = boot_ptr(p);
+
+		if (tag->type == MB2_TAG_END || tag->size < sizeof(*tag))
+			break;
+		if (tag->type == MB2_TAG_CMDLINE)
+			parse_bootargs(cbi,
+			    ((const struct mb2_tag_string *)tag)->string,
+			    tag->size - sizeof(*tag));
+		p += (tag->size + 7) & ~7U;
+	}
+	set_max_ram(cbi);
+
+	p = pa + sizeof(*info);
 	while (p + sizeof(struct mb2_tag) <= end) {
 		const struct mb2_tag *tag = boot_ptr(p);
 
@@ -350,12 +380,6 @@ scan_mb2(kinfo_t *cbi, phys_bytes pa)
 			break;
 
 		switch (tag->type) {
-		case MB2_TAG_CMDLINE:
-			parse_bootargs(cbi,
-			    ((const struct mb2_tag_string *)tag)->string,
-			    tag->size - sizeof(*tag));
-			break;
-
 		case MB2_TAG_MODULE: {
 			const struct mb2_tag_module *m = (const void *)tag;
 

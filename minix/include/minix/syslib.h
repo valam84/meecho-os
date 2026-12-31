@@ -68,7 +68,7 @@ int sys_qcomscm_mem(int op, uint32_t id, void *addr, size_t len,
 int sys_qcomscm_assign(void *addr, size_t len, uint32_t src, uint32_t dst,
 	struct qcomscm_answer *ans);
 int sys_vmctl(endpoint_t who, int param, u32_t value);
-int sys_vmctl_get_pdbr(endpoint_t who, u32_t *pdbr);
+int sys_vmctl_get_pdbr(endpoint_t who, phys_bytes *pdbr);
 int sys_vmctl_get_memreq(endpoint_t *who, vir_bytes *mem, vir_bytes
 	*len, int *wrflag, endpoint_t *who_s, vir_bytes *mem_s, endpoint_t *);
 int sys_vmctl_enable_paging(void * data);

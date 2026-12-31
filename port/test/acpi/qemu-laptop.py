@@ -42,27 +42,41 @@ START = dict(ac=0, present=1, state=1, rate=1000, remaining=3000, volts=11000,
     design=5000, full=4000, lid=1, temp=2731 + 543)
 
 
-class Laptop:
-	def __init__(self, name, args="", machine="q35"):
-		self.name = name
-		self.ram = "/dev/shm/meecho-laptop-%s-%d" % (name, os.getpid())
-		with open(self.ram, "wb") as f:
-			f.truncate(1 << 30)
-		self.f = open(self.ram, "r+b")
+class Words:
+	"""The laptop's words, in the file that is the guest's memory."""
+	def __init__(self, ram, size):
+		self.ram = ram
+		with open(ram, "wb") as f:
+			f.truncate(size)
+		self.f = open(ram, "r+b")
 		self.map = mmap.mmap(self.f.fileno(), 0x1000, offset=REGS)
 		self.words = memoryview(self.map).cast("I")
 		self.set(**START)
+
+	def set(self, **kv):
+		for k, v in kv.items():
+			self.words[NAMES.index(k)] = v
+
+	def close(self):
+		self.words.release()
+		self.map.close()
+		self.f.close()
+		os.unlink(self.ram)
+
+
+class Laptop:
+	def __init__(self, name, args="", machine="q35"):
+		self.name = name
+		self.words = Words("/dev/shm/meecho-laptop-%s-%d" % (name,
+		    os.getpid()), 1 << 30)
+		self.set = self.words.set
 		os.environ["BOOTARGS"] = "maxmem=960 " + args
 		self.sock = "/tmp/laptop-%s-%d" % (name, os.getpid())
 		self.g = suite.Guest(["-machine", machine +
 		    ",memory-backend=ram", "-object",
 		    "memory-backend-file,id=ram,size=1G,share=on,mem-path=" +
-		    self.ram, "-acpitable", "file=" + AML,
+		    self.words.ram, "-acpitable", "file=" + AML,
 		    "-monitor", "unix:%s,server=on,wait=off" % self.sock])
-
-	def set(self, **kv):
-		for k, v in kv.items():
-			self.words[NAMES.index(k)] = v
 
 	def qemu(self, line):
 		c = socket.socket(socket.AF_UNIX)
@@ -104,10 +118,7 @@ class Laptop:
 		if self.g.p.poll() is None:
 			self.g.p.kill()
 		self.g.p.wait()
-		self.words.release()
-		self.map.close()
-		self.f.close()
-		os.unlink(self.ram)
+		self.words.close()
 
 
 def facts(name):

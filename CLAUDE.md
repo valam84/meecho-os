@@ -143,8 +143,8 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   делает `uidemo` на хосте (`examples/shot.rs`), окна сверяются по точкам.
 - **Проводник — `minix/rust/files`, `/usr/bin/files`** (окно без команды;
   `files help` — команды). Свой workspace с крейтами crates.io; логика —
-  `external/mit/{rustyfiles,rarchive}`, правки помечены «MEECHO». Потоков
-  нет, поэтому долгую работу делает он же вторым процессом (`--worker`):
+  `external/mit/{rustyfiles,rarchive}`, правки помечены «MEECHO». Потоков в
+  `std` нет, поэтому долгую работу делает он же вторым процессом (`--worker`):
   кто берёт `files::window`, обязан на это слово отвечать. Стенды —
   `qemu-files.py`, `qemu-files-window.py`.
 - **Ядер — до 8 (`arch_smp.c`), список из ACPI (MADT).** Устройства

@@ -168,6 +168,7 @@ static W wc ***p_wargv(void) { make_arguments(); return &wargv; }
 static W char ***p_environ(void) { return &win_env; }
 static W wc ***p_wenviron(void) { make_arguments(); return &wenviron; }
 static W char **p_acmdln(void) { return &command_line; }
+static W wc **p_wcmdln(void) { return &command_line16; }
 static W char **initial_environment(void) { return win_env; }
 static W wc **initial_wide_environment(void)
 { make_arguments(); return wenviron; }
@@ -1068,6 +1069,8 @@ const struct export crt_exports[] = {
 	{ "__p__wenviron", p_wenviron }, { "__p__acmdln", p_acmdln },
 	{ "__argc", &argc_ }, { "__argv", &argv_ }, { "_environ", &win_env },
 	{ "__initenv", &initenv }, { "_acmdln", &command_line },
+	{ "_wcmdln", &command_line16 }, { "__p__wcmdln", p_wcmdln },
+	{ "__wargv", &wargv }, { "_wenviron", &wenviron },
 	{ "__set_app_type", nothing }, { "_set_app_type", nothing },
 	{ "__setusermatherr", nothing }, U(lock),
 	U(unlock), { "__lconv_init", zero },

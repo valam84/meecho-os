@@ -335,6 +335,8 @@ def desk(name):
 	try:
 		put(**START)
 		m.wait(r"^login: ?$", 120)
+		# GRUB puts a large archive where the machine's words are.
+		put(**START)
 		m.type("root\n")
 		m.wait(r"^# ?$")
 		w, h, _ = m.picture()

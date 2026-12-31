@@ -45,6 +45,13 @@
 //! back: a client connects again and makes its surfaces anew, under the same
 //! names, and they come back to their places.
 //!
+//! **The shell.**  One client may say that it is the `Shell`: the panel, the
+//! menu and the notes on the screen are its surfaces, which have no frame and
+//! which it puts where it likes (`Place`).  It hears of all windows (`Window`,
+//! `WindowTitle`, `WindowGone`), may do to them what the user can (`Act`), and
+//! gets the keys with Super that the server has no use for (`ShellKey`).
+//! Without a shell everything else works as it did.
+//!
 //! **Input.**  Events are for the surface they name and carry the time at
 //! which the device gave them.  The keyboard belongs to the surface that was
 //! clicked or shown last, the wheel to the one under the pointer.  When `Focus` is
@@ -55,7 +62,7 @@
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MEEC");
 pub const MAJOR: u32 = 1;
 /// 1 has titles, limits, serials of sizes, `Ping`, `Close` and `Bye`.
-pub const MINOR: u32 = 1;
+pub const MINOR: u32 = 2;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -108,14 +115,64 @@ pub enum Fault {
     Buffer = 4,
     /// More surfaces or buffers than a client may have.
     Limit = 5,
+    /// Something for the shell alone, or a second shell.
+    Shell = 6,
 }
 
 impl Fault {
     pub fn from_code(code: u32) -> Option<Fault> {
-        [Fault::Version, Fault::Request, Fault::Object, Fault::Buffer, Fault::Limit]
+        [Fault::Version, Fault::Request, Fault::Object, Fault::Buffer, Fault::Limit, Fault::Shell]
             .into_iter()
             .find(|f| *f as u32 == code)
     }
+}
+
+/// What a surface of the shell is.  All of them lie above the windows, in this
+/// order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Role {
+    /// Along the upper or lower edge; windows leave that place to it.
+    Panel = 1,
+    /// Has the keyboard as soon as it is there, and until the user clicks
+    /// elsewhere.
+    Menu = 2,
+    /// Only to be looked at and clicked.
+    Note = 3,
+}
+
+impl Role {
+    fn from_code(code: u32) -> Option<Role> {
+        [Role::Panel, Role::Menu, Role::Note].into_iter().find(|r| *r as u32 == code)
+    }
+}
+
+/// What the shell does to a window for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Action {
+    /// Up, seen, and with the keyboard.
+    Activate = 1,
+    Minimise = 2,
+    Close = 3,
+    /// As large as the screen, or back.
+    Maximise = 4,
+}
+
+impl Action {
+    fn from_code(code: u32) -> Option<Action> {
+        use Action::*;
+        [Activate, Minimise, Close, Maximise].into_iter().find(|a| *a as u32 == code)
+    }
+}
+
+/// How a window is, a set of bits.
+pub mod state {
+    pub const ACTIVE: u32 = 1;
+    pub const MINIMISED: u32 = 2;
+    pub const MAXIMISED: u32 = 4;
+    /// It does not answer.
+    pub const HUNG: u32 = 8;
 }
 
 /// From a client.
@@ -140,6 +197,20 @@ pub enum Request {
     /// two sizes are the same is never asked to change.
     Limits { surface: u32, min_width: u32, min_height: u32, max_width: u32, max_height: u32 },
     Pong { serial: u32 },
+    /// I am the shell.
+    Shell,
+    /// What a surface of the shell is and where, before its first commit; and
+    /// later, that it moves there.
+    Place { surface: u32, role: Role, x: i32, y: i32 },
+    /// A window by the server's number for it.  One that has gone is no fault.
+    Act { window: u32, action: Action },
+    /// The other keyboard layout, for all programs.
+    NextLayout,
+    /// The end of the whole desktop.
+    Quit,
+    /// A piece of something for the user to know, as `Title` is: the first
+    /// line is what it is about, the rest says more.  Any client may.
+    Tell { at: u32, len: u32, text: [u8; TITLE_PIECE] },
 }
 
 /// Bytes of a title in one message, and the most it may have.
@@ -175,6 +246,21 @@ pub enum Event {
     Close { surface: u32 },
     /// The server stops and will not be back.
     Bye,
+
+    // For the shell.
+    /// There is a window, or its `state` has changed.
+    Window { window: u32, pid: i32, state: u32 },
+    WindowTitle { window: u32, at: u32, len: u32, text: [u8; TITLE_PIECE] },
+    WindowGone { window: u32 },
+    /// The keyboard layout and the locks, of `mods`, have changed.
+    Locks { mods: u32 },
+    /// A key with Super; or Super itself, pressed and let go alone.
+    ShellKey { time: u64, key: u32, mods: u32 },
+    /// The user goes round the windows with Alt-Tab and is at this one; 0:
+    /// that is over.
+    Switch { window: u32 },
+    /// What a client's `Tell` said.
+    Told { pid: i32, at: u32, len: u32, text: [u8; TITLE_PIECE] },
 }
 
 struct Raw {
@@ -217,6 +303,12 @@ const COMMIT: u16 = 0x07;
 const TITLE: u16 = 0x08;
 const LIMITS: u16 = 0x09;
 const PONG: u16 = 0x0a;
+const SHELL: u16 = 0x0b;
+const PLACE: u16 = 0x0c;
+const ACT: u16 = 0x0d;
+const NEXT_LAYOUT: u16 = 0x0e;
+const QUIT: u16 = 0x0f;
+const TELL: u16 = 0x10;
 
 const WELCOME: u16 = 0x81;
 const ERROR: u16 = 0x82;
@@ -233,6 +325,25 @@ const PING: u16 = 0x8c;
 const CLOSE: u16 = 0x8d;
 const BYE: u16 = 0x8e;
 // 0x90 to 0x9f are kept for touch and gestures.
+const WINDOW: u16 = 0xa0;
+const WINDOW_TITLE: u16 = 0xa1;
+const WINDOW_GONE: u16 = 0xa2;
+const LOCKS: u16 = 0xa3;
+const SHELL_KEY: u16 = 0xa4;
+const SWITCH: u16 = 0xa5;
+const TOLD: u16 = 0xa6;
+
+/// A piece of text, and where it belongs.
+fn piece(kind: u16, id: u32, at: u32, len: u32, text: [u8; TITLE_PIECE]) -> Wire {
+    let word = |i| i32::from_le_bytes([text[i], text[i + 1], text[i + 2], text[i + 3]]);
+    Raw { kind, id, time: at as u64 | (len as u64) << 32, a: [0, 4, 8, 12].map(word) }.put()
+}
+
+fn text_of(w: &Wire) -> [u8; TITLE_PIECE] {
+    let mut text = [0; TITLE_PIECE];
+    text.copy_from_slice(&w[16..16 + TITLE_PIECE]);
+    text
+}
 
 impl Request {
     pub fn encode(&self) -> Wire {
@@ -258,10 +369,7 @@ impl Request {
             Request::Commit { surface, buffer, seq, resize } => {
                 raw(COMMIT, surface, seq, [buffer as i32, resize as i32, 0, 0])
             }
-            Request::Title { surface, at, len, text } => {
-                let word = |i| i32::from_le_bytes([text[i], text[i + 1], text[i + 2], text[i + 3]]);
-                raw(TITLE, surface, at as u64 | (len as u64) << 32, [0, 4, 8, 12].map(word))
-            }
+            Request::Title { surface, at, len, text } => piece(TITLE, surface, at, len, text),
             Request::Limits { surface, min_width, min_height, max_width, max_height } => raw(
                 LIMITS,
                 surface,
@@ -269,6 +377,12 @@ impl Request {
                 [min_width, min_height, max_width, max_height].map(|v| v as i32),
             ),
             Request::Pong { serial } => raw(PONG, serial, 0, [0; 4]),
+            Request::Shell => raw(SHELL, 0, 0, [0; 4]),
+            Request::Place { surface, role, x, y } => raw(PLACE, surface, 0, [role as i32, x, y, 0]),
+            Request::Act { window, action } => raw(ACT, window, 0, [action as i32, 0, 0, 0]),
+            Request::NextLayout => raw(NEXT_LAYOUT, 0, 0, [0; 4]),
+            Request::Quit => raw(QUIT, 0, 0, [0; 4]),
+            Request::Tell { at, len, text } => piece(TELL, 0, at, len, text),
         }
     }
 
@@ -287,9 +401,8 @@ impl Request {
             DAMAGE => Request::Damage { surface: id, x: a[0], y: a[1], width: a[2], height: a[3] },
             COMMIT => Request::Commit { surface: id, buffer: a0, seq: time, resize: a1 },
             TITLE => {
-                let mut text = [0; TITLE_PIECE];
-                text.copy_from_slice(&w[16..16 + TITLE_PIECE]);
-                Request::Title { surface: id, at: time as u32, len: (time >> 32) as u32, text }
+                let (at, len) = (time as u32, (time >> 32) as u32);
+                Request::Title { surface: id, at, len, text: text_of(w) }
             }
             LIMITS => Request::Limits {
                 surface: id,
@@ -299,6 +412,12 @@ impl Request {
                 max_height: a3,
             },
             PONG => Request::Pong { serial: id },
+            SHELL => Request::Shell,
+            PLACE => Request::Place { surface: id, role: Role::from_code(a0)?, x: a[1], y: a[2] },
+            ACT => Request::Act { window: id, action: Action::from_code(a0)? },
+            NEXT_LAYOUT => Request::NextLayout,
+            QUIT => Request::Quit,
+            TELL => Request::Tell { at: time as u32, len: (time >> 32) as u32, text: text_of(w) },
             _ => return None,
         })
     }
@@ -339,6 +458,15 @@ impl Event {
             Event::Ping { serial } => raw(PING, serial, 0, [0; 4]),
             Event::Close { surface } => raw(CLOSE, surface, 0, [0; 4]),
             Event::Bye => raw(BYE, 0, 0, [0; 4]),
+            Event::Window { window, pid, state } => raw(WINDOW, window, 0, [pid, state as i32, 0, 0]),
+            Event::WindowTitle { window, at, len, text } => piece(WINDOW_TITLE, window, at, len, text),
+            Event::WindowGone { window } => raw(WINDOW_GONE, window, 0, [0; 4]),
+            Event::Locks { mods } => raw(LOCKS, 0, 0, [mods as i32, 0, 0, 0]),
+            Event::ShellKey { time, key, mods } => {
+                raw(SHELL_KEY, 0, time, [key as i32, mods as i32, 0, 0])
+            }
+            Event::Switch { window } => raw(SWITCH, window, 0, [0; 4]),
+            Event::Told { pid, at, len, text } => piece(TOLD, pid as u32, at, len, text),
         }
     }
 
@@ -374,6 +502,19 @@ impl Event {
             PING => Event::Ping { serial: id },
             CLOSE => Event::Close { surface: id },
             BYE => Event::Bye,
+            WINDOW => Event::Window { window: id, pid: a[0], state: a1 },
+            WINDOW_TITLE => {
+                let (at, len) = (time as u32, (time >> 32) as u32);
+                Event::WindowTitle { window: id, at, len, text: text_of(w) }
+            }
+            WINDOW_GONE => Event::WindowGone { window: id },
+            LOCKS => Event::Locks { mods: a0 },
+            SHELL_KEY => Event::ShellKey { time, key: a0, mods: a1 },
+            SWITCH => Event::Switch { window: id },
+            TOLD => {
+                let (at, len) = (time as u32, (time >> 32) as u32);
+                Event::Told { pid: id as i32, at, len, text: text_of(w) }
+            }
             _ => return None,
         })
     }
@@ -402,6 +543,12 @@ mod tests {
             Request::Title { surface: 2, at: 16, len: 21, text: *b"0123456789abcdef" },
             Request::Limits { surface: 2, min_width: 1, min_height: 2, max_width: 3, max_height: 4 },
             Request::Pong { serial: 99 },
+            Request::Shell,
+            Request::Place { surface: 4, role: Role::Note, x: -1, y: 1040 },
+            Request::Act { window: 6, action: Action::Maximise },
+            Request::NextLayout,
+            Request::Quit,
+            Request::Tell { at: 32, len: 40, text: *b"0123456789abcdef" },
         ];
         for r in all {
             assert_eq!(Request::decode(&r.encode()), Some(r));
@@ -427,6 +574,13 @@ mod tests {
             Event::Ping { serial: 5 },
             Event::Close { surface },
             Event::Bye,
+            Event::Window { window: 8, pid: 77, state: state::ACTIVE | state::HUNG },
+            Event::WindowTitle { window: 8, at: 16, len: 20, text: *b"0123456789abcdef" },
+            Event::WindowGone { window: 8 },
+            Event::Locks { mods: mods::SECOND_LAYOUT },
+            Event::ShellKey { time, key: 7 << 16 | 0xe3, mods: 0 },
+            Event::Switch { window: 0 },
+            Event::Told { pid: 5, at: 0, len: 3, text: *b"abc\0\0\0\0\0\0\0\0\0\0\0\0\0" },
         ];
         for e in all {
             assert_eq!(Event::decode(&e.encode()), Some(e));

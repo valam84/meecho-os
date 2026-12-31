@@ -5,15 +5,15 @@
 use crate::keys::{usage, KeySet, Keyboard};
 use crate::layout::{Saved, MAX_SAVED};
 use crate::motion::Spring;
-use crate::paint::{self, Button, Decor, Look};
+use crate::paint::{self, Button, Can, Decor, Frame, Look};
 use crate::picture::{self, Picture, Shape};
 use crate::pointer::Action;
 use crate::queue::Queue;
 pub use crate::window::Memory;
 use crate::window::{Buffer, Commit, Fill, Window, MIN};
 use meecho_display_proto::{
-    self as proto, button, mods, Event, Fault, Request, FORMAT_ARGB8888, FORMAT_XRGB8888, NOTCH,
-    SUBPIXEL,
+    self as proto, button, mods, state, Event, Fault, Request, Role, FORMAT_ARGB8888,
+    FORMAT_XRGB8888, NOTCH, SUBPIXEL,
 };
 use meecho_raster::{Canvas, Damage, Rect};
 use std::rc::Rc;
@@ -55,6 +55,29 @@ const BOTTOM: u8 = 8;
 /// Damage this large is worth cutting into what a window hides and the rest.
 const WORTH_CUTTING: i64 = 64 * 64;
 
+/// Text that comes in pieces.  They come in order: one that does not fit what
+/// is there already is dropped with it.  True when it is whole.
+fn gather(into: &mut Vec<u8>, at: usize, len: usize, piece: &[u8]) -> bool {
+    if at == 0 {
+        into.clear();
+    }
+    if at != into.len() || at >= len.max(1) || len > proto::TITLE_MAX {
+        return false;
+    }
+    into.extend_from_slice(&piece[..piece.len().min(len - at)]);
+    into.len() == len
+}
+
+/// Text cut into such pieces; an empty one is one piece.
+fn pieces(text: &[u8]) -> impl Iterator<Item = (u32, [u8; proto::TITLE_PIECE])> + '_ {
+    (0..text.len().max(1)).step_by(proto::TITLE_PIECE).map(|at| {
+        let part = &text[at..text.len().min(at + proto::TITLE_PIECE)];
+        let mut piece = [0; proto::TITLE_PIECE];
+        piece[..part.len()].copy_from_slice(part);
+        (at as u32, piece)
+    })
+}
+
 /// A client's slot in `Desk::clients`.
 pub type ClientId = usize;
 
@@ -69,6 +92,8 @@ struct Client<M> {
     last_ask: u64,
     serial: u32,
     hung: bool,
+    /// The pieces of a `Tell` that have come so far.
+    telling: Vec<u8>,
 }
 
 /// A surface, by its owner and its name: indices move, this does not.
@@ -141,7 +166,15 @@ pub struct Desk<M> {
     delivered: KeySet,
     /// The order of the windows, top first, when Alt-Tab began, and which of
     /// them it has come to.
-    cycle: Option<(Vec<Name>, usize)>,
+    /// The last: it had been put away before.
+    cycle: Option<(Vec<Name>, usize, bool)>,
+    /// The client that is the shell, and what it has yet to hear.
+    shell: Option<ClientId>,
+    gone: Vec<u32>,
+    told_locks: Option<u32>,
+    /// The last window's number.
+    number: u32,
+    quit: bool,
     /// Clients that the user wants gone and that cannot be asked.
     doomed: Vec<ClientId>,
 }
@@ -189,6 +222,11 @@ impl<M: Memory> Desk<M> {
             keyboard: Keyboard::default(),
             delivered: KeySet::default(),
             cycle: None,
+            shell: None,
+            gone: Vec::new(),
+            told_locks: None,
+            number: 0,
+            quit: false,
             doomed: Vec::new(),
         }
     }
@@ -214,6 +252,7 @@ impl<M: Memory> Desk<M> {
             last_ask: 0,
             serial: 0,
             hung: false,
+            telling: Vec::new(),
         };
         match self.clients.iter().position(Option::is_none) {
             Some(free) => {
@@ -229,6 +268,10 @@ impl<M: Memory> Desk<M> {
 
     /// Everything the client had goes from the screen.
     pub fn disconnect(&mut self, client: ClientId, now: u64) {
+        if self.shell == Some(client) {
+            self.shell = None;
+            self.shell_changes();
+        }
         while let Some(i) = self.windows.iter().position(|w| w.client == Some(client)) {
             self.remove_window(i, now);
         }
@@ -275,12 +318,86 @@ impl<M: Memory> Desk<M> {
         self.doomed.pop()
     }
 
+    /// The shell has come or gone: windows can be put away only where there
+    /// is something to bring them back with.
+    fn shell_changes(&mut self) {
+        (self.gone, self.told_locks) = (Vec::new(), None);
+        for i in 0..self.windows.len() {
+            self.windows[i].told = None;
+            self.letter(i);
+            if self.windows[i].is_window() {
+                self.damage_screen(paint::bar(self.windows[i].drawn));
+            }
+        }
+    }
+
+    /// Tell the shell what has changed since it was told last, as much as it
+    /// has room for.
+    pub fn brief(&mut self) {
+        /// A window and its title take no more than this.
+        const MOST: usize = 2 + proto::TITLE_MAX / proto::TITLE_PIECE;
+        let Some(shell) = self.shell else { return };
+        let Some(out) = self.clients[shell].as_ref().map(|c| &c.out) else { return };
+        let mut room = out.room().saturating_sub(MOST);
+        let mut news = Vec::new();
+        let n = self.gone.len().min(room);
+        room -= n;
+        news.extend(self.gone.drain(..n).map(|window| Event::WindowGone { window }));
+        for i in 0..self.windows.len() {
+            if room < MOST {
+                break;
+            }
+            let w = &self.windows[i];
+            let Some(client) = w.client.filter(|_| w.is_window() && w.there()) else { continue };
+            let Some(c) = &self.clients[client] else { continue };
+            let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+            let now = bit(self.focus == Some((client, w.id)), state::ACTIVE)
+                | bit(w.minimised, state::MINIMISED)
+                | bit(w.fill == Fill::Screen, state::MAXIMISED)
+                | bit(c.hung, state::HUNG);
+            let before = news.len();
+            let pid = c.pid;
+            let w = &mut self.windows[i];
+            if w.told.as_ref().is_none_or(|t| t.0 != now) {
+                news.push(Event::Window { window: w.number, pid, state: now });
+            }
+            if w.told.as_ref().is_none_or(|t| t.1 != w.title) {
+                let len = w.title.len() as u32;
+                news.extend(pieces(w.title.as_bytes()).map(|(at, text)| Event::WindowTitle {
+                    window: w.number,
+                    at,
+                    len,
+                    text,
+                }));
+            }
+            if news.len() > before {
+                room -= news.len() - before;
+                w.told = Some((now, w.title.clone()));
+            }
+        }
+        let locks = self.keyboard.mods() & (mods::CAPS_LOCK | mods::NUM_LOCK | mods::SECOND_LAYOUT);
+        if self.told_locks != Some(locks) {
+            self.told_locks = Some(locks);
+            news.push(Event::Locks { mods: locks });
+        }
+        news.into_iter().for_each(|e| self.tell(shell, e));
+    }
+
+    /// The shell has asked for the end of everything.
+    pub fn quits(&self) -> bool {
+        self.quit
+    }
+
     fn set_hung(&mut self, client: ClientId, hung: bool) {
         let Some(c) = self.client(client) else { return };
         if c.hung == hung {
             return;
         }
         c.hung = hung;
+        if hung && self.shell == Some(client) {
+            // Whoever started it starts another.
+            self.doomed.push(client);
+        }
         for i in 0..self.windows.len() {
             if self.windows[i].client == Some(client) {
                 self.letter(i);
@@ -422,6 +539,38 @@ impl<M: Memory> Desk<M> {
                     self.set_hung(client, false);
                 }
             }
+            Request::Shell => {
+                if self.shell.is_some() {
+                    return Err((Fault::Shell, 0));
+                }
+                self.shell = Some(client);
+                self.shell_changes();
+            }
+            Request::Tell { at, len, text } => {
+                if gather(&mut c.telling, at as usize, len as usize, &text) {
+                    let (said, pid) = (std::mem::take(&mut c.telling), c.pid);
+                    let shell = self.shell.and_then(|s| self.clients.get_mut(s)?.as_mut());
+                    // Too much at once is not worth ending the shell for.
+                    if let Some(s) = shell.filter(|s| s.out.room() > MAX_SURFACES + said.len()) {
+                        for (at, text) in pieces(&said) {
+                            s.out.push(Event::Told { pid, at, len, text });
+                        }
+                    }
+                }
+            }
+            _ if self.shell != Some(client) => return Err((Fault::Shell, 0)),
+            Request::Place { surface: id, role, x, y } => {
+                let i = window(id)?;
+                self.place_role(i, role, x, y, now);
+            }
+            Request::Act { window: number, action } => {
+                let i = self.windows.iter().position(|w| w.number == number && w.there());
+                if let Some(i) = i.filter(|i| self.windows[*i].is_window()) {
+                    self.act(i, action, now);
+                }
+            }
+            Request::NextLayout => self.keyboard.next_layout(),
+            Request::Quit => self.quit = true,
         }
         Ok(())
     }
@@ -430,14 +579,7 @@ impl<M: Memory> Desk<M> {
     /// is there already is dropped with it.
     fn title(&mut self, i: usize, at: usize, len: usize, text: &[u8]) {
         let w = &mut self.windows[i];
-        if at == 0 {
-            w.spelled.clear();
-        }
-        if at != w.spelled.len() || at >= len.max(1) || len > proto::TITLE_MAX {
-            return;
-        }
-        w.spelled.extend_from_slice(&text[..text.len().min(len - at)]);
-        if w.spelled.len() == len {
+        if gather(&mut w.spelled, at, len, text) {
             let title = String::from_utf8_lossy(&w.spelled);
             w.title = title.chars().filter(|c| !c.is_control()).collect();
             w.spelled = Vec::new();
@@ -452,7 +594,8 @@ impl<M: Memory> Desk<M> {
         let hung = w.client.is_some_and(|c| {
             self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.hung)
         });
-        let buttons = 1 + w.can_resize() as i32;
+        let can = Can { maximise: w.can_resize(), minimise: self.shell.is_some() };
+        let buttons = can.buttons();
         if hung {
             let title = format!("{} (not responding)", w.title);
             self.decor.letter(&mut w.label, &title, w.drawn.w, buttons);
@@ -473,31 +616,126 @@ impl<M: Memory> Desk<M> {
         // Around the middle, each a step further, so that all can be reached.
         let step = self.cascade % 8 * 48 - 96;
         self.cascade += 1;
-        let within = |pos: i32, size: i32, screen: i32| pos.min(screen - size).max(0);
+        let within = |pos: i32, size: i32, room: i32| pos.min(room - size).max(0);
+        let (work, whole) = (self.work(), h + paint::BAR);
         let place = paint::filling(Rect::new(
-            within((self.width - w) / 2 + step, w, self.width),
-            within((self.height - h - paint::BAR) / 2 + step, h + paint::BAR, self.height),
+            work.x + within((work.w - w) / 2 + step, w, work.w),
+            work.y + within((work.h - whole) / 2 + step, whole, work.h),
             w,
-            h + paint::BAR,
+            whole,
         ));
         let pid = self.client(client).map_or(0, |c| c.pid);
-        let mut new = Window::new(client, id, place);
+        self.number += 1;
+        let mut new = Window::new(client, id, self.number, place);
         let old = self.saved.iter().position(|s| s.pid == pid && s.surface == id);
-        let mut at = self.windows.len();
+        let mut at = self.top_of(0);
         if let Some(old) = old {
             let s = self.saved.remove(old);
             new.returns = Some(s.rank);
-            new.fill = s.fill;
+            (new.fill, new.minimised) = (s.fill, s.minimised);
             new.restore = s.restore;
             new.put(s.place);
             if s.focused {
                 new.wants_focus = true;
             }
             // Under those that were above it.
-            let above = |w: &Window<M>| w.returns.is_none_or(|r| r > s.rank);
+            let above = |w: &Window<M>| !w.is_window() || w.returns.is_none_or(|r| r > s.rank);
             at = self.windows.iter().position(above).unwrap_or(at);
         }
         self.windows.insert(at, new);
+    }
+
+    /// Where a window has to be to lie on top of its layer.
+    fn top_of(&self, layer: u32) -> usize {
+        self.windows.iter().position(|w| w.layer() > layer).unwrap_or(self.windows.len())
+    }
+
+    /// The part of the screen that panels leave to the windows.
+    fn work(&self) -> Rect {
+        let mut r = self.screen();
+        for w in self.windows.iter().filter(|w| w.role == Some(Role::Panel) && w.there()) {
+            if w.place.y <= 0 {
+                r.cut_top(w.place.bottom());
+            } else {
+                r.cut_bottom(self.height - w.place.y);
+            }
+        }
+        r
+    }
+
+    /// The room for windows has changed: those that fill it still do.
+    fn refit(&mut self, now: u64) {
+        for i in 0..self.windows.len() {
+            let w = &self.windows[i];
+            let to = if w.fill == Fill::None { self.reachable(w.place) } else { self.place_for(w.fill) };
+            if w.is_window() && to != w.place {
+                let before = w.extent();
+                let w = &mut self.windows[i];
+                w.send(to, now);
+                let after = w.extent();
+                self.damage_screen(before);
+                self.damage_screen(after);
+                self.ask_size(i);
+                self.rearranged = true;
+            }
+        }
+    }
+
+    /// Make a surface a part of the shell, or move one that is.
+    fn place_role(&mut self, i: usize, role: Role, x: i32, y: i32, now: u64) {
+        let side = MAX_SIDE as i32;
+        let w = &mut self.windows[i];
+        let to = Rect::new(x.clamp(-side, side), y.clamp(-side, side), w.place.w, w.place.h);
+        if w.buffer.is_some() {
+            if w.is_window() {
+                return;
+            }
+            let before = w.extent();
+            w.send(to, now);
+            let after = w.extent();
+            self.damage_screen(before);
+            self.damage_screen(after);
+            return;
+        }
+        if w.is_window() {
+            self.cascade -= 1;
+        }
+        let mut w = self.windows.remove(i);
+        w.role = Some(role);
+        w.put(to);
+        self.windows.insert(self.top_of(role as u32), w);
+    }
+
+    fn act(&mut self, i: usize, action: proto::Action, now: u64) {
+        let Some(client) = self.windows[i].client else { return };
+        let name = (client, self.windows[i].id);
+        match action {
+            proto::Action::Activate => self.choose(name, now),
+            proto::Action::Minimise => self.minimise(i, now),
+            proto::Action::Close => self.close(name, now),
+            proto::Action::Maximise => self.toggle(i, now),
+        }
+        self.look_under_pointer(now);
+    }
+
+    /// Put a window away: behind all others, and out of sight.
+    fn minimise(&mut self, i: usize, now: u64) {
+        let mut w = self.windows.remove(i);
+        w.minimise(true, now);
+        let name = w.client.map(|c| (c, w.id));
+        self.damage_screen(w.extent());
+        self.windows.insert(0, w);
+        self.rearranged = true;
+        if self.focus == name {
+            self.focus_top(now);
+        }
+        self.look_under_pointer(now);
+    }
+
+    /// The keyboard is for the window on top.
+    fn focus_top(&mut self, now: u64) {
+        let next = self.windows.iter().rev().find(|w| w.live() && w.is_window());
+        self.set_focus(next.and_then(|w| Some((w.client?, w.id))), now);
     }
 
     fn remove_window(&mut self, i: usize, now: u64) {
@@ -507,8 +745,12 @@ impl<M: Memory> Desk<M> {
         let Some(client) = w.client else { return };
         let name = Some((client, w.id));
         w.last = last;
+        if w.told.is_some() {
+            self.gone.push(w.number);
+        }
+        let panel = w.role == Some(Role::Panel);
         let buffer = w.buffer.as_ref().map(|b| b.id);
-        if buffer.is_some() {
+        if buffer.is_some() && !w.is_away() {
             w.vanish(now);
             let extent = w.extent();
             self.damage_screen(extent);
@@ -538,9 +780,10 @@ impl<M: Memory> Desk<M> {
         if self.focus == name {
             self.focus = None;
             self.delivered = KeySet::default();
-            let next = self.windows.iter().rev().find(|w| w.live());
-            let next = next.and_then(|w| Some((w.client?, w.id)));
-            self.set_focus(next, now);
+            self.focus_top(now);
+        }
+        if panel {
+            self.refit(now);
         }
         self.look_under_pointer(now);
     }
@@ -595,7 +838,12 @@ impl<M: Memory> Desk<M> {
         self.ask_size(i);
         if first {
             self.rearranged = true;
-            if !returns || wants_focus {
+            let role = self.windows[i].role;
+            if role == Some(Role::Panel) {
+                self.refit(now);
+            }
+            let takes = role.is_none() || role == Some(Role::Menu);
+            if takes && (!returns || wants_focus) && !self.windows[i].minimised {
                 self.set_focus(Some((client, id)), now);
             }
         }
@@ -626,26 +874,36 @@ impl<M: Memory> Desk<M> {
 
     fn raise(&mut self, name: Name) {
         let Some(i) = self.find(name) else { return };
-        if i + 1 < self.windows.len() {
+        let layer = self.windows[i].layer();
+        if i + 1 < self.top_of(layer) {
             let w = self.windows.remove(i);
             self.damage_screen(w.extent());
-            self.windows.push(w);
+            self.windows.insert(self.top_of(layer), w);
             self.rearranged = true;
         }
     }
 
     /// Up, and the keyboard is its.
     fn choose(&mut self, name: Name, now: u64) {
+        let Some(i) = self.find(name) else { return };
+        if matches!(self.windows[i].role, Some(Role::Panel | Role::Note)) {
+            return;
+        }
+        if self.windows[i].minimised {
+            self.windows[i].minimise(false, now);
+            self.rearranged = true;
+        }
         self.raise(name);
         self.set_focus(Some(name), now);
     }
 
     fn place_for(&self, fill: Fill) -> Rect {
-        let half = self.width / 2;
+        let mut work = self.work();
+        let left = work.w / 2;
         paint::filling(match fill {
-            Fill::Left => Rect::new(0, 0, half, self.height),
-            Fill::Right => Rect::new(half, 0, self.width - half, self.height),
-            _ => self.screen(),
+            Fill::Left => work.cut_left(left),
+            Fill::Right => work.cut_right(work.w - left),
+            _ => work,
         })
     }
 
@@ -658,7 +916,11 @@ impl<M: Memory> Desk<M> {
     fn can_resize(&self, i: usize) -> bool {
         let w = &self.windows[i];
         let minor = w.client.and_then(|c| self.clients.get(c)?.as_ref()).map_or(0, |c| c.minor);
-        minor >= 1 && w.can_resize()
+        minor >= 1 && w.is_window() && w.can_resize()
+    }
+
+    fn can(&self, i: usize) -> Can {
+        Can { maximise: self.can_resize(i), minimise: self.shell.is_some() }
     }
 
     /// Fill the screen or a side of it, or go back to where it was.
@@ -755,7 +1017,7 @@ impl<M: Memory> Desk<M> {
         self.ask_size(i);
         // The pointer against a side of the screen: that side is meant.
         let zone = match () {
-            _ if self.y <= 0 => Fill::Screen,
+            _ if self.y <= self.work().y => Fill::Screen,
             _ if self.x <= 0 => Fill::Left,
             _ if self.x >= self.width - 1 => Fill::Right,
             _ => Fill::None,
@@ -782,7 +1044,9 @@ impl<M: Memory> Desk<M> {
     /// Never where it could not be taken hold of again.
     fn reachable(&self, p: Rect) -> Rect {
         let x = p.x.clamp(REACHABLE - p.w, (self.width - REACHABLE).max(REACHABLE - p.w));
-        let y = p.y.clamp(paint::BAR, (self.height - 8).max(paint::BAR));
+        let work = self.work();
+        let top = work.y + paint::BAR;
+        let y = p.y.clamp(top, (work.bottom() - 8).max(top));
         Rect::new(x, y, p.w, p.h)
     }
 
@@ -819,7 +1083,7 @@ impl<M: Memory> Desk<M> {
             }
         };
         // The bar stays on the screen, whichever way it is pulled.
-        let top = if sides & TOP != 0 { dy.max(paint::BAR - p.y) } else { dy };
+        let top = if sides & TOP != 0 { dy.max(self.work().y + paint::BAR - p.y) } else { dy };
         let (w, h) = (p.w + grow(dx, LEFT, RIGHT), p.h + grow(top, TOP, BOTTOM));
         let (w, h) = self.windows[i].allowed(w.min(MAX_SIDE as i32), h.min(MAX_SIDE as i32));
         let x = if sides & LEFT != 0 { p.right() - w } else { p.x };
@@ -868,13 +1132,21 @@ impl<M: Memory> Desk<M> {
     fn take_hold(&mut self, time: u64, button: u32) {
         self.grab = Grab::Ground;
         let last = self.click.take();
-        let Some((i, part)) = self.under() else { return };
+        self.keyboard.use_mods();
+        let Some((i, part)) = self.under() else {
+            // Beside a menu: it loses the keyboard, and goes.
+            let menu = self.focus.and_then(|n| self.find(n)).filter(|i| !self.windows[*i].is_window());
+            return if menu.is_some() { self.focus_top(time) };
+        };
         let w = &self.windows[i];
         let Some(client) = w.client else { return };
         let name = (client, w.id);
         let place = w.place;
         self.choose(name, time);
         let Some(i) = self.find(name) else { return };
+        if !self.windows[i].is_window() {
+            return self.grab = Grab::Client;
+        }
         let from = (self.x, self.y);
         let grip = Grab::Move { name, from, place, loose: false };
         if self.keyboard.mods() & mods::SUPER != 0 {
@@ -925,6 +1197,7 @@ impl<M: Memory> Desk<M> {
                     match (b, self.find(name)) {
                         (Button::Close, _) => self.close(name, time),
                         (Button::Maximise, Some(i)) => self.toggle(i, time),
+                        (Button::Minimise, Some(i)) => self.minimise(i, time),
                         _ => {}
                     }
                 }
@@ -952,12 +1225,16 @@ impl<M: Memory> Desk<M> {
     fn under(&self) -> Option<(usize, Part)> {
         let (x, y) = (self.x, self.y);
         for (i, w) in self.windows.iter().enumerate().rev().filter(|(_, w)| w.live()) {
-            let (p, o) = (w.place, paint::outer(w.place, w.fill != Fill::None));
+            let frame = if w.fill == Fill::None { Frame::Window } else { Frame::Flat };
+            let (p, o) = (w.place, paint::outer(w.place, frame));
             if p.has(x, y) {
                 return Some((i, Part::Content));
             }
+            if !w.is_window() {
+                continue;
+            }
             let can = self.can_resize(i);
-            if let Some(b) = paint::button_at(p, can, x, y).filter(|_| y >= o.y + LIP) {
+            if let Some(b) = paint::button_at(p, self.can(i), x, y).filter(|_| y >= o.y + LIP) {
                 return Some((i, Part::Button(b)));
             }
             if can && w.fill == Fill::None {
@@ -1045,7 +1322,11 @@ impl<M: Memory> Desk<M> {
             // The frame and the shadow, not the content.
             let w = &self.windows[i];
             let (content, extent) = (w.drawn, w.extent());
-            let inside = Rect::new(content.x, content.y, content.w, content.h - CORNER);
+            let mut inside = Rect::new(content.x, content.y, content.w, content.h - CORNER);
+            if !w.is_window() {
+                // It has no bar: its corners are the content's.
+                inside.cut_top(CORNER);
+            }
             for r in paint::around(extent, inside) {
                 self.damage_screen(r);
             }
@@ -1063,14 +1344,22 @@ impl<M: Memory> Desk<M> {
             return Command::None;
         }
         let mods = self.keyboard.mods();
-        if mods & mods::ALT == 0 {
-            self.cycle = None;
+        if mods & mods::ALT == 0 && self.cycle.take().is_some() {
+            self.tell_shell(Event::Switch { window: 0 });
+        }
+        if self.keyboard.is_tap() {
+            self.tell_shell(Event::ShellKey { time, key: KEY_PAGE | key as u32, mods });
         }
         const WAY_OUT: u32 = mods::CTRL | mods::ALT;
         if pressed && key == usage::BACKSPACE && mods & WAY_OUT == WAY_OUT {
             return Command::Quit;
         }
         if pressed && self.shortcut(time, key, mods) {
+            return Command::None;
+        }
+        let others = mods & (mods::CTRL | mods::ALT | mods::SUPER);
+        if pressed && others == mods::SUPER && self.shell.is_some() && key < usage::LEFT_CTRL {
+            self.tell_shell(Event::ShellKey { time, key: KEY_PAGE | key as u32, mods });
             return Command::None;
         }
         if let Some((client, surface)) = self.focus {
@@ -1082,6 +1371,12 @@ impl<M: Memory> Desk<M> {
             }
         }
         Command::None
+    }
+
+    fn tell_shell(&mut self, e: Event) {
+        if let Some(shell) = self.shell {
+            self.tell(shell, e);
+        }
     }
 
     /// The keys that are about windows.  True: nobody else hears of it.
@@ -1096,13 +1391,18 @@ impl<M: Memory> Desk<M> {
             return true;
         }
         let Some(name) = self.focus else { return false };
-        let Some(i) = self.find(name) else { return false };
+        let Some(i) = self.find(name).filter(|i| self.windows[*i].is_window()) else { return false };
         if held == mods::ALT && key == usage::F4 {
             self.close(name, time);
             return true;
         }
         if held != mods::SUPER {
             return false;
+        }
+        let down = key == usage::DOWN && self.windows[i].fill == Fill::None;
+        if (down || key == usage::M) && self.shell.is_some() {
+            self.minimise(i, time);
+            return true;
         }
         let fill = match (key, self.windows[i].fill) {
             (usage::UP, _) => Fill::Screen,
@@ -1119,15 +1419,22 @@ impl<M: Memory> Desk<M> {
 
     /// Alt-Tab: the one used before this, then the one before that.
     fn next_window(&mut self, time: u64, back: bool) {
-        let live = self.windows.iter().rev().filter(|w| w.live());
+        let live = self.windows.iter().rev().filter(|w| w.there() && w.is_window());
         let all: Vec<Name> = live.filter_map(|w| Some((w.client?, w.id))).collect();
         if all.is_empty() {
             return;
         }
-        let known = |(order, _): &(Vec<Name>, usize)| {
+        let known = |(order, ..): &(Vec<Name>, usize, bool)| {
             order.len() == all.len() && order.iter().all(|n| all.contains(n))
         };
-        let (order, at) = self.cycle.take().filter(known).unwrap_or((all, 0));
+        let begun = self.cycle.take().filter(known);
+        // With none of them in front, the first is the one to go to first.
+        let first = if self.focus == Some(all[0]) { 0 } else { all.len() - 1 };
+        let first = if back && first != 0 { 0 } else { first };
+        let (order, at, put_away) = begun.unwrap_or((all, first, false));
+        if let Some(i) = self.find(order[at]).filter(|_| put_away) {
+            self.minimise(i, time);
+        }
         let n = order.len();
         let at = if back { at + n - 1 } else { at + 1 } % n;
         // What was brought up on the way goes back to its place.
@@ -1135,7 +1442,10 @@ impl<M: Memory> Desk<M> {
             self.raise(*name);
         }
         let name = order[at];
-        self.cycle = Some((order, at));
+        let there = self.find(name).map(|i| (self.windows[i].number, self.windows[i].minimised));
+        let (number, away) = there.unwrap_or_default();
+        self.cycle = Some((order, at, away));
+        self.tell_shell(Event::Switch { window: number });
         self.choose(name, time);
         self.look_under_pointer(time);
     }
@@ -1215,7 +1525,7 @@ impl<M: Memory> Desk<M> {
         if !std::mem::take(&mut self.rearranged) {
             return None;
         }
-        let live = self.windows.iter().filter(|w| w.live()).enumerate();
+        let live = self.windows.iter().filter(|w| w.there() && w.is_window()).enumerate();
         let mut all: Vec<Saved> = live
             .filter_map(|(rank, w)| {
                 let client = w.client?;
@@ -1225,6 +1535,7 @@ impl<M: Memory> Desk<M> {
                     rank: rank as u32,
                     fill: w.fill,
                     focused: self.focus == Some((client, w.id)),
+                    minimised: w.minimised,
                     place: w.place,
                     restore: if w.fill == Fill::None { w.place } else { w.restore },
                 })
@@ -1301,7 +1612,7 @@ impl<M: Memory> Desk<M> {
     /// that changes nothing.
     pub fn wants_frame(&self) -> bool {
         !self.damage.is_empty()
-            || self.windows.iter().any(|w| w.commit.is_some_and(|c| c.frame == 0))
+            || self.windows.iter().any(|w| !w.minimised && w.commit.is_some_and(|c| c.frame == 0))
     }
 
     /// Draw what has changed into the frame that is on the screen, and say
@@ -1313,7 +1624,9 @@ impl<M: Memory> Desk<M> {
             self.compose_rect(canvas, *r, &looks);
         }
         drop(looks);
-        for c in self.windows.iter_mut().filter_map(|w| w.commit.as_mut()) {
+        // One that nobody sees waits until somebody does.
+        let seen = self.windows.iter_mut().filter(|w| !w.minimised);
+        for c in seen.filter_map(|w| w.commit.as_mut()) {
             if c.frame == 0 {
                 c.frame = frame;
             }
@@ -1329,11 +1642,11 @@ impl<M: Memory> Desk<M> {
             image: w.buffer.as_ref().map(|b| b.image()),
             content: w.drawn,
             label: &w.label,
-            flat: w.flat(),
+            frame: w.frame(),
             active: if name.is_some() { self.focus == name } else { w.last.0 },
             hung: hung || w.last.1,
             maximised: w.fill == Fill::Screen,
-            can_maximise: w.can_resize(),
+            can: Can { maximise: w.can_resize(), minimise: self.shell.is_some() },
             hot: hot.map(|b| (b, matches!(self.grab, Grab::Button(..)))),
             opacity: if w.buffer.is_some() { w.opacity } else { 0 },
         }
@@ -1360,15 +1673,16 @@ impl<M: Memory> Desk<M> {
             canvas.draw(&self.decor.background.image(), 0, 0, r);
         }
         let above = bottom.unwrap_or(0);
+        let hand = self.windows.iter().rposition(Window::is_window);
+        if hand.is_none() {
+            self.compose_zone(canvas, r);
+        }
         for (i, l) in looks.iter().enumerate().skip(above) {
             // The light lies under the window that the hand holds.
-            if i + 1 == looks.len() {
+            if Some(i) == hand {
                 self.compose_zone(canvas, r);
             }
             self.decor.window(canvas, l, r);
-        }
-        if looks.is_empty() {
-            self.compose_zone(canvas, r);
         }
         if self.cursor_shown {
             let at = self.cursor_place();
@@ -1463,14 +1777,14 @@ mod tests {
             let all = Rect::new(0, 0, W, H);
             let desk = &self.desk;
             canvas.draw(&desk.decor.background.image(), 0, 0, all);
+            if !desk.windows.iter().any(Window::is_window) {
+                desk.compose_zone(&mut canvas, all);
+            }
             for (i, w) in desk.windows.iter().enumerate() {
-                if i + 1 == desk.windows.len() {
+                if Some(i) == desk.windows.iter().rposition(Window::is_window) {
                     desk.compose_zone(&mut canvas, all);
                 }
                 desk.decor.window(&mut canvas, &desk.look(w), all);
-            }
-            if desk.windows.is_empty() {
-                desk.compose_zone(&mut canvas, all);
             }
             let at = desk.cursor_place();
             canvas.draw(&desk.cursor().0.image(), at.x, at.y, all);
@@ -1871,7 +2185,7 @@ mod tests {
         assert_eq!(s.desk.windows[0].title, title);
         s.show();
         s.events(a);
-        let b = paint::button(s.at(a), Button::Close, true);
+        let b = paint::button(s.at(a), Button::Close, Can::default());
         let middle = (b.x + b.w / 2, b.y + b.h / 2);
         // Let go beside it: nothing.
         s.pull(1, middle, (10, 10));
@@ -1954,6 +2268,206 @@ mod tests {
         assert_eq!(t.desk.saved, []);
     }
 
+    impl Stand {
+        /// The shell with a panel 40 high below: surface 1, buffer 1.
+        fn shell(&mut self) -> ClientId {
+            let c = self.desk.connect(PID + 7);
+            self.ask(c, Request::Hello { magic: proto::MAGIC, major: 1, minor: 2 }).unwrap();
+            self.ask(c, Request::Shell).unwrap();
+            self.part(c, 1, Role::Panel, Rect::new(0, H - 40, W, 40));
+            c
+        }
+
+        fn part(&mut self, c: ClientId, id: u32, role: Role, r: Rect) {
+            let (width, height) = (r.w as u32, r.h as u32);
+            self.ask(c, Request::CreateSurface { surface: id, width, height }).unwrap();
+            self.ask(c, Request::Place { surface: id, role, x: r.x, y: r.y }).unwrap();
+            self.buffer(c, id, width, height, FORMAT_ARGB8888);
+            self.ask(c, Request::Commit { surface: id, buffer: id, seq: 1, resize: 0 }).unwrap();
+            self.settle();
+        }
+
+        fn news(&mut self, c: ClientId) -> Vec<Event> {
+            self.desk.brief();
+            self.events(c)
+        }
+
+        fn tap(&mut self, held: u16, key: u16) {
+            for (k, p) in [(held, true), (key, true), (key, false), (held, false)] {
+                self.desk.key(self.now, k, p);
+            }
+            self.settle();
+        }
+
+        fn active(&self) -> Option<ClientId> {
+            self.desk.focus.map(|f| f.0)
+        }
+    }
+
+    #[test]
+    fn the_panel_keeps_its_place() {
+        let mut s = Stand::new();
+        let a = s.window(200, 150, FORMAT_XRGB8888);
+        s.desk.set_fill(0, Fill::Screen, s.now);
+        s.settle();
+        assert_eq!(s.at(a).bottom(), H);
+        let shell = s.shell();
+        assert_eq!((s.at(a).bottom(), s.active()), (H - 40, Some(a)), "and no keyboard for it");
+        s.obey(a, 2);
+        s.settle();
+        // It is above, whatever is clicked, and is not to be dragged about.
+        let b = s.window(300, 390, FORMAT_XRGB8888);
+        assert!(s.at(b).bottom() <= H - 40);
+        s.pull(1, (s.at(b).x + 40, s.at(b).y - 9), (300, H - 60));
+        assert_eq!(s.top(), shell);
+        s.events(shell);
+        s.desk.key(9, 0xe3, true);
+        s.pull(1, (30, H - 20), (90, 90));
+        s.desk.key(9, 0xe3, false);
+        assert_eq!((s.at(shell), s.active()), (Rect::new(0, H - 40, W, 40), Some(b)));
+        assert!(s.events(shell).iter().any(|e| matches!(e, Event::Button { pressed: true, .. })));
+        s.desk.disconnect(shell, s.now);
+        s.settle();
+        assert_eq!(s.at(a).bottom(), H);
+    }
+
+    #[test]
+    fn windows_are_put_away_and_come_back() {
+        let mut s = Stand::new();
+        let a = s.window(200, 150, FORMAT_XRGB8888);
+        let b = s.window(200, 150, FORMAT_XRGB8888);
+        s.tap(0xe3, usage::M);
+        assert!(!s.desk.windows[1].minimised, "nothing would bring it back");
+        let shell = s.shell();
+        let news = s.news(shell);
+        let number = |n: usize| s.desk.windows[n].number;
+        let (na, nb) = (number(0), number(1));
+        let window = |window, state| Event::Window { window, pid: PID, state };
+        assert!(news.contains(&window(na, 0)) && news.contains(&window(nb, state::ACTIVE)));
+        assert!(news.contains(&Event::Locks { mods: 0 }));
+        assert_eq!(s.news(shell), []);
+
+        s.tap(0xe3, usage::M);
+        assert_eq!(s.active(), Some(a));
+        assert_eq!(s.desk.windows[0].extent(), Rect::default());
+        assert_eq!(s.news(shell), [window(nb, state::MINIMISED), window(na, state::ACTIVE)]);
+        // It draws: nobody sees it, and it is told when somebody does.
+        s.show();
+        s.desk.shown(s.n, 1, 1);
+        s.events(b);
+        s.ask(b, Request::Commit { surface: 1, buffer: 1, seq: 77, resize: 0 }).unwrap();
+        assert!(!s.desk.wants_frame());
+        let act = |window, action| Request::Act { window, action };
+        s.ask(shell, act(nb, proto::Action::Activate)).unwrap();
+        s.settle();
+        s.desk.shown(s.n, 1, 1);
+        assert_eq!(s.active(), Some(b));
+        assert!(s.events(b).iter().any(|e| matches!(e, Event::Shown { seq: 77, .. })));
+
+        // The button in the bar, and Alt-Tab, which only looks at a.
+        let at = paint::button(s.at(a), Button::Minimise, Can { maximise: true, minimise: true });
+        s.ask(shell, act(na, proto::Action::Activate)).unwrap();
+        s.pull(1, (at.x + 9, at.y + 9), (at.x + 9, at.y + 9));
+        s.settle();
+        assert!(s.desk.windows[0].minimised && s.desk.windows[0].is(a, 1));
+        s.news(shell);
+        s.desk.key(9, 0xe2, true);
+        for (n, away) in [(na, false), (nb, true)] {
+            s.desk.key(9, usage::TAB, true);
+            s.desk.key(9, usage::TAB, false);
+            s.settle();
+            assert!(s.events(shell).contains(&Event::Switch { window: n }));
+            let a = s.desk.find((a, 1)).unwrap();
+            assert_eq!(s.desk.windows[a].minimised, away);
+        }
+        s.desk.key(9, 0xe2, false);
+        assert_eq!(s.events(shell), [Event::Switch { window: 0 }]);
+
+        s.ask(shell, act(na, proto::Action::Close)).unwrap();
+        s.ask(shell, act(999, proto::Action::Close)).unwrap();
+        assert!(s.events(a).contains(&Event::Close { surface: 1 }));
+        s.desk.disconnect(a, s.now);
+        assert!(s.news(shell).contains(&Event::WindowGone { window: na }));
+        s.settle();
+    }
+
+    #[test]
+    fn the_menu_has_the_keyboard_until_a_click_elsewhere() {
+        let mut s = Stand::new();
+        let shell = s.shell();
+        let a = s.window(200, 150, FORMAT_XRGB8888);
+        s.events(shell);
+        s.desk.key(9, 0xe3, true);
+        s.desk.key(9, 0xe3, false);
+        let tap = Event::ShellKey { time: 9, key: KEY_PAGE | 0xe3, mods: 0 };
+        assert_eq!(s.events(shell), [tap]);
+        for beside in [(630, 5), (s.at(a).right() - 3, s.at(a).y + 5)] {
+            s.part(shell, 2, Role::Menu, Rect::new(4, H - 344, 200, 300));
+            assert_eq!(s.active(), Some(shell));
+            s.part(shell, 3, Role::Note, Rect::new(W - 210, 10, 200, 80));
+            assert_eq!(s.active(), Some(shell), "a note takes nothing");
+            s.go(W - 100, 50);
+            s.press(1, true);
+            s.press(1, false);
+            assert_eq!(s.active(), Some(shell));
+            s.go(beside.0, beside.1);
+            s.press(1, true);
+            s.press(1, false);
+            assert_eq!(s.active(), Some(a));
+            let e = s.events(shell);
+            assert!(e.iter().any(|e| matches!(e, Event::Focus { surface: 2, gained: false, .. })));
+            // A note moves out of another's way, and all of it goes.
+            s.ask(shell, Request::Place { surface: 3, role: Role::Note, x: 300, y: 100 }).unwrap();
+            s.settle();
+            for id in [2, 3] {
+                s.ask(shell, Request::DestroySurface { surface: id }).unwrap();
+                s.ask(shell, Request::DestroyBuffer { buffer: id }).unwrap();
+            }
+            s.settle();
+        }
+        // Keys with Super are for the shell if the server has no use for them.
+        s.events(a);
+        s.tap(0xe3, 0x28);
+        let key = |e: &Event| matches!(e, Event::ShellKey { key: 0x7_0028, mods: mods::SUPER, .. });
+        assert!(s.events(shell).iter().any(key));
+        assert!(!s.events(a).iter().any(|e| matches!(e, Event::Key { key: 0x7_0028, .. })));
+    }
+
+    #[test]
+    fn there_is_one_shell_and_it_hears_what_programs_tell() {
+        let mut s = Stand::new();
+        let shell = s.shell();
+        let a = s.window(200, 150, FORMAT_XRGB8888);
+        s.news(shell);
+        let text = "Готово\nФайлы скопированы".as_bytes();
+        for (at, piece) in pieces(text) {
+            s.ask(a, Request::Tell { at, len: text.len() as u32, text: piece }).unwrap();
+        }
+        let mut heard = Vec::new();
+        for e in s.events(shell) {
+            if let Event::Told { pid: PID, at, len, text } = e {
+                gather(&mut heard, at as usize, len as usize, &text);
+            }
+        }
+        assert_eq!(heard, text);
+        assert_eq!(s.ask(a, Request::Shell), Err(Fault::Shell));
+        assert_eq!(s.ask(a, Request::Quit), Err(Fault::Shell));
+        assert!(!s.desk.quits());
+        s.ask(shell, Request::NextLayout).unwrap();
+        assert!(s.news(shell).contains(&Event::Locks { mods: mods::SECOND_LAYOUT }));
+        // One that does not answer is made way for.
+        s.now += ASK;
+        s.go(30, H - 10);
+        s.press(1, true);
+        s.show_at(s.now + PATIENCE);
+        assert_eq!(s.desk.take_doomed(), Some(shell));
+        s.desk.disconnect(shell, s.now);
+        s.press(1, false);
+        let shell = s.shell();
+        s.ask(shell, Request::Quit).unwrap();
+        assert!(s.desk.quits());
+    }
+
     /// Anything, in any order, by a dice: no panic, and every frame is what
     /// it would be if all of it were drawn.
     #[test]
@@ -1966,8 +2480,37 @@ mod tests {
         let mut s = Stand::new();
         let mut clients = Vec::new();
         let mut id = 100;
-        for _ in 0..if cfg!(debug_assertions) { 600 } else { 6000 } {
-            match dice(14) {
+        let mut shell = None;
+        for _ in 0..if cfg!(debug_assertions) { 900 } else { 9000 } {
+            match dice(17) {
+                14 => match shell {
+                    None => shell = Some(s.shell()),
+                    Some(c) if dice(4) == 0 => {
+                        s.desk.disconnect(c, s.now);
+                        shell = None;
+                    }
+                    Some(c) => {
+                        let id = 2 + dice(3);
+                        let role = [Role::Menu, Role::Note][id as usize % 2];
+                        let r = Rect::new(dice(500) as i32, dice(300) as i32 - 20, 170, 90);
+                        if s.desk.find((c, id)).is_none() {
+                            s.part(c, id, role, r);
+                        } else if dice(2) == 0 {
+                            s.ask(c, Request::Place { surface: id, role, x: r.x, y: r.y }).unwrap();
+                        } else {
+                            s.ask(c, Request::DestroySurface { surface: id }).unwrap();
+                            s.ask(c, Request::DestroyBuffer { buffer: id }).unwrap();
+                        }
+                    }
+                },
+                15 if shell.is_some() => {
+                    let c = shell.unwrap();
+                    use proto::Action::*;
+                    let action = [Activate, Minimise, Minimise, Maximise][dice(4) as usize];
+                    let window = s.desk.number.saturating_sub(dice(12));
+                    s.ask(c, Request::Act { window, action }).unwrap();
+                    s.news(c);
+                }
                 0 if clients.len() < 5 => {
                     let format = if dice(3) == 0 { FORMAT_ARGB8888 } else { FORMAT_XRGB8888 };
                     let c = s.desk.connect(PID);

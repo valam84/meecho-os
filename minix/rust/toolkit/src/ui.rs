@@ -123,6 +123,7 @@ pub struct Ui {
     shown: Vec<Op>,
     clipboard: String,
     quit: bool,
+    ground: u32,
 }
 
 impl Default for Ui {
@@ -148,6 +149,7 @@ impl Default for Ui {
             shown: Vec::new(),
             clipboard: String::new(),
             quit: false,
+            ground: theme::BACK,
         }
     }
 }
@@ -161,7 +163,8 @@ impl Ui {
         (self.current, self.clip, self.opacity) = (0, self.area(), 255);
         self.order.clear();
         self.active_seen = false;
-        self.fill(self.area(), theme::BACK);
+        let area = self.area();
+        self.put(area, area, Shape::Ground(self.ground));
         f(self);
 
         if !self.active_seen || input.released == Some(1) {
@@ -231,6 +234,12 @@ impl Ui {
 
     pub fn wake_at(&mut self, time: u64) {
         self.wake = Some(self.wake.map_or(time, |w| w.min(time)));
+    }
+
+    /// What everything stands on, premultiplied: of a picture with alpha it
+    /// need not be opaque.
+    pub fn set_ground(&mut self, color: u32) {
+        self.ground = color;
     }
 
     /// The program ends after this pass.

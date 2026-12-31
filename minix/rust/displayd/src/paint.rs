@@ -216,8 +216,8 @@ impl Decor {
         let square = |x: f32, y: f32, cx: f32, cy: f32, h: f32| {
             round_rect(x, y, cx, cy, h, h, 1.5).abs() - 0.6
         };
-        let font = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
-        let font = Font::parse(font.to_vec()).expect("Inter is a font");
+        let font: &[u8] = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
+        let font = Font::parse(font).expect("Inter is a font");
         Decor {
             glass: glass(&background),
             background,

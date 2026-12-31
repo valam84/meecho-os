@@ -25,6 +25,8 @@ pub enum Style {
 /// with the opacity above them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Shape {
+    /// What is under everything: it replaces what is there, clear or not.
+    Ground(u32),
     Fill(u32),
     Round { radius: i32, color: u32 },
     Ring { radius: i32, color: u32 },
@@ -144,8 +146,8 @@ const CODE: &[u8] =
 
 impl Default for Painter {
     fn default() -> Painter {
-        let face = |file: &[u8], size| {
-            Face::new(Font::parse(file.to_vec()).expect("a font of ours"), size)
+        let face = |file: &'static [u8], size| {
+            Face::new(Font::parse(file).expect("a font of ours"), size)
         };
         let half = SHADOW as f32 / 2.0;
         let shadow = (0..SHADOW * SHADOW)
@@ -185,6 +187,7 @@ impl Painter {
             }
             let p = op.place;
             match &op.shape {
+                Shape::Ground(color) => c.fill(p.intersect(&clip), *color),
                 Shape::Fill(color) if color >> 24 == 255 => c.fill(p.intersect(&clip), *color),
                 Shape::Fill(color) => c.wash(p.intersect(&clip), *color),
                 Shape::Round { radius, color } => round(c, p, clip, *radius, *color),

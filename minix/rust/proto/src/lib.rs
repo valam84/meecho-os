@@ -470,6 +470,22 @@ impl Event {
         }
     }
 
+    /// The surface that it is for, if it is for one.
+    pub fn surface(&self) -> Option<u32> {
+        match *self {
+            Event::Resize { surface, .. }
+            | Event::Shown { surface, .. }
+            | Event::Focus { surface, .. }
+            | Event::PointerMove { surface, .. }
+            | Event::PointerLeave { surface, .. }
+            | Event::Button { surface, .. }
+            | Event::Wheel { surface, .. }
+            | Event::Key { surface, .. }
+            | Event::Close { surface } => Some(surface),
+            _ => None,
+        }
+    }
+
     /// `None`: an event of a later version, to be passed over.
     pub fn decode(w: &Wire) -> Option<Event> {
         let Raw { kind, id, time, a } = Raw::get(w);

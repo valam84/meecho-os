@@ -163,3 +163,24 @@ fn layout_stays_in_points() {
         }
     }
 }
+
+#[test]
+fn closing_a_layer_restores_focus_without_another_event() {
+    for scale in SCALES {
+        let mut ui = Ui::at_scale(scale);
+        let size = (scale.px(400), scale.px(300));
+        let input = Input {
+            now: 1_000_000,
+            focused: true,
+            ..Input::default()
+        };
+        ui.pass(input, size, |ui| {
+            ui.layer("question", |_, _| {});
+        });
+        // The first frame without the dialog still belonged to it.
+        ui.pass(input, size, |ui| assert!(!ui.is_live()));
+        assert_eq!(ui.wake(), Some(input.now));
+        ui.pass(input, size, |ui| assert!(ui.is_live()));
+        assert_eq!(ui.wake(), None);
+    }
+}

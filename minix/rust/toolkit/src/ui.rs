@@ -193,7 +193,12 @@ impl Ui {
         self.top = self.layers.last().map_or(BASE, |l| l.id);
         let layers = &self.layers;
         self.focus.retain(|layer, _| layers.iter().any(|l| l.id == *layer));
-        if old_top == self.top {
+        if old_top != self.top {
+            // This pass drew focus and hover for the previous top layer.
+            // If release and Enter arrived in one frame, there may be no
+            // further event after a dialog closes. Redraw the exposed layer.
+            self.wake_at(input.now);
+        } else {
             let at = self.focus.get(&old_top).and_then(|f| self.order.iter().position(|o| o == f));
             if at.is_none() {
                 self.focus.remove(&old_top);

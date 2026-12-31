@@ -200,7 +200,7 @@ def steps(m):
 	u.same("end")
 	yield "the list: a click, arrows, Shift, End"
 
-	u.at(690, 63)
+	u.at(640, 63)		# inside Size even when the screen caps the width
 	u.click()
 	u.away()
 	u.same("sorted")

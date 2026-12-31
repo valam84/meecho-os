@@ -324,6 +324,11 @@ impl Ui {
         self.input.pointer
     }
 
+    /// The modifiers that are down, `mods`.
+    pub fn mods(&self) -> u32 {
+        self.input.mods
+    }
+
     /// The wheel over `r`, for one that does not `scroll`: pixels down.
     pub fn wheel(&mut self, r: Rect) -> i32 {
         let over = self.listens() && self.pointer().is_some_and(|(x, y)| r.has(x, y));

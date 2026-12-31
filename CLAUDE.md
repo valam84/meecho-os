@@ -152,7 +152,8 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   `qemu-files.py`, `qemu-files-window.py`.
 - **Стол — команда `desktop` после входа**: `displayd` и `shell`
   (`minix/rust/shell`: панель, меню, список окон, уведомления) и терминал
-  `term`. Оболочка — отдельный процесс, протокол minor 2 (роли `Panel`,
+  `term`; редактор — `edit [ФАЙЛ]` (стенд `qemu-edit.py`). Оболочка —
+  отдельный процесс, протокол minor 2 (роли `Panel`,
   `Menu`, `Note`); кольцо Alt-Tab ведёт сервер. Новая программа в меню —
   строка в `shell/src/apps.rs`, каталог — в `port/build-rust.sh`, `Makefile`
   и `proto` ramdisk. Уведомление из шелла — `shell notify ТЕКСТ`. Журнал —

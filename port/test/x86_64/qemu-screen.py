@@ -79,7 +79,7 @@ def load_font():
 GLYPHS = load_font()
 
 KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", "/": "slash",
-    ".": "dot", ",": "comma", ";": "semicolon", "'": "apostrophe",
+    "\t": "tab", ".": "dot", ",": "comma", ";": "semicolon", "'": "apostrophe",
     "\\": "backslash", "`": "grave_accent", "[": "bracket_left",
     "]": "bracket_right"}
 SHIFTED = dict(zip('_+?><:"|~{}!@#$%^&*()', '-=/.,;\'\\`[]1234567890'))

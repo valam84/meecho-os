@@ -243,24 +243,42 @@ then
 		n=$((i + 1))
 	done
 
-	# The disk, when the root is on it or blkdrv= names a driver; without
+	# The disks, when the root is on one or blkdrv= names a driver; without
 	# either, a system started from a USB stick leaves the machine's own
-	# disks alone.  With no blkdrv= a SATA controller is tried first and
-	# virtio after it.  A driver that finds no device of its own says so
-	# and leaves.  -c: see above.
+	# disks alone.  With no blkdrv= SATA is tried first, then NVMe, then
+	# virtio.  The first controller that has a disk is /dev/c0d0 and on,
+	# the second /dev/c1d0 and on; one with nothing on it - a PC with an
+	# NVMe disk often has an idle SATA controller - does not count.  A
+	# driver that finds no device of its own says so and leaves.
+	# -c: see above.
 	if [ -z "$ramroot" ] || sysenv blkdrv >/dev/null
 	then
-		blkdrv="`sysenv blkdrv`" || blkdrv="ahci virtio_blk"
+		blkdrv="`sysenv blkdrv`" || blkdrv="ahci nvme virtio_blk"
 		disk=
+		c=0
 		for drv in $blkdrv
 		do
-			[ -z "$disk" ] && [ -x /service/$drv ] || continue
-			minix-service -c up /service/$drv -dev /dev/c0d0 \
-			    -label ${drv}_0 -args instance=0 2>/dev/null &&
-			    disk=$drv || :
+			[ $c -lt 2 ] && [ -x /service/$drv ] || continue
+			minix-service -c up /service/$drv -dev /dev/c${c}d0 \
+			    -label ${drv}_0 -args instance=0 2>/dev/null ||
+			    continue
+			found=
+			for d in 0 1 2 3 4 5 6 7
+			do
+				dd if=/dev/c${c}d$d of=/dev/null bs=4096 \
+				    count=1 2>/dev/null || continue
+				found="$found /dev/c${c}d$d"
+			done
+			if [ -z "$found" ]
+			then	minix-service down ${drv}_0 || :
+				continue
+			fi
+			echo "Disks, by $drv:$found"
+			disk=$drv
+			c=$((c + 1))
 		done
 		if [ -n "$disk" ]
-		then	echo "The disk is /dev/c0d0, by $disk"
+		then	:
 		elif [ -z "$ramroot" ]
 		then	no_disk_root "no disk: none of $blkdrv found one"
 		else	echo "WARNING: no disk from $blkdrv"

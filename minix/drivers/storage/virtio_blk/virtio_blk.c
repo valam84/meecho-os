@@ -154,7 +154,7 @@ virtio_blk_open(devminor_t minor, int access)
 		memset(part, 0, sizeof(part));
 		memset(subpart, 0, sizeof(subpart));
 		part[0].dv_size = blk_config.capacity * VIRTIO_BLK_BLOCK_SIZE;
-		partition(&virtio_blk_dtab, 0, P_PRIMARY, 0 /* ATAPI */);
+		partition_lba(&virtio_blk_dtab, 0, VIRTIO_BLK_BLOCK_SIZE);
 		blockdriver_mt_set_workers(0, VIRTIO_BLK_NUM_THREADS);
 	}
 
@@ -835,8 +835,11 @@ sef_cb_init_fresh(int type, sef_init_info_t *info)
 	}
 
 	/* Error path */
-	if (r == ENXIO)
-		panic("%s: No device found", name);
+	if (r == ENXIO) {
+		/* Not a failure: the machine has another kind of disk. */
+		dprintf(("no device"));
+		return r;
+	}
 
 	if (r == ENOMEM)
 		panic("%s: Not enough memory", name);

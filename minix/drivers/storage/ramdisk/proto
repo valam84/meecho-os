@@ -113,6 +113,7 @@ d--755 0 0
 		usb_kbd ---755 0 0 usb_kbd
 		usb_mouse ---755 0 0 usb_mouse
 		ahci ---755 0 0 ahci
+		nvme ---755 0 0 nvme
 		virtio_blk ---755 0 0 virtio_blk
 		random ---755 0 0 random
 		e1000 ---755 0 0 e1000

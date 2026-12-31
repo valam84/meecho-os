@@ -45,12 +45,24 @@
 //! back: a client connects again and makes its surfaces anew, under the same
 //! names, and they come back to their places.
 //!
-//! **The shell.**  One client may say that it is the `Shell`: the panel, the
+//! **The shell.**  Only the process started by the keeper may become the
+//! `Shell`. The server checks the socket credentials. The panel, the
 //! menu and the notes on the screen are its surfaces, which have no frame and
 //! which it puts where it likes (`Place`).  It hears of all windows (`Window`,
 //! `WindowTitle`, `WindowGone`), may do to them what the user can (`Act`), and
 //! gets the keys with Super that the server has no use for (`ShellKey`).
 //! Without a shell everything else works as it did.
+//!
+//! **The clipboard.**  The server keeps one text for all programs, `CLIP_MAX`
+//! bytes at most.  `Copy` gives it a new one, in a `memfd_create(2)` object
+//! sent along; `Paste` brings an empty object of the client's own, which the
+//! server writes the text into before it says `Pasted`.  Both need the user:
+//! the surface has the keyboard, and a key or a button has just been pressed
+//! for it.  A press is good for one `Copy` and one `Paste`.  Without that a
+//! `Copy` does nothing and a `Paste` gets no text; neither is a fault, for the
+//! user may have gone elsewhere meanwhile.  `Clip` tells the surface with the
+//! keyboard whether there is a text and that it is another one, not what it
+//! says.
 //!
 //! **Input.**  Events are for the surface they name and carry the time at
 //! which the device gave them.  The keyboard belongs to the surface that was
@@ -62,7 +74,10 @@
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MEEC");
 pub const MAJOR: u32 = 1;
 /// 1 has titles, limits, serials of sizes, `Ping`, `Close` and `Bye`.
-pub const MINOR: u32 = 2;
+/// 2 adds the shell. 3 authenticates it and limits resources per process.
+/// Neither changes the size of messages. Object names are connection-local.
+/// 4 adds the clipboard.
+pub const MINOR: u32 = 4;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -197,7 +212,7 @@ pub enum Request {
     /// two sizes are the same is never asked to change.
     Limits { surface: u32, min_width: u32, min_height: u32, max_width: u32, max_height: u32 },
     Pong { serial: u32 },
-    /// I am the shell.
+    /// Ask for the shell role. This request carries no proof of identity.
     Shell,
     /// What a surface of the shell is and where, before its first commit; and
     /// later, that it moves there.
@@ -211,7 +226,16 @@ pub enum Request {
     /// A piece of something for the user to know, as `Title` is: the first
     /// line is what it is about, the rest says more.  Any client may.
     Tell { at: u32, len: u32, text: [u8; TITLE_PIECE] },
+    /// The user has copied the text, UTF-8, at the start of the object whose
+    /// descriptor comes with this.
+    Copy { surface: u32, len: u32 },
+    /// The user wants the text here: `size` bytes that the server may write to
+    /// come with this.  Always answered with `Pasted`.
+    Paste { surface: u32, serial: u32, size: u32 },
 }
+
+/// The most bytes that the clipboard holds.
+pub const CLIP_MAX: usize = 1 << 20;
 
 /// Bytes of a title in one message, and the most it may have.
 pub const TITLE_PIECE: usize = 16;
@@ -261,6 +285,12 @@ pub enum Event {
     Switch { window: u32 },
     /// What a client's `Tell` said.
     Told { pid: i32, at: u32, len: u32, text: [u8; TITLE_PIECE] },
+
+    /// The number of the text in the clipboard; 0: there is none.
+    Clip { version: u32 },
+    /// So many bytes have been written for the `Paste` of this number: the
+    /// text `version`.  None if there is no text or it is not to be had now.
+    Pasted { serial: u32, len: u32, version: u32 },
 }
 
 struct Raw {
@@ -309,6 +339,8 @@ const ACT: u16 = 0x0d;
 const NEXT_LAYOUT: u16 = 0x0e;
 const QUIT: u16 = 0x0f;
 const TELL: u16 = 0x10;
+const COPY: u16 = 0x11;
+const PASTE: u16 = 0x12;
 
 const WELCOME: u16 = 0x81;
 const ERROR: u16 = 0x82;
@@ -332,6 +364,8 @@ const LOCKS: u16 = 0xa3;
 const SHELL_KEY: u16 = 0xa4;
 const SWITCH: u16 = 0xa5;
 const TOLD: u16 = 0xa6;
+const CLIP: u16 = 0xb0;
+const PASTED: u16 = 0xb1;
 
 /// A piece of text, and where it belongs.
 fn piece(kind: u16, id: u32, at: u32, len: u32, text: [u8; TITLE_PIECE]) -> Wire {
@@ -346,6 +380,14 @@ fn text_of(w: &Wire) -> [u8; TITLE_PIECE] {
 }
 
 impl Request {
+    /// These carry a descriptor each, with their first byte, and no other
+    /// request does.  A socket read may end part way through the kind: every
+    /// kind below 256 is told by its first byte.
+    pub fn carries_fd(bytes: &[u8]) -> bool {
+        let is = |kind: u16| kind.to_le_bytes().starts_with(&bytes[..bytes.len().min(2)]);
+        !bytes.is_empty() && [CREATE_BUFFER, COPY, PASTE].into_iter().any(is)
+    }
+
     pub fn encode(&self) -> Wire {
         let raw = |kind, id, time, a| Raw { kind, id, time, a }.put();
         match *self {
@@ -383,6 +425,10 @@ impl Request {
             Request::NextLayout => raw(NEXT_LAYOUT, 0, 0, [0; 4]),
             Request::Quit => raw(QUIT, 0, 0, [0; 4]),
             Request::Tell { at, len, text } => piece(TELL, 0, at, len, text),
+            Request::Copy { surface, len } => raw(COPY, surface, 0, [len as i32, 0, 0, 0]),
+            Request::Paste { surface, serial, size } => {
+                raw(PASTE, surface, 0, [serial as i32, size as i32, 0, 0])
+            }
         }
     }
 
@@ -418,6 +464,8 @@ impl Request {
             NEXT_LAYOUT => Request::NextLayout,
             QUIT => Request::Quit,
             TELL => Request::Tell { at: time as u32, len: (time >> 32) as u32, text: text_of(w) },
+            COPY => Request::Copy { surface: id, len: a0 },
+            PASTE => Request::Paste { surface: id, serial: a0, size: a1 },
             _ => return None,
         })
     }
@@ -467,6 +515,10 @@ impl Event {
             }
             Event::Switch { window } => raw(SWITCH, window, 0, [0; 4]),
             Event::Told { pid, at, len, text } => piece(TOLD, pid as u32, at, len, text),
+            Event::Clip { version } => raw(CLIP, version, 0, [0; 4]),
+            Event::Pasted { serial, len, version } => {
+                raw(PASTED, version, 0, [serial as i32, len as i32, 0, 0])
+            }
         }
     }
 
@@ -531,6 +583,8 @@ impl Event {
                 let (at, len) = (time as u32, (time >> 32) as u32);
                 Event::Told { pid: id as i32, at, len, text: text_of(w) }
             }
+            CLIP => Event::Clip { version: id },
+            PASTED => Event::Pasted { serial: a0, len: a1, version: id },
             _ => return None,
         })
     }
@@ -565,10 +619,15 @@ mod tests {
             Request::NextLayout,
             Request::Quit,
             Request::Tell { at: 32, len: 40, text: *b"0123456789abcdef" },
+            Request::Copy { surface: 3, len: 77 },
+            Request::Paste { surface: 3, serial: 9, size: CLIP_MAX as u32 },
         ];
         for r in all {
             assert_eq!(Request::decode(&r.encode()), Some(r));
             assert_eq!(Event::decode(&r.encode()), None);
+            let with = matches!(r, Request::CreateBuffer { .. } | Request::Copy { .. } | Request::Paste { .. });
+            assert_eq!(Request::carries_fd(&r.encode()), with);
+            assert_eq!(Request::carries_fd(&r.encode()[..1]), with, "{r:?}");
         }
     }
 
@@ -597,6 +656,8 @@ mod tests {
             Event::ShellKey { time, key: 7 << 16 | 0xe3, mods: 0 },
             Event::Switch { window: 0 },
             Event::Told { pid: 5, at: 0, len: 3, text: *b"abc\0\0\0\0\0\0\0\0\0\0\0\0\0" },
+            Event::Clip { version: 6 },
+            Event::Pasted { serial: 4, len: 1000, version: 6 },
         ];
         for e in all {
             assert_eq!(Event::decode(&e.encode()), Some(e));

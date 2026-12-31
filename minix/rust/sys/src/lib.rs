@@ -1,11 +1,13 @@
 //! What the display programs need of the system and Rust's standard library
-//! does not have: the frame buffer driver, the input devices, descriptors
+//! does not have: the frame buffer driver, the input devices, the network
+//! interfaces, descriptors
 //! over a socket, memory objects and poll(2).  All of the workspace's calls
 //! into C are here.
 
 pub mod fb;
 pub mod input;
 pub mod mem;
+pub mod net;
 pub mod pty;
 pub mod socket;
 pub mod time;

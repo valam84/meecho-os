@@ -196,11 +196,19 @@ impl Ui {
         if had {
             let mut clip = None;
             if let Some(k) = self.key(wanted) {
-                out = edit(f, &k, self.clipboard(), &mut clip);
+                let paste = k.key == key::V && k.ctrl() || k.key == key::INSERT && k.shift();
+                if paste {
+                    self.ask_paste(id);
+                } else {
+                    out = edit(f, &k, &mut clip);
+                }
             }
             if let Some(c) = clip {
                 self.set_clipboard(&c);
             }
+        }
+        if let Some(text) = self.pasted(id) {
+            f.insert(&text);
         }
         let focused = self.has_focus(id);
         out.changed = before.text() != f.text();
@@ -257,7 +265,7 @@ fn wanted(k: &Key) -> bool {
         || k.mods & 0xc == 0 && matches!(k.key, LEFT | RIGHT | HOME | END | BACKSPACE | DELETE | ENTER | ESCAPE | INSERT)
 }
 
-fn edit(f: &mut Field, k: &Key, held: &str, clip: &mut Option<String>) -> Edited {
+fn edit(f: &mut Field, k: &Key, clip: &mut Option<String>) -> Edited {
     let step = if k.ctrl() { Step::Word } else { Step::Char };
     let (shift, ctrl) = (k.shift(), k.ctrl());
     let mut out = Edited::default();
@@ -269,8 +277,6 @@ fn edit(f: &mut Field, k: &Key, held: &str, clip: &mut Option<String>) -> Edited
         key::ENTER => out.done = true,
         key::ESCAPE => out.left = true,
         key::A if ctrl => f.select_all(),
-        key::V if ctrl => f.insert(held),
-        key::INSERT if shift => f.insert(held),
         key::C | key::X | key::INSERT if ctrl && !f.selected().is_empty() => {
             *clip = Some(f.selected().into());
             if k.key == key::X {

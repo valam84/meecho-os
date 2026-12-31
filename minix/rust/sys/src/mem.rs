@@ -18,9 +18,21 @@ const MAP_SHARED: c_int = 1;
 /// A mapped object.  Another program may have it mapped too and write to it
 /// at any moment, so it is given out as a pointer only.
 pub struct Shared {
+    mapping: Mapping,
+    fd: OwnedFd,
+}
+
+/// A client mapping. The server keeps no descriptor that it could pass on.
+/// VM holds its own reference until munmap.
+pub struct Mapping {
     at: *mut u8,
     len: usize,
-    fd: OwnedFd,
+}
+
+impl Mapping {
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.at
+    }
 }
 
 // SAFETY: the mapping belongs to the process, not to a thread, and nothing
@@ -46,14 +58,23 @@ impl Shared {
     /// Another program's object, to read the first `len` bytes of.  Refused
     /// if it is smaller, or could become so: touching pages that have gone
     /// would kill us.
-    pub fn import(fd: OwnedFd, len: usize) -> io::Result<Shared> {
+    pub fn import(fd: OwnedFd, len: usize) -> io::Result<Mapping> {
+        Self::import_as(fd, len, PROT_READ)
+    }
+
+    /// The same, to write to: `Mapping::as_ptr` may be written through.
+    pub fn import_writable(fd: OwnedFd, len: usize) -> io::Result<Mapping> {
+        Self::import_as(fd, len, PROT_READ | PROT_WRITE)
+    }
+
+    fn import_as(fd: OwnedFd, len: usize, prot: c_int) -> io::Result<Mapping> {
         // SAFETY: the request takes nothing.
         let seals = check(unsafe { fcntl(fd.as_raw_fd(), F_GET_SEALS, 0) })?;
         let file = File::from(fd);
         if seals & SEAL_SHRINK == 0 || len == 0 || file.metadata()?.len() < len as u64 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Self::map(OwnedFd::from(file), len, PROT_READ)
+        Ok(Self::map(OwnedFd::from(file), len, prot)?.mapping)
     }
 
     /// Our own object, come back from another of our processes.
@@ -71,23 +92,23 @@ impl Shared {
         if at as isize == -1 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Shared { at: at.cast(), len, fd })
+        Ok(Shared { mapping: Mapping { at: at.cast(), len }, fd })
     }
 
     pub fn as_ptr(&self) -> *mut u8 {
-        self.at
+        self.mapping.at
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.mapping.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.mapping.len == 0
     }
 }
 
-impl Drop for Shared {
+impl Drop for Mapping {
     fn drop(&mut self) {
         // SAFETY: our mapping, and whoever used the pointer borrowed us.
         unsafe { munmap(self.at.cast(), self.len) };

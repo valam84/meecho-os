@@ -2,6 +2,11 @@
 //! and dialogs in the system's colours, drawn by the processor and only where
 //! something has changed.
 //!
+//! Window sizes and widget coordinates are points at 100%. Export
+//! `MEECHO_SCALE=125`, `150` or `200` before starting `desktop` (or before
+//! starting both `displayd` and its clients). Missing and unsupported
+//! values select 100%. The display protocol and damage use surface pixels.
+//!
 //! A program has its data and one function that says what is in its window:
 //!
 //! ```no_run
@@ -47,7 +52,7 @@ pub use icon::Icon;
 pub use keymap::key;
 pub use list::{Cell, Column, List, Listed};
 pub use meecho_display::{mods, now, say, warn};
-pub use meecho_raster::{Canvas, Damage, Rect};
+pub use meecho_raster::{Canvas, Damage, Rect, Scale};
 pub use pane::{Pane, Say};
 pub use scene::{Picture, Style};
 pub use ui::{Align, Id, Input, Key, Touch, Ui};

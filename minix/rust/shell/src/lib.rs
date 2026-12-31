@@ -9,6 +9,7 @@
 pub mod apps;
 mod look;
 pub mod menu;
+pub mod net;
 pub mod notes;
 pub mod panel;
 pub mod screen;
@@ -16,6 +17,7 @@ pub mod services;
 pub mod switcher;
 
 use meecho_display::{state, Action, Desk, Event};
+use meecho_sys::net::Interface;
 use meecho_sys::time::Time;
 use meecho_toolkit::{key, theme, Icon, Rect, Ui};
 use std::collections::HashMap;
@@ -25,6 +27,7 @@ use std::collections::HashMap;
 pub enum Open {
     Start,
     Notes,
+    Network,
     /// The menu of a window's button, which begins at `x`.
     Window { number: u32, x: i32 },
 }
@@ -66,6 +69,8 @@ pub struct Shell {
     shut: Option<(Open, u64)>,
     menu: menu::Menu,
     pub notes: notes::Notes,
+    /// The network's interfaces, but the one inside.
+    pub net: Vec<Interface>,
     pub switch: Option<switcher::Switch>,
     pub orders: Vec<Order>,
     /// All pictures may be out of date.
@@ -78,6 +83,7 @@ impl Shell {
             Part::Panel => self.panel_ui(ui),
             Part::Popup(Open::Start) => self.start_ui(ui),
             Part::Popup(Open::Notes) => self.notes_ui(ui),
+            Part::Popup(Open::Network) => self.net_ui(ui),
             Part::Popup(Open::Window { number, .. }) => self.window_ui(number, ui),
             Part::Switcher => self.switch_ui(ui),
             Part::Note(id) => self.note_ui(id, ui),
@@ -95,6 +101,7 @@ impl Shell {
             Part::Panel => Rect::new(0, h - panel::HEIGHT, w, panel::HEIGHT),
             Part::Popup(Open::Start) => above(8, (menu::WIDTH, menu::height(self.apps.len()))),
             Part::Popup(Open::Notes) => above(w, (notes::WIDTH + 16, 480)),
+            Part::Popup(Open::Network) => above(w, self.net_size()),
             Part::Popup(Open::Window { x, .. }) => above(x, menu::WINDOW),
             Part::Switcher => {
                 let (sw, sh) = self.switch.as_ref().map_or((0, 0), |s| s.size());
@@ -335,6 +342,10 @@ mod tests {
                 3 => s.hear(&Event::Switch { window: random(60) }, now),
                 4 => s.note(Icon::Bell, 0, "Слово", &"много слов ".repeat(random(40) as usize), 101, now),
                 5 => s.left(now),
+                6 => {
+                    let net = Interface { name: "em0".into(), up: random(2) == 0, received: now, ..Interface::default() };
+                    s.changed |= s.network(Some(vec![net; random(4) as usize]));
+                }
                 _ => {}
             }
             s.notes.expire(now);

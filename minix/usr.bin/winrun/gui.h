@@ -315,8 +315,11 @@ struct bitmap *shown_bitmap(struct window *);
 void	open_surface(struct window *);
 void	close_surface(struct window *);
 void	size_surface(struct window *);
-void	cursor_surface(struct window *, u32);
-void	cursor_enter(struct window *);
+void	cursor_surface(struct window *, u32, HANDLE, POINT);
+void	cursor_enter(struct window *, POINT);
+int	cursor_rect(HANDLE, POINT, RECT *);
+void	paint_cursor(HANDLE, const RECT *, u32 *, int, int);
+HANDLE	load_cursor(HANDLE, const wc *, int, int, u32);
 void	title_surface(struct window *);
 void	limit_surface(struct window *, int, int, int, int);
 void	present(int);			/* 1: whatever the hurry */

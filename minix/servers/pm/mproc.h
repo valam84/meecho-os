@@ -33,6 +33,7 @@ EXTERN struct mproc {
   pid_t mp_session;		/* session id: pid of the session leader */
   vir_bytes mp_waddr;		/* struct rusage address while waiting */
   int mp_parent;		/* index of parent process */
+  endpoint_t mp_forker;		/* of a new child: the caller of fork(2) */
   int mp_tracer;		/* index of tracer process, or NO_TRACER */
 
   /* Child user and system times. Accounting done on child exit. */
@@ -88,6 +89,20 @@ EXTERN struct mproc {
 
   char mp_name[PROC_NAME_LEN];	/* process name */
 
+  /* Threads (thread.c).  Each has a slot of its own; the slot of the main
+   * thread is the process, and has what the process has one of.
+   */
+  int mp_owner;			/* index of the process; itself, if it is one */
+  int mp_lid;			/* thread id, unique within the process */
+  int mp_wlid;			/* LWP_WAITING: for whom, 0 for any */
+  /* Of a process only. */
+  int mp_nextlid;		/* the last thread id given out */
+  int mp_nlwps;			/* threads besides the main one, with a slot */
+  int mp_nlive;			/* those of them that are not yet gone */
+  int mp_dumpcore;		/* GROUP_EXIT: dump core at the end */
+  sigset_t mp_gsigpending;	/* pending for whichever thread takes them */
+  sigset_t mp_gksigpending;	/* those of them that the kernel sent */
+
   int mp_magic;			/* sanity check, MP_MAGIC */
 } mproc[NR_PROCS];
 
@@ -117,5 +132,30 @@ EXTERN struct mproc {
 #define WAIT_UNTRACED	0x800000 /* WAITING, with WUNTRACED */
 #define WAIT_CONTINUED	0x1000000 /* WAITING, with WCONTINUED */
 #define EXEC_DONE	0x2000000 /* has exec()ed since fork: no setpgid() */
+
+/* Flags of threads. */
+#define LWP_THREAD	0x4000000 /* a thread, not a process of its own */
+#define LWP_WAITING	0x8000000 /* in _lwp_wait() */
+#define LWP_NOJOIN	0x10000000 /* nobody will wait for it */
+#define LWP_ZOMBIE	0x20000000 /* gone, waiting for _lwp_wait() */
+#define LWP_DYING	0x40000000 /* to exit once VFS lets go of it.  Of the
+				 * main thread: it is gone, the process stays */
+
+/* Flags of a process with threads, in mp_flags of its main thread. */
+#define GROUP_EXIT	0x80000000U /* exits once its threads are gone */
+#define EXEC_WAIT	0x00200	/* execs once its threads are gone */
+
+#define PROC_OF(rmp)	(&mproc[(rmp)->mp_owner])	/* its process */
+#define HAS_THREADS(rmp) \
+	((rmp)->mp_nlwps > 0 || ((rmp)->mp_flags & LWP_DYING))
+
+/* Is the thread past the point where it could run or be told anything? */
+#define LWP_GONE(rmp) \
+	(((rmp)->mp_flags & (IN_USE | EXITING | LWP_DYING)) != IN_USE || \
+	 (PROC_OF(rmp)->mp_flags & GROUP_EXIT))
+
+/* Every slot of a process, main thread first.  Without threads: that one. */
+#define FOR_EACH_LWP(t, p) \
+	for ((t) = (p); (t) != NULL; (t) = next_lwp((p), (t)))
 
 #define MP_MAGIC	0xC0FFEE0

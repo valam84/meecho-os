@@ -139,16 +139,16 @@ do_itimer(void)
 
   switch (which) {
   	case ITIMER_REAL :
-  		if (getval) get_realtimer(mp, &ovalue);
+  		if (getval) get_realtimer(PROC_OF(mp), &ovalue);
 
-  		if (setval) set_realtimer(mp, &value);
+  		if (setval) set_realtimer(PROC_OF(mp), &value);
 
   		r = OK;
   		break;
 
   	case ITIMER_VIRTUAL :
   	case ITIMER_PROF :
-		getset_vtimer(mp, which, (setval) ? &value : NULL,
+		getset_vtimer(PROC_OF(mp), which, (setval) ? &value : NULL,
 			(getval) ? &ovalue : NULL);
 
   		r = OK;

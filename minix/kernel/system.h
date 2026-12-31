@@ -42,6 +42,12 @@ int do_fork(struct proc * caller, message *m_ptr);
 #define do_fork NULL
 #endif
 
+int do_futex(struct proc * caller, message *m_ptr);
+void futex_cancel(struct proc *p, int result);
+#if ! USE_FUTEX
+#define do_futex NULL
+#endif
+
 int do_clear(struct proc * caller, message *m_ptr);
 #if ! USE_CLEAR
 #define do_clear NULL

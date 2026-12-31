@@ -242,7 +242,7 @@ static void do_pending_pipe(void)
   nbytes = job_m_in.m_lc_vfs_readwrite.len;
   cum_io = job_m_in.m_lc_vfs_readwrite.cum_io;
 
-  f = fp->fp_filp[fd];
+  f = (fp->fp_held != NULL) ? fp->fp_held : fp->fp_filp[fd];
   assert(f != NULL);
 
   locktype = (job_call_nr == VFS_READ) ? VNODE_READ : VNODE_WRITE;
@@ -259,11 +259,12 @@ static void do_pending_pipe(void)
 		if (!(f->filp_flags & O_NOSIGPIPE))
 			sys_kill(fp->fp_endpoint, SIGPIPE);
 	}
-
-	replycode(fp->fp_endpoint, r);
   }
 
   unlock_filp(f);
+
+  /* The reply may close the file, and so comes after the unlock. */
+  if (r != SUSPEND) replycode(fp->fp_endpoint, r);
 }
 
 /*===========================================================================*
@@ -414,6 +415,7 @@ static int sef_cb_init_fresh(int UNUSED(type), sef_init_info_t *info)
   for (rfp = &fproc[0]; rfp < &fproc[NR_PROCS]; rfp++) {
 	rfp->fp_endpoint = NONE;
 	rfp->fp_pid = PID_FREE;
+	rfp->fp_sh = &rfp->fp_own;
   }
 
   /* Initialize the process table with help of the process manager messages.
@@ -440,6 +442,7 @@ static int sef_cb_init_fresh(int UNUSED(type), sef_init_info_t *info)
 	rfp->fp_realgid = (gid_t) SYS_GID;
 	rfp->fp_effgid = (gid_t) SYS_GID;
 	rfp->fp_umask = ~0;
+	rfp->fp_own.sh_refs = 1;
   } while (TRUE);			/* continue until process NONE */
   mess.m_type = OK;			/* tell PM that we succeeded */
   s = ipc_send(PM_PROC_NR, &mess);		/* send synchronization message */
@@ -642,12 +645,82 @@ static int get_work(void)
 }
 
 /*===========================================================================*
+ *				close_held				     *
+ *===========================================================================*/
+static void close_held(void)
+{
+/* Close the file that the current call has held on to: its descriptor was
+ * closed by another thread in the meantime, and ours is the last reference.
+ */
+  struct filp *f;
+
+  f = fp->fp_held;
+  assert(f != NULL);
+  lock_filp(f, VNODE_OPCL);
+  fp->fp_held = NULL;
+  (void) close_filp(f, FALSE /*may_suspend*/);
+}
+
+/*===========================================================================*
+ *				do_close_held				     *
+ *===========================================================================*/
+static void do_close_held(void)
+{
+/* Worker thread stub: close the held file, then send the reply that had to
+ * wait for it, which is in the message.
+ */
+
+  close_held();
+
+  job_m_out = job_m_in;
+  reply(&job_m_out, fp->fp_endpoint, job_m_in.m_type);
+}
+
+/*===========================================================================*
+ *				release_held				     *
+ *===========================================================================*/
+static int release_held(message *m_out, endpoint_t whom, int result)
+{
+/* A call is about to be answered.  Let go of the file it has held on to, if
+ * any; see hold_filp().  If that is the last reference, the file has to be
+ * closed, and closing may block, which only a worker thread of the process may
+ * do.  If we are not in one, leave the closing and the reply to a new one and
+ * return TRUE: the process is still waiting, so it makes no call meanwhile.
+ */
+  struct fproc *rfp;
+  message m;
+  int slot;
+
+  if (isokendpt(whom, &slot) != OK) return(FALSE);
+  rfp = &fproc[slot];
+  if (rfp->fp_held == NULL) return(FALSE);
+
+  if (rfp->fp_held->filp_count > 1) {
+	rfp->fp_held->filp_count--;
+	rfp->fp_held = NULL;
+	return(FALSE);
+  }
+
+  if (self != NULL && self->w_fp == rfp) {
+	close_held();
+	return(FALSE);
+  }
+
+  m = *m_out;
+  m.m_type = result;
+  worker_start(rfp, do_close_held, &m, FALSE /*use_spare*/);
+  return(TRUE);
+}
+
+/*===========================================================================*
  *				reply					     *
  *===========================================================================*/
 void reply(message *m_out, endpoint_t whom, int result)
 {
 /* Send a reply to a user process.  If the send fails, just ignore it. */
   int r;
+
+  if (release_held(m_out, whom, result)) return;
 
   m_out->m_type = result;
   r = ipc_sendnb(whom, m_out);
@@ -882,6 +955,14 @@ static void service_pm(void)
 		m_out.VFS_PM_ENDPT = proc_e;
 	}
 	break;
+
+  case VFS_PM_THREAD:
+	pm_thread(m_in.VFS_PM_PENDPT, m_in.VFS_PM_ENDPT);
+
+	m_out.m_type = VFS_PM_THREAD_REPLY;
+	m_out.VFS_PM_ENDPT = m_in.VFS_PM_ENDPT;
+	break;
+
   case VFS_PM_SETGROUPS:
 	{
 		endpoint_t proc_e;

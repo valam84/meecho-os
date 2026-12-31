@@ -92,7 +92,7 @@ MINIX_TESTS+= \
                   47          51                57 \
    62
 .elif ${MACHINE_ARCH} == "aarch64" || ${MACHINE_ARCH} == "x86_64"
-MINIX_TESTS+= 62
+MINIX_TESTS+= 62 97
 .endif #  per-architecture additions
 
 .for t in ${MINIX_TESTS}

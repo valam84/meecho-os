@@ -22,6 +22,7 @@ struct vmproc {
 	vir_bytes  vm_region_top;	/* highest vaddr last inserted */
 	int vm_acl;
 	int vm_slot;		/* process table slot */
+	int vm_owner;		/* VMF_THREAD: slot of the process */
 #if VMSTATS
 	int vm_bytecopies;
 #endif
@@ -34,6 +35,7 @@ struct vmproc {
 /* Bits for vm_flags */
 #define VMF_INUSE	0x001	/* slot contains a process */
 #define VMF_EXITING	0x002	/* PM is cleaning up this process */
+#define VMF_THREAD	0x004	/* a thread: vm_owner has the address space */
 #define VMF_VM_INSTANCE 0x010   /* This is a VM process instance */
 
 #endif

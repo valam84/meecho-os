@@ -4,6 +4,7 @@
 .PATH:	${.CURDIR}/system
 SRCS+= 	\
 	do_fork.c \
+	do_futex.c \
 	do_exec.c \
 	do_clear.c \
 	do_exit.c \

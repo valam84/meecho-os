@@ -26,6 +26,10 @@ set_cr3(struct proc *p, phys_bytes cr3, u64_t *v)
 	if (cr3 == 0 || (cr3 & (AMD64_PAGE_SIZE - 1)) != 0 || !pg_is_ram(cr3))
 		return EINVAL;
 
+	/* A new address space under running threads would leave them in the
+	 * old one; exec waits until there are none. */
+	assert(p->p_owner == NULL && p->p_nextthread == NULL);
+
 	pg_share_kernel(cr3);
 
 	p->p_seg.p_cr3 = cr3;

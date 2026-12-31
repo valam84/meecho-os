@@ -36,6 +36,16 @@ int do_times(struct proc * caller, message * m_ptr)
       rp = proc_addr(proc_nr);
       m_ptr->m_krn_lsys_sys_times.user_time   = rp->p_user_time;
       m_ptr->m_krn_lsys_sys_times.system_time = rp->p_sys_time;
+
+      /* A process is all of its threads; a thread asked about by its own
+       * endpoint is itself alone.
+       */
+      if (rp->p_owner == NULL) {
+	  for (rp = rp->p_nextthread; rp != NULL; rp = rp->p_nextthread) {
+	      m_ptr->m_krn_lsys_sys_times.user_time   += rp->p_user_time;
+	      m_ptr->m_krn_lsys_sys_times.system_time += rp->p_sys_time;
+	  }
+      }
   }
   m_ptr->m_krn_lsys_sys_times.boot_ticks = get_monotonic();
   m_ptr->m_krn_lsys_sys_times.real_ticks = get_realtime();

@@ -62,6 +62,7 @@ int sys_vm_map(endpoint_t proc_ep, int do_map, phys_bytes base,
 	phys_bytes size, phys_bytes offset);
 int sys_cachectl(int op, void *addr, size_t len);
 int sys_cacheinfo(unsigned long *ctr, unsigned long *clidr);
+int sys_holdusers(clock_t ticks);
 struct qcomscm_answer;
 int sys_qcomscm(int op, uint32_t svc, uint32_t cmd,
 	struct qcomscm_answer *ans);

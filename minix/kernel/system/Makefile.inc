@@ -40,7 +40,8 @@ SRCS+= 	\
 	do_schedctl.c \
 	do_statectl.c \
 	do_cachectl.c \
-	do_qcomscm.c
+	do_qcomscm.c \
+	do_holdusers.c
 
 .if ${MACHINE_ARCH} == "i386" || ${MACHINE_ARCH} == "x86_64"
 SRCS+=  \

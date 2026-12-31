@@ -11,6 +11,14 @@ and plays the laptop's battery, mains, lid and thermometer:
 	button	the power button shuts the machine down in order
 	empty	so does a battery that runs out
 	hot	and a thermal zone past its limit
+	sleep	the lid is shut: no program runs, the processors halt, the
+		services live; opened, everything goes on (one CPU and four)
+	off	"poweroff", and the lid is shut at once: it goes off
+	stuck	the firmware hangs in the machine's sleep: the programs are
+		let go
+	desk	sleep on the desktop: the picture stands still for longer than
+		displayd's keeper has patience, and then lives on (needs what
+		../x86_64/qemu-shell.py needs)
 	plain	QEMU's own machines (pc, q35, UEFI needs a disk: qemu-disk.py)
 		have none of this, and boot as before
 
@@ -100,6 +108,13 @@ class Laptop:
 		if self.g.p.poll() is None:
 			raise AssertionError("still on:\n" + text)
 
+	def gone(self):
+		try:
+			self.g.p.wait(3)
+		except subprocess.TimeoutExpired:
+			return False
+		return True
+
 	def close(self):
 		if self.g.p.poll() is None:
 			self.g.p.kill()
@@ -111,7 +126,7 @@ class Laptop:
 
 
 def facts(name):
-	l = Laptop(name)
+	l = Laptop(name, "lidsleep=0")
 	try:
 		# 3000 of 4000 mAh, one ampere: three hours.
 		l.expect(ac="offline", battery=75, state="discharging",
@@ -185,6 +200,181 @@ def hot(name):
 		l.close()
 
 
+def busy(l):
+	"""Loops for every CPU, and a clock that prints."""
+	l.g.type("for i in 1 2 3 4 5 6; do while :; do :; done & done")
+	l.g.type("while :; do echo t''ick; sleep 1; done &")
+	time.sleep(5)
+
+
+def load(l, seconds):
+	"""CPUs of the host that QEMU takes."""
+	def ticks():
+		with open("/proc/%d/stat" % l.g.p.pid) as f:
+			v = f.read().rsplit(")", 1)[1].split()
+		return int(v[11]) + int(v[12])
+	a = ticks()
+	l.g.wait(rb"(?!)", 0, seconds)
+	return (ticks() - a) / os.sysconf("SC_CLK_TCK") / seconds
+
+
+def said(l, start):
+	return l.g.text(start).count("tick\n")
+
+
+def sleep(name):
+	for smp in "1", "4":
+		os.environ["QEMU_SMP"] = smp
+		l = Laptop(name + smp)
+		try:
+			l.expect(lid="open")
+			busy(l)
+			awake = load(l, 5)
+			for turn in range(3):
+				start = len(l.g.buf)
+				l.set(lid=0)
+				if not l.g.wait(rb"shut, sleeping", start, 10):
+					raise AssertionError("it stays awake")
+				l.g.wait(rb"(?!)", 0, 1)
+				start = len(l.g.buf)
+				# Longer than one lease.
+				used = load(l, 14)
+				if said(l, start) or used > .3:
+					raise AssertionError("%s CPUs: asleep,"
+					    " %d ticks, load %.2f of %.2f" %
+					    (smp, said(l, start), used, awake))
+				l.set(lid=1)
+				if not l.g.wait(rb"open, awake after", start,
+				    10):
+					raise AssertionError("it sleeps on")
+				start = len(l.g.buf)
+				back = load(l, 6)
+				if said(l, start) < 3 or back < awake * .7:
+					raise AssertionError("%s CPUs: awake, "
+					    "%d ticks, load %.2f of %.2f" %
+					    (smp, said(l, start), back, awake))
+			print("     %s CPUs: load %.2f awake, %.2f asleep" %
+			    (smp, awake, used), flush=True)
+			start = len(l.g.buf)
+			l.set(lid=0)
+			l.g.wait(rb"shut, sleeping", start, 10)
+			time.sleep(3)
+			l.qemu("system_powerdown")
+			if not l.g.wait(rb"button, awake", start, 10):
+				raise AssertionError("the button wakes no one")
+			l.qemu("system_powerdown")
+			l.expect_off("the power button")
+		finally:
+			l.close()
+
+
+def off(name):
+	l = Laptop(name)
+	try:
+		l.expect(lid="open")
+		start = len(l.g.buf)
+		l.g.type("poweroff")
+		time.sleep(.7)
+		l.set(lid=0)
+		if l.g.wait(rb"shut, sleeping", start, 40) or \
+		    not l.gone():
+			raise AssertionError("it is not off")
+	finally:
+		l.close()
+
+
+def stuck(name):
+	os.environ["QEMU_SMP"] = "4"
+	l = Laptop(name)
+	try:
+		l.expect(lid="open")
+		busy(l)
+		start = len(l.g.buf)
+		l.set(lid=0)
+		l.g.wait(rb"shut, sleeping", start, 10)
+		l.set(lid=2)
+		start = len(l.g.buf)
+		l.g.wait(rb"(?!)", 0, 5)
+		if said(l, start):
+			raise AssertionError("not asleep")
+		l.g.wait(rb"(?!)", 0, 15)
+		if not said(l, start):
+			raise AssertionError("the programs stand for ever")
+	finally:
+		l.close()
+
+
+def desk(name):
+	at = os.path.join(HERE, "../x86_64/qemu-shell.py")
+	spec = importlib.util.spec_from_file_location("shell", at)
+	shell = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(shell)
+	display, screen = shell.display, shell.display.screen
+	os.environ["BOOTARGS"] = "bootramdisk=1 console=tty00 maxmem=960"
+	os.environ["QEMU_SMP"] = "4"
+	display.make_disk()
+	ram = "/dev/shm/meecho-laptop-desk-%d" % os.getpid()
+	with open(ram, "wb") as f:
+		f.truncate(1 << 30)
+	f = open(ram, "r+b")
+	regs = memoryview(mmap.mmap(f.fileno(), 0x1000, offset=REGS)).cast("I")
+
+	def put(**kv):
+		for k, v in kv.items():
+			regs[NAMES.index(k)] = v
+
+	put(**START)
+	screen.CASES["bios-lid"] = ["-machine", "q35,memory-backend=ram",
+	    "-object", "memory-backend-file,id=ram,size=1G,share=on,mem-path="
+	    + ram, "-acpitable", "file=" + AML]
+	m = display.Desk("bios-lid", os.environ.get("SHOTS"))
+	try:
+		put(**START)
+		m.wait(r"^login: ?$", 120)
+		m.type("root\n")
+		m.wait(r"^# ?$")
+		w, h, _ = m.picture()
+		m.type("desktop -v; echo over\n")
+		m.until("no panel", lambda: m.color(17, h - 22) == "7fc8ff",
+		    30)
+		time.sleep(2)
+		m.key("meta_l")
+		time.sleep(1)
+		m.type("term")
+		time.sleep(1)
+		m.key("ret")
+		time.sleep(4)
+		m.type("while :; do date; sleep 1; done\n")
+		time.sleep(3)
+
+		def alive():
+			a = m.picture()
+			time.sleep(3)
+			return a != m.picture()
+
+		if not alive():
+			raise AssertionError("no clock on the screen")
+		for seconds in 5, 45:
+			put(lid=0)
+			time.sleep(3)
+			m.shot("asleep")
+			a = m.picture()
+			time.sleep(seconds)
+			if m.picture() != a:
+				raise AssertionError("the picture moves")
+			put(lid=1)
+			time.sleep(3)
+			if not alive():
+				raise AssertionError("the picture stands")
+		m.shot("awake")
+		m.key("ctrl-alt-backspace")
+		m.wait(r"^over$", 20)
+	finally:
+		m.p.kill()
+		m.p.wait()
+		os.unlink(ram)
+
+
 def plain(name):
 	for machine in "pc", "q35":
 		os.environ["BOOTARGS"] = ""
@@ -201,7 +391,8 @@ def plain(name):
 			g.p.kill()
 
 
-CASES = {f.__name__: f for f in (facts, crash, button, empty, hot, plain)}
+CASES = {f.__name__: f for f in (facts, crash, button, empty, hot, sleep, off,
+    stuck, desk, plain)}
 
 
 def one(name):

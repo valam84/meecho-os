@@ -84,7 +84,13 @@ static ACPI_STATUS init_acpica(void)
 	 * line looked up here.  What is wanted is the power (power.c). */
 	ec_find();
 	AcpiUpdateAllGpes();
-	power_init(1);
+	{
+		long v = 1;
+
+		/* lidsleep=0: a machine that works with its lid shut. */
+		env_parse("lidsleep", "d", 0, &v, 0, 1);
+		power_init((int)v);
+	}
 #endif
 
 	return AE_OK;
@@ -123,7 +129,9 @@ static int sef_cb_init_fresh(int type, sef_init_info_t *info)
 #ifndef __i386__
 	long v = 0;
 
-	/* What was in the queue of whoever was here before is not for us. */
+	/* Whoever was here before may have died while the machine slept. */
+	sys_holdusers(0);
+	/* What was in their queue is not for us. */
 	if (type == SEF_INIT_RESTART)
 		sys_statectl(SYS_STATE_CLEAR_IPC_REFS, 0, 0);
 	env_parse("acpi_verbose", "d", 0, &v, 0, 1);

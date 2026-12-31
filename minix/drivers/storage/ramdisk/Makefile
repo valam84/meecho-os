@@ -221,6 +221,25 @@ ETCSRC.system.conf.d/radeon= \
 	${NETBSDSRCDIR}/minix/drivers/video/radeon/radeon.conf
 ETC+=			gputest
 ETCSRC.gputest=	${NETBSDSRCDIR}/minix/drivers/video/radeon/gputest.sh
+# The RTL8723BE Wi-Fi card and wifitest, which lists the networks it hears.
+# Only when asked for: RAMDISK_WIFI names a directory outside the tree with
+# the card's firmware, rtl8723befw_36.bin, and the licence that must go
+# wherever it goes, LICENCE.rtlwifi-firmware.txt.  Nothing starts it by
+# itself.
+.if !empty(RAMDISK_WIFI)
+RAMDISK_DEFINES+=	-DRAMDISK_WIFI=1
+PROGRAMS+=		rtl8723be
+dir.rtl8723be:=	minix/drivers/net/rtl8723be
+ETC+=			system.conf.d/rtl8723be
+ETCSRC.system.conf.d/rtl8723be= \
+	${NETBSDSRCDIR}/minix/drivers/net/rtl8723be/rtl8723be.conf
+ETC+=			wifitest
+ETCSRC.wifitest=	${NETBSDSRCDIR}/minix/drivers/net/rtl8723be/wifitest.sh
+.for f in rtl8723befw_36.bin LICENCE.rtlwifi-firmware.txt
+ETC+=			firmware/${f}
+ETCSRC.firmware/${f}=	${RAMDISK_WIFI}/${f}
+.endfor
+.endif
 # And the driver that has the screen in place of fb, when screen(sh) says so.
 PROGRAMS+=		radeon_fb
 dir.radeon_fb:=	minix/drivers/video/radeon_fb

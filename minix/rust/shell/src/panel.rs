@@ -1,5 +1,5 @@
 //! The panel along the lower edge of the screen: the start button, the
-//! windows, the keyboard's layout, the bell and the clock.
+//! windows, the keyboard's layout, the network, the bell and the clock.
 
 use crate::{look, Open, Order, Shell};
 use meecho_display::{state, Action};
@@ -68,6 +68,14 @@ impl Shell {
         }
         if t.pressed.is_some() || b.pressed.is_some() {
             self.toggle(Open::Notes, ui.now());
+        }
+
+        let net = r.cut_right(38);
+        let on = if self.open == Some(Open::Network) { 1.0 } else { 0.0 };
+        let t = Self::key_face(ui, "net", net, on);
+        self.net_sign(ui, net);
+        if t.pressed.is_some() {
+            self.toggle(Open::Network, ui.now());
         }
 
         let layout = r.cut_right(38);

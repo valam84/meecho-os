@@ -77,7 +77,7 @@ pub fn run(app: &mut impl App, size: (i32, i32)) -> io::Result<()> {
                 }
                 pane.stir();
             }
-            pane.take(e, &mut |ui: &mut Ui| app.ui(ui));
+            pane.take(&mut d, e, &mut |ui: &mut Ui| app.ui(ui))?;
             if pane.ui.is_quit() {
                 return d.destroy_surface(SURFACE);
             }

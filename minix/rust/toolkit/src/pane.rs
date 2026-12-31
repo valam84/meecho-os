@@ -143,13 +143,31 @@ impl Pane {
             // One at a time: what cannot be drawn is not to be piled up.
             self.held = Some((key, (due + REPEAT).max(t)));
             self.press(key, say);
+            self.exchange(d, say)?;
         }
         if self.sent.is_some_and(|s| t > s + LOST) {
             (self.sent, self.silent) = (None, true);
         }
         let due = self.wake().is_some_and(|w| t >= w);
         if (self.dirty || due) && self.sent.is_none() {
+            self.ui.can_paste = d.can_paste();
             self.show(d, say)?;
+        }
+        Ok(())
+    }
+
+    /// Give to the clipboard and take from it what the last passes have asked
+    /// for.  The text comes before the next event: letters typed after Ctrl-V
+    /// stay after it.
+    fn exchange(&mut self, d: &mut Display, say: Say) -> io::Result<()> {
+        if let Some(text) = self.ui.copied.take() {
+            d.copy(self.surface, &text)?;
+        }
+        if let Some(id) = self.ui.asks.take() {
+            if let Some(text) = d.paste(self.surface)? {
+                self.ui.pasted = Some((id, text));
+                self.pass(self.input(), say);
+            }
         }
         Ok(())
     }
@@ -176,7 +194,17 @@ impl Pane {
     }
 
     /// Take in an event, if it is for this surface.
-    pub fn take(&mut self, e: Event, say: Say) {
+    pub fn take(&mut self, d: &mut Display, e: Event, say: Say) -> io::Result<()> {
+        if let Event::Clip { .. } = e {
+            // A menu may be open that offers to paste.
+            self.dirty = true;
+        }
+        self.ui.can_paste = d.can_paste();
+        self.hear(e, say);
+        self.exchange(d, say)
+    }
+
+    fn hear(&mut self, e: Event, say: Say) {
         if let Event::Released { buffer } = e {
             let mine = self.pages.iter_mut().filter(|p| p.buffer.id() == buffer);
             if mine.map(|p| p.buffer.release(buffer)).count() > 0 && std::mem::take(&mut self.blocked) {

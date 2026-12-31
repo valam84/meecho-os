@@ -101,4 +101,6 @@ fi
 for i
 do	ifconfig $i up
 done
-dhcpcd -q -b "$@" >/dev/null 2>&1 || echo "WARNING: no DHCP client"
+# Told of one interface as an argument, dhcpcd ends when that goes, which it
+# does for a moment when the driver is started anew.  With -z it waits.
+dhcpcd -q -b -z "$*" >/dev/null 2>&1 || echo "WARNING: no DHCP client"

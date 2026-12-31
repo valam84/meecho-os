@@ -4,13 +4,14 @@ use crate::apps::{self, Children};
 use crate::services::{News, Services};
 use crate::{notes, panel, Order, Part, Shell};
 use meecho_display::{now, warn, Display, Event, Role};
+use meecho_sys::net::interfaces;
 use meecho_sys::time::local_time;
 use meecho_toolkit::{theme, Icon, Pane, Ui};
 use std::io;
 use std::process::Command;
 use std::time::Duration;
 
-/// How often the clock, the services and our children are looked at.
+/// How often the clock, the network, the services and our children are looked at.
 const LOOK: u64 = 1_000_000;
 /// Between notes.
 const GAP: i32 = 8;
@@ -51,6 +52,7 @@ pub fn run() -> io::Result<()> {
         ruler: Ui::default(),
     };
     s.services.look();
+    s.shell.network(interfaces());
     let mut look = now() + LOOK;
     loop {
         s.arrange()?;
@@ -95,7 +97,7 @@ impl Screen {
         self.shell.hear(&e, t);
         for p in &mut self.shown {
             let shell = &mut self.shell;
-            p.pane.take(e, &mut |ui: &mut Ui| shell.ui(p.part, ui));
+            p.pane.take(&mut self.d, e, &mut |ui: &mut Ui| shell.ui(p.part, ui))?;
             if let (Part::Note(id), true) = (p.part, p.pane.is_hot()) {
                 self.shell.notes.hold(id, t);
             }
@@ -108,6 +110,7 @@ impl Screen {
         let time = local_time();
         self.shell.changed |= time != self.shell.time;
         self.shell.time = time;
+        self.shell.changed |= self.shell.network(interfaces());
         for n in self.services.look() {
             let (icon, color, about, more) = match n {
                 News::Restarted { name, pid, times } => {

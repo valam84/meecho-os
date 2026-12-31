@@ -103,7 +103,7 @@ struct Peer {
 struct Incoming {
     buf: [u8; SIZE * 64],
     have: usize,
-    /// At most one descriptor can survive a read: a partial CreateBuffer.
+    /// At most one descriptor can survive a read: a partial request's.
     fds: VecDeque<OwnedFd>,
 }
 
@@ -118,7 +118,7 @@ impl Incoming {
         desk: &mut Desk<M>,
         id: ClientId,
         t: u64,
-        import: impl Fn(OwnedFd, usize) -> Option<M>,
+        import: impl Fn(OwnedFd, usize, bool) -> Option<M>,
     ) -> Result<(), proto::Fault> {
         let mut refuse = |fault| {
             if let Some(out) = desk.queue(id) {
@@ -141,7 +141,7 @@ impl Incoming {
             return refuse(proto::Fault::Buffer);
         }
         for w in whole {
-            desk.request(id, Request::decode(w), t, |len| import(self.fds.pop_front()?, len))?;
+            desk.request(id, Request::decode(w), t, |len, write| import(self.fds.pop_front()?, len, write))?;
         }
         let (rest, done) = (rest.len(), self.have - rest.len());
         self.buf.copy_within(done.., 0);
@@ -255,6 +255,7 @@ impl Server {
         listener.set_nonblocking(true)?;
         let mut desk = Desk::new(screen.width as i32, screen.height as i32, screen.refresh);
         desk.expect(leash.windows(), now());
+        desk.expect_clip(leash.clip());
         Ok(Server {
             leash,
             check_shell: o.desktop.then_some(0),
@@ -303,6 +304,9 @@ impl Server {
             let frame_at = self.draw(t)?;
             if let Some(windows) = self.desk.layout() {
                 self.leash.save(&windows);
+            }
+            if let Some(text) = self.desk.new_clip() {
+                self.leash.save_clip(text);
             }
             while let Some(id) = self.desk.take_doomed() {
                 self.kill(id);
@@ -464,7 +468,10 @@ impl Server {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
             Err(e) => return self.hang_up(id, &e.to_string()),
         };
-        let import = |fd, len| Shared::import(fd, len).ok().map(Mapped);
+        let import = |fd, len, write| {
+            let memory = if write { Shared::import_writable(fd, len) } else { Shared::import(fd, len) };
+            memory.ok().map(Mapped)
+        };
         if let Err(fault) = input.process(n, &mut self.desk, id, now(), import) {
             // The reason goes out if it can without waiting.
             self.flush_client(id);
@@ -650,7 +657,7 @@ mod tests {
     fn greet(desk: &mut Desk<Pixel>, pid: i32) -> ClientId {
         let id = desk.connect(socket::Peer { pid, uid: 100 }).unwrap();
         let hello = Request::Hello { magic: proto::MAGIC, major: 1, minor: 3 };
-        desk.request(id, Some(hello), 0, |_| None).unwrap();
+        desk.request(id, Some(hello), 0, |_, _| None).unwrap();
         desk.queue(id).unwrap().advance(SIZE);
         id
     }
@@ -667,11 +674,11 @@ mod tests {
         let good = greet(&mut desk, 10);
         let mut frame = vec![0; 320 * 240];
         let surface = Request::CreateSurface { surface: 1, width: 200, height: 100 };
-        desk.request(good, Some(surface), 0, |_| None).unwrap();
+        desk.request(good, Some(surface), 0, |_, _| None).unwrap();
         let pixel = Request::CreateBuffer {
             buffer: 1, width: 1, height: 1, stride: 4, format: proto::FORMAT_XRGB8888,
         };
-        desk.request(good, Some(pixel), 0, |_| Some(Pixel(0xff123456))).unwrap();
+        desk.request(good, Some(pixel), 0, |_, _| Some(Pixel(0xff123456))).unwrap();
         for (n, count, why) in [
             (SIZE, 2, Fault::Limit),
             (1, 16, Fault::Limit),
@@ -685,7 +692,7 @@ mod tests {
             input.buf[..n].copy_from_slice(&buffer()[..n]);
             input.fds.extend((0..count).map(|_| OwnedFd::from(writer.try_clone().unwrap())));
             drop(writer);
-            let never = |_, _| panic!("must not import");
+            let never = |_, _, _| panic!("must not import");
             let mut result = input.process(n, &mut desk, bad, 0, never);
             if result.is_ok() {
                 assert_eq!(input.have, SIZE - 1);
@@ -699,7 +706,7 @@ mod tests {
             assert_eq!(reader.read(&mut [0]).unwrap(), 0, "all descriptors closed");
             let seq = n as u64;
             let commit = Request::Commit { surface: 1, buffer: 1, seq, resize: 0 };
-            desk.request(good, Some(commit), 0, |_| None).unwrap();
+            desk.request(good, Some(commit), 0, |_, _| None).unwrap();
             desk.compose(&mut Canvas::new(&mut frame, 320, 240, 320).unwrap(), seq);
             desk.shown(seq, 0, 16_667);
             let queue = desk.queue(good).unwrap();
@@ -719,7 +726,7 @@ mod tests {
         let wire = buffer();
         for (i, byte) in wire.into_iter().enumerate() {
             input.buf[i] = byte;
-            let result = input.process(1, &mut desk, c, 0, |_, len| {
+            let result = input.process(1, &mut desk, c, 0, |_, len, _| {
                 assert_eq!(len, 1024);
                 None // Simulate refusal of an unsealed or undersized mapping.
             });

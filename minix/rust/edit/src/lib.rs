@@ -223,10 +223,9 @@ impl Edit {
         }
     }
 
-    fn paste(&mut self, ui: &Ui) {
-        let s: String = ui.clipboard().replace("\r\n", "\n");
-        self.text.insert(&s);
-        self.follow = true;
+    /// It comes in the next pass: see `text`.
+    fn paste(&mut self, ui: &mut Ui) {
+        ui.ask_paste(ui.id("text"));
     }
 
     /// What works wherever the keyboard is.
@@ -489,6 +488,10 @@ impl Edit {
         if ui.takes_focus(id) {
             self.keys(ui, (view.h / h - 1).max(1) as usize);
         }
+        if let Some(s) = ui.pasted(id) {
+            self.text.insert(&s.replace("\r\n", "\n"));
+            self.follow = true;
+        }
         let count = self.text.lines().len().max(count.min(1));
         let whole = count as i32 * h;
 
@@ -577,7 +580,7 @@ impl Edit {
         let items = [
             Item::new("Вырезать").hint("Ctrl+X").on(some),
             Item::new("Копировать").icon(Icon::Copy).hint("Ctrl+C").on(some),
-            Item::new("Вставить").hint("Ctrl+V").on(!ui.clipboard().is_empty()),
+            Item::new("Вставить").hint("Ctrl+V").on(ui.can_paste()),
             Item::Line,
             Item::new("Выделить всё").hint("Ctrl+A"),
             Item::new("Перейти к строке…").hint("Ctrl+L"),
@@ -775,6 +778,9 @@ mod tests {
             for i in [i, Input { mods: i.mods, pointer: i.pointer, ..Input::default() }] {
                 self.now += 10_000;
                 self.ui.pass(Input { now: self.now, focused: true, ..i }, (900, 640), |ui| self.e.ui(ui));
+                if self.ui.clip_alone() {
+                    self.ui.pass(Input { now: self.now, focused: true, ..Input::default() }, (900, 640), |ui| self.e.ui(ui));
+                }
             }
         }
 
@@ -905,6 +911,10 @@ mod tests {
 
     #[test]
     fn whatever_happens() {
+        // Some of it answers the question for a path, and is saved there.
+        let there = std::env::temp_dir().join(format!("edit-{}", std::process::id()));
+        std::fs::create_dir_all(&there).unwrap();
+        std::env::set_current_dir(&there).unwrap();
         let mut d = Desk::new();
         d.e.text = Text::new("жук\n\tone\ttwo\n\n£ and more\u{7}\n");
         let keys = [
@@ -932,5 +942,6 @@ mod tests {
                 d.e.text = Text::new("a");
             }
         }
+        std::fs::remove_dir_all(&there).unwrap();
     }
 }

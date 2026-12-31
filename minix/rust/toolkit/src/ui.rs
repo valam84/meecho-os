@@ -322,6 +322,12 @@ impl Ui {
         self.input.pointer
     }
 
+    /// The wheel over `r`, for one that does not `scroll`: pixels down.
+    pub fn wheel(&mut self, r: Rect) -> i32 {
+        let over = self.listens() && self.pointer().is_some_and(|(x, y)| r.has(x, y));
+        if over { std::mem::take(&mut self.input.wheel) } else { 0 }
+    }
+
     /// Say that `id` can have the keyboard; whether it has it.
     pub fn takes_focus(&mut self, id: Id) -> bool {
         if self.listens() {

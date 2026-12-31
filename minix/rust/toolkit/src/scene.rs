@@ -17,7 +17,7 @@ pub enum Style {
     Body,
     Bold,
     Title,
-    /// All letters of one width.
+    /// All letters of one width, nine pixels.
     Code,
 }
 
@@ -165,7 +165,7 @@ impl Default for Painter {
                 face(REGULAR, 14.0),
                 face(BOLD, 14.0),
                 face(BOLD, 20.0),
-                face(CODE, 14.0),
+                face(CODE, 15.0),
             ],
             icons: HashMap::new(),
             shadow,

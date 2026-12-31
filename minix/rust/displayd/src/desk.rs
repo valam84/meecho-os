@@ -597,7 +597,7 @@ impl<M: Memory> Desk<M> {
         let can = Can { maximise: w.can_resize(), minimise: self.shell.is_some() };
         let buttons = can.buttons();
         if hung {
-            let title = format!("{} (not responding)", w.title);
+            let title = format!("{} (не отвечает)", w.title);
             self.decor.letter(&mut w.label, &title, w.drawn.w, buttons);
         } else {
             self.decor.letter(&mut w.label, &w.title, w.drawn.w, buttons);
@@ -2204,7 +2204,7 @@ mod tests {
 
         s.show_at(2_000_000 + PATIENCE);
         assert!(s.desk.look(&s.desk.windows[0]).hung);
-        assert!(s.desk.windows[0].label.text().ends_with("(not responding)"));
+        assert!(s.desk.windows[0].label.text().ends_with("(не отвечает)"));
         // It can still be moved; and then it answers after all.
         s.pull(1, (b.x - 40, b.y + 10), (b.x - 70, b.y + 40));
         s.ask(a, Request::Pong { serial }).unwrap();

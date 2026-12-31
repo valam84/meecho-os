@@ -71,6 +71,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "term"
+version = "0.1.0"
+dependencies = [
+ "meecho-palette",
+ "meecho-sys",
+ "meecho-toolkit",
+]
+
+[[package]]
 name = "uidemo"
 version = "0.1.0"
 dependencies = [

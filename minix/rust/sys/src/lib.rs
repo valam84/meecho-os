@@ -6,6 +6,7 @@
 pub mod fb;
 pub mod input;
 pub mod mem;
+pub mod pty;
 pub mod socket;
 pub mod time;
 
@@ -54,6 +55,21 @@ extern "C" {
 
 fn check(r: c_int) -> io::Result<c_int> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+}
+
+const NONBLOCK: c_int = if cfg!(target_os = "netbsd") { 4 } else { 0x800 };
+
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    const F_SETFL: c_int = 4;
+    // The access mode is no matter here: it cannot be changed.
+    // SAFETY: takes numbers.
+    check(unsafe { fcntl(fd, F_SETFL, NONBLOCK) }).map(|_| ())
+}
+
+fn close_on_exec(fd: RawFd) -> io::Result<()> {
+    const F_SETFD: c_int = 2;
+    // SAFETY: takes numbers.
+    check(unsafe { fcntl(fd, F_SETFD, 1) }).map(|_| ())
 }
 
 /// The number of a request on `len` bytes: `_IOW` with `write`, `_IOR` with

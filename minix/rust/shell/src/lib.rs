@@ -166,3 +166,198 @@ impl Shell {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meecho_toolkit::{keymap, mods, Input, Key};
+
+    const SCREEN: (i32, i32) = (1920, 1080);
+    const NOW: u64 = 1_000_000_000;
+
+    fn shell() -> Shell {
+        Shell { apps: apps::all(), ..Shell::default() }
+    }
+
+    fn window(s: &mut Shell, window: u32, state: u32) {
+        s.hear(&Event::Window { window, pid: 100 + window as i32, state }, NOW);
+    }
+
+    fn pass(s: &mut Shell, part: Part, ui: &mut Ui, i: Input) {
+        let r = s.place(part, SCREEN);
+        let i = Input { now: i.now.max(NOW), focused: true, ..i };
+        ui.pass(i, (r.w, r.h), |ui| s.ui(part, ui));
+    }
+
+    fn click(s: &mut Shell, part: Part, ui: &mut Ui, x: i32, y: i32, button: u32) {
+        let i = Input { pointer: Some((x, y)), ..Input::default() };
+        pass(s, part, ui, i);
+        pass(s, part, ui, Input { pressed: Some((button, 1)), ..i });
+        pass(s, part, ui, Input { released: Some(button), ..i });
+    }
+
+    fn press(s: &mut Shell, part: Part, ui: &mut Ui, key: u32, mods: u32) {
+        let key = Key { key, mods, char: keymap::char_of(key, mods) };
+        pass(s, part, ui, Input { key: Some(key), ..Input::default() });
+    }
+
+    #[test]
+    fn a_program_is_found_by_its_letters() {
+        let (mut s, mut ui, part) = (shell(), Ui::default(), Part::Popup(Open::Start));
+        s.hear(&Event::ShellKey { time: NOW, key: key::SUPER, mods: 0 }, NOW);
+        assert_eq!(s.open, Some(Open::Start));
+        pass(&mut s, part, &mut ui, Input::default());
+        // "ре" with the Russian letters.
+        for k in [key::H, 0x7_0017] {
+            press(&mut s, part, &mut ui, k, mods::SECOND_LAYOUT);
+        }
+        press(&mut s, part, &mut ui, key::ENTER, 0);
+        assert!(matches!(&s.orders[..], [Order::Start(a)] if a.name == "Редактор"), "{:?}", s.orders);
+        assert_eq!(s.open, None);
+        // What is no program is a command; arrows go around.
+        s.orders.clear();
+        s.toggle(Open::Start, NOW);
+        let mut ui = Ui::default();
+        pass(&mut s, part, &mut ui, Input::default());
+        for k in [key::L, key::S, key::UP, key::ENTER] {
+            press(&mut s, part, &mut ui, k, 0);
+        }
+        assert_eq!(s.orders, [Order::Run("ls".into())]);
+    }
+
+    #[test]
+    fn the_way_out_asks_once() {
+        let (mut s, mut ui, part) = (shell(), Ui::default(), Part::Popup(Open::Start));
+        s.toggle(Open::Start, NOW);
+        let foot = menu::height(s.apps.len()) - 28;
+        click(&mut s, part, &mut ui, 60, foot, 1);
+        assert_eq!((s.orders.len(), s.open), (0, Some(Open::Start)));
+        // Enter is for "no".
+        press(&mut s, part, &mut ui, key::ENTER, 0);
+        assert_eq!((s.orders.len(), s.open), (0, Some(Open::Start)));
+        click(&mut s, part, &mut ui, 60, foot, 1);
+        click(&mut s, part, &mut ui, 340, foot, 1);
+        assert_eq!((&s.orders[..], s.open), (&[Order::PowerOff][..], None));
+    }
+
+    #[test]
+    fn a_button_shows_and_puts_away() {
+        let (mut s, mut ui) = (shell(), Ui::default());
+        window(&mut s, 7, 0);
+        window(&mut s, 9, state::ACTIVE);
+        assert_eq!(s.desk.recent, [9, 7]);
+        click(&mut s, Part::Panel, &mut ui, 100, 20, 1);
+        click(&mut s, Part::Panel, &mut ui, 300, 20, 1);
+        assert_eq!(s.orders, [Order::Act(7, Action::Activate), Order::Act(9, Action::Minimise)]);
+        click(&mut s, Part::Panel, &mut ui, 300, 20, 2);
+        let Some(open @ Open::Window { number: 9, .. }) = s.open else { panic!("{:?}", s.open) };
+        s.orders.clear();
+        click(&mut s, Part::Popup(open), &mut Ui::default(), 60, menu::WINDOW.1 - 20, 1);
+        assert_eq!((&s.orders[..], s.open), (&[Order::Act(9, Action::Close)][..], None));
+        s.toggle(open, NOW + SAME_PRESS);
+        s.hear(&Event::WindowGone { window: 9 }, NOW);
+        assert_eq!(s.open, None);
+    }
+
+    #[test]
+    fn the_press_that_closes_does_not_open() {
+        let (mut s, mut ui) = (shell(), Ui::default());
+        s.toggle(Open::Start, NOW);
+        s.left(NOW);
+        click(&mut s, Part::Panel, &mut ui, 10, 40, 1);
+        assert_eq!(s.open, None);
+        click(&mut s, Part::Panel, &mut ui, 10, 40, 1);
+        assert_eq!(s.open, Some(Open::Start));
+        click(&mut s, Part::Panel, &mut ui, SCREEN.0 - 1, 40, 1);
+        s.left(NOW);
+        s.toggle(Open::Notes, NOW + SAME_PRESS);
+        assert_eq!(s.open, Some(Open::Notes));
+    }
+
+    #[test]
+    fn notes_come_and_go() {
+        let mut s = shell();
+        for i in 0..6 {
+            s.note(Icon::Bell, 0, &format!("Новость {i}"), "и ещё", 107, NOW);
+        }
+        assert_eq!((s.notes.shown().count(), s.notes.fresh), (4, 6));
+        let (first, second) = (s.notes.shown().next().unwrap().id, s.notes.shown().nth(1).unwrap().id);
+        s.notes.hold(first, NOW + 5_000_000);
+        assert!(!s.notes.expire(NOW + 5_000_000));
+        assert!(s.notes.expire(NOW + 6_500_000));
+        assert_eq!(s.notes.shown().map(|n| n.id).collect::<Vec<_>>(), [first]);
+        assert_ne!(first, second);
+        // A click brings the window it is from.
+        window(&mut s, 7, state::MINIMISED);
+        let n = s.notes.shown().next().unwrap().clone();
+        let mut ui = Ui::default();
+        let size = (notes::WIDTH, Shell::note_height(&ui, &n));
+        for i in [Input::default(), Input { pressed: Some((1, 1)), ..Input::default() }, Input { released: Some(1), ..Input::default() }] {
+            let i = Input { pointer: Some((50, 20)), now: NOW, ..i };
+            ui.pass(i, size, |ui| s.ui(Part::Note(n.id), ui));
+        }
+        assert_eq!((s.notes.shown().count(), &s.orders[..]), (0, &[Order::Act(7, Action::Activate)][..]));
+        s.toggle(Open::Notes, NOW);
+        assert_eq!((s.notes.fresh, s.notes.all.len()), (0, 6));
+        s.note(Icon::Bell, 0, "В списке", "", 0, NOW);
+        assert_eq!((s.notes.fresh, s.notes.shown().count()), (0, 0));
+    }
+
+    #[test]
+    fn the_list_of_alt_tab_stays_in_its_order() {
+        let mut s = shell();
+        (1..=3).for_each(|w| window(&mut s, w, state::ACTIVE));
+        s.hear(&Event::Switch { window: 2 }, NOW);
+        window(&mut s, 2, state::ACTIVE);
+        s.hear(&Event::Switch { window: 1 }, NOW);
+        let at = s.switch.clone().unwrap();
+        assert_eq!((at.windows, at.at), (vec![3, 2, 1], 1));
+        s.hear(&Event::Switch { window: 0 }, NOW);
+        assert_eq!(s.switch, None);
+    }
+
+    /// Whatever is done, and with however many windows.
+    #[test]
+    fn whatever_happens() {
+        let mut seed = 5u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) % n
+        };
+        let mut s = shell();
+        let mut uis: HashMap<String, Ui> = HashMap::new();
+        for step in 0..20_000u64 {
+            let now = NOW + step * 40_000;
+            match random(12) {
+                0 => window(&mut s, 1 + random(60), random(16)),
+                1 => s.hear(&Event::WindowGone { window: 1 + random(60) }, now),
+                2 => s.hear(&Event::ShellKey { time: now, key: [key::SUPER, key::N, key::ONE, key::E][random(4) as usize], mods: 8 }, now),
+                3 => s.hear(&Event::Switch { window: random(60) }, now),
+                4 => s.note(Icon::Bell, 0, "Слово", &"много слов ".repeat(random(40) as usize), 101, now),
+                5 => s.left(now),
+                _ => {}
+            }
+            s.notes.expire(now);
+            let mut parts = vec![Part::Panel];
+            parts.extend(s.open.map(Part::Popup));
+            parts.extend(s.switch.as_ref().map(|_| Part::Switcher));
+            parts.extend(s.notes.shown().map(|n| Part::Note(n.id)));
+            let part = parts[random(parts.len() as u32) as usize];
+            let mut r = s.place(part, SCREEN);
+            r.h = r.h.max(60);
+            assert!(r.x >= 0 && r.right() <= SCREEN.0, "{part:?} {r:?}");
+            let pointer = Some((random(r.w as u32) as i32, random(r.h as u32) as i32));
+            let key = [key::UP, key::DOWN, key::ENTER, key::TAB, key::ESCAPE, key::A][random(6) as usize];
+            let mut i = Input { now, pointer, focused: true, ..Input::default() };
+            let ui = uis.entry(format!("{part:?}")).or_default();
+            match random(4) {
+                0 => i.key = Some(Key { key, mods: 0, char: keymap::char_of(key, 0) }),
+                1 => i.pressed = Some((1 + random(2), 1)),
+                2 => i.released = Some(1),
+                _ => i.wheel = random(200) as i32 - 100,
+            }
+            ui.pass(i, (r.w, r.h), |ui| s.ui(part, ui));
+            s.orders.clear();
+        }
+    }
+}

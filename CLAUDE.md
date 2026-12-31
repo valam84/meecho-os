@@ -98,6 +98,11 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   Ресурсы диалога, списки, меню, прокрутку и значки проверяет
   `windows/run.py --only widgets` (нужен `x86_64-w64-mingw32-windres`).
   Проверка мышью — `windows/qemu-window.py --widgets`.
+  Загрузку DLL, номера comctl32, COM, прогресс и значки с палитрой
+  проверяет `windows/run.py --only loader`. Выравнивание стека в `W`
+  нужно UPX. Вызов со сдвинутым стеком проверять только в госте.
+  `windows/qemu-apps.py КАТАЛОГ -s СНИМКИ` ищет распакованные программы
+  по именам, каждую запускает в отдельной машине. Без каталога — SKIP.
   **Программы и шрифты ramdisk — копии.** После правки собрать каталог
   `~/tools-amd64/bin/nbmake-amd64 -C minix/usr.bin/winrun dependall install`,
   затем `MACHINE=amd64 bash releasetools/amd64_ramimage.sh -b`.

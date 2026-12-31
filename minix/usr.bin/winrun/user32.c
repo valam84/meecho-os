@@ -820,6 +820,7 @@ end_tree(struct window *w)
 	rgn_free(&w->upd);
 	free(w->text);
 	free(w->extra);
+	drop_subclasses(w);
 	free(w);
 }
 

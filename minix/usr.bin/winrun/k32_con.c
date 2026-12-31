@@ -504,6 +504,16 @@ SetConsoleCP(u32 cp)
 }
 
 static W HANDLE GetConsoleWindow(void) { return NULL; }
+/* The controlling terminal is inherited. There is no Windows console
+ * object to borrow from a different process. */
+static W BOOL
+AttachConsole(u32 pid)
+{
+	if (isatty(0) || isatty(1) || isatty(2))
+		return fail(ERROR_ACCESS_DENIED);
+	return fail(ERROR_INVALID_HANDLE);
+}
+
 static W BOOL AllocConsole(void) { return fail(ERROR_ACCESS_DENIED); }
 static W BOOL FreeConsole(void) { return 1; }
 
@@ -602,7 +612,7 @@ const struct export con_exports[] = {
 	F(SetConsoleCursorPosition), F(GetConsoleCursorInfo),
 	F(SetConsoleCursorInfo), F(GetConsoleCP), F(GetConsoleOutputCP),
 	F(SetConsoleCP), { "SetConsoleOutputCP", SetConsoleCP },
-	F(GetConsoleWindow), F(AllocConsole), F(FreeConsole),
+	F(GetConsoleWindow), F(AttachConsole), F(AllocConsole), F(FreeConsole),
 	F(SetConsoleTitleW), F(SetConsoleTitleA), F(GetConsoleTitleA),
 	F(SetConsoleCtrlHandler), F(GenerateConsoleCtrlEvent),
 	END

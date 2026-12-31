@@ -1690,6 +1690,81 @@ control_proc(wndproc f)
 	    f == default_proc ? f : NULL;
 }
 
+/* msctls_progress32: the range and position are signed 32-bit values. */
+struct progress { int low, high, pos, step; };
+
+static W i64
+progress_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h);
+	struct progress *p = w->control;
+	i64 old, pos;
+
+	if (msg == 0x81) {
+		p = w->control = malloc(sizeof(*p));
+		if (!p)
+			return 0;
+		*p = (struct progress){ 0, 100, 0, 10 };
+	}
+	if (!p)
+		return default_proc(h, msg, wp, lp);
+	old = pos = p->pos;
+	switch (msg) {
+	case 0x82:
+		free(p);
+		w->control = NULL;
+		return default_proc(h, msg, wp, lp);
+	case 0xf: {
+		u8 ps[72];
+		struct dc *d = thing_of(BeginPaint(h, ps), G_DC);
+		RECT r = client(w);
+		i64 span = (i64)p->high - p->low;
+
+		fill(d, &r, 0xe0e0e0);
+		if (span > 0) {
+			if (w->style & 4)
+				r.top = r.bottom - (pos - p->low) * r.bottom / span;
+			else
+				r.right = (pos - p->low) * r.right / span;
+			fill(d, &r, ACCENT);
+		}
+		EndPaint(h, ps);
+		return 0;
+	}
+	case 0x401: case 0x406:	/* PBM_SETRANGE, PBM_SETRANGE32 */
+		old = (u16)p->low | (u32)(u16)p->high << 16;
+		p->low = msg == 0x401 ? (int)(u16)lp : (int)wp;
+		p->high = msg == 0x401 ? (int)(u16)(lp >> 16) : (int)lp;
+		break;
+	case 0x402: pos = (int)wp; break;
+	case 0x403: pos += (int)wp; break;
+	case 0x404:
+		old = p->step;
+		p->step = (int)wp;
+		return old;
+	case 0x405:
+		pos += p->step;
+		if (pos > p->high)
+			pos = p->low;
+		else if (pos < p->low)
+			pos = p->high;
+		break;
+	case 0x407:
+		if (lp) {
+			FIELD(int, lp, 0) = p->low;
+			FIELD(int, lp, 4) = p->high;
+		}
+		return wp ? p->low : p->high;
+	case 0x408: return pos;
+	case 0x40d: return p->step;
+	default:
+		return default_proc(h, msg, wp, lp);
+	}
+	p->pos = MAX(p->low, MIN(p->high, pos));
+	invalidate(w, NULL, 0, 0);
+	return old;
+}
+
 void
 make_controls(void)
 {
@@ -1706,6 +1781,7 @@ make_controls(void)
 	our_class(u"ComboBox", 0x4008, choices_proc, NULL, 0);
 	our_class(u"Edit", 0x4008, edit_proc, NULL, 0);
 	our_class(u"#32770", 8, dialog_proc, (HANDLE)16, 32);
+	our_class(u"msctls_progress32", 0x4000, progress_proc, NULL, 0);
 	our_class(u"ScrollBar", 0x4008, scroll_proc, NULL, 0);
 	make_menu_class();
 }

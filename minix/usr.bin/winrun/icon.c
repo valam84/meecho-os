@@ -53,7 +53,7 @@ HANDLE
 load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 {
 	const u8 *group, *p = NULL, *bits, *mask;
-	u32 size, index = 0;
+	u32 size, index = 0, colours = 0;
 	int best = 0x7fffffff, n, k, w, h, bpp, stride, pitch, x, y;
 	struct icon *i;
 	LOCKED;
@@ -78,7 +78,8 @@ load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 		const u8 *e = group + 6 + 14 * k;
 		int distance = (cx ? abs(cx - (e[0] ? e[0] : 256)) : 0) +
 		    (cy ? abs(cy - (e[1] ? e[1] : 256)) : 0);
-		if (distance < best) {
+		if (distance < best || (distance == best &&
+		    FIELD(u16, e, 6) > FIELD(u16, p, 6))) {
 			best = distance;
 			p = e;
 		}
@@ -93,16 +94,24 @@ load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 	w = FIELD(int, p, 4);
 	h = FIELD(int, p, 8) / 2;
 	bpp = FIELD(u16, p, 14);
-	if (FIELD(u32, p, 0) != 40 || (bpp != 24 && bpp != 32) ||
+	if (FIELD(u32, p, 0) != 40 || (bpp != 1 && bpp != 4 &&
+	    bpp != 8 && bpp != 24 && bpp != 32) ||
 	    FIELD(u32, p, 16) != 0)
-		unsupported("LoadImage: icon must be an uncompressed 24/32-bit DIB");
+		unsupported("LoadImage: unsupported icon DIB");
 	if (w < 1 || h < 1 || w > 4096 || h > 4096)
 		return NULL;
 	stride = (w * bpp + 31) / 32 * 4;
 	pitch = (w + 31) / 32 * 4;
-	if (40U + (stride + pitch) * h > size)
+	if (bpp <= 8) {
+		colours = FIELD(u32, p, 32);
+		if (!colours)
+			colours = 1u << bpp;
+		if (colours > (1u << bpp))
+			return NULL;
+	}
+	if (40U + 4 * colours + (stride + pitch) * h > size)
 		return NULL;
-	bits = p + 40;
+	bits = p + 40 + 4 * colours;
 	mask = bits + stride * h;
 	i = new_icon(w, h);
 	i->t.stock = !!(flags & 0x8000);
@@ -113,6 +122,20 @@ load_icon(HANDLE m, const wc *name, int cx, int cy, u32 flags)
 	for (y = 0; y < h; y++)
 		for (x = 0; x < w; x++) {
 			const u8 *b = bits + y * stride + x * (bpp / 8);
+			if (colours) {
+				int bit = x * bpp;
+				u32 sample = bits[y * stride + bit / 8];
+				sample >>= 8 - bpp - (bit & 7);
+				sample &= (1u << bpp) - 1;
+				if (sample >= colours) {
+					forget_thing(i);
+					free(i->mask);
+					free(i->pixels);
+					free(i);
+					return NULL;
+				}
+				b = p + 40 + 4 * sample;
+			}
 			k = (h - 1 - y) * w + x;
 			i->pixels[k] = b[0] | b[1] << 8 | b[2] << 16;
 			if (bpp == 32 && b[3]) {

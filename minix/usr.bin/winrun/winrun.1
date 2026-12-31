@@ -25,12 +25,18 @@ The program sees the root directory as
 .Pa C:\e
 and finds files whatever the case of the letters in their names.
 Libraries of its own are looked for beside it.
+Built-in libraries may also be named by their full path under
+.Pa C:\eWindows\eSystem32 .
+An unused import from a known library does not prevent startup.
+Looking up an unavailable function with
+.Fn GetProcAddress
+returns a null pointer.
 .Pp
 To run a program that shows windows, start
 .Cm desktop
 and run the program from its terminal.
 Each top-level window has its own surface on the display server.
-Buttons, labels, edit controls, lists and scroll bars are drawn inside it.
+Buttons, labels, edit controls, lists, progress bars and scroll bars are drawn inside it.
 Programs may use modal and modeless dialogs from standard and extended
 dialog resources, attach menus and draw icons from their resources.
 Without a display server, a message box writes to standard error.
@@ -54,6 +60,8 @@ the status is not.
 exits 126 if the file cannot be loaded, and 127 if the program calls a function
 that is not there; the message names it.
 .Sh BUGS
+COM initialization records the threading model only.
+Attaching to another process's console is unavailable.
 Structured exception handling and Windows sockets are unavailable.
 The clipboard is local to the process.
 Window sizes are in pixels and do not follow desktop scale changes.
@@ -61,6 +69,6 @@ List boxes support single selection.
 Combo boxes support the non-editable drop-down list style.
 Drop-downs and popup menus are confined to their parent window.
 Menu resources must use the standard format.
-Icon resources must contain uncompressed 24-bit or 32-bit DIBs.
+Icon resources must contain uncompressed 1, 4, 8, 24 or 32-bit DIBs.
 PNG icons are unavailable.
 Set-user-ID bits of a Windows program have no effect.

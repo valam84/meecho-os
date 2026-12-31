@@ -1,0 +1,28 @@
+/* Two colours, top row red then blue, packed most significant bit first. */
+101 14
+BEGIN
+	0, 1, 1, 0x0202, 2, 1, 1, 64L, 111
+END
+111 3
+BEGIN
+	40L, 2L, 4L, 1, 1, 0L, 8L, 0L, 0L, 2L, 0L,
+	0x00ff0000L, 0x000000ffL, 0L, 64L, 0L, 0L
+END
+102 14
+BEGIN
+	0, 1, 1, 0x0202, 2, 1, 4, 64L, 112
+END
+112 3
+BEGIN
+	40L, 2L, 4L, 1, 4, 0L, 8L, 0L, 0L, 2L, 0L,
+	0x00ff0000L, 0x000000ffL, 0L, 1L, 0L, 0L
+END
+103 14
+BEGIN
+	0, 1, 1, 0x0202, 2, 1, 8, 64L, 113
+END
+113 3
+BEGIN
+	40L, 2L, 4L, 1, 8, 0L, 8L, 0L, 0L, 2L, 0L,
+	0x00ff0000L, 0x000000ffL, 0L, 256L, 0L, 0L
+END

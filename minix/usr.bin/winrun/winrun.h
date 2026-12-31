@@ -30,7 +30,7 @@ typedef u16 wc;			/* a Windows wide character: UTF-16 */
 typedef void *HANDLE;
 typedef int BOOL;
 
-#define W	__attribute__((ms_abi))
+#define W	__attribute__((ms_abi, force_align_arg_pointer))
 #define INVALID	((HANDLE)(intptr_t)-1)
 #define PAGE	4096UL
 #define ROUND(n, to)	(((u64)(n) + (to) - 1) & ~((u64)(to) - 1))
@@ -55,7 +55,7 @@ extern const struct export file_exports[], proc_exports[], con_exports[],
     sync_exports[], lock_exports[], thread_exports[], mem_exports[], nls_exports[], stdio_exports[],
     crt_exports[], math_exports[], advapi32_exports[], user32_exports[],
     shell32_exports[], oleaut32_exports[], ntdll_exports[],
-    ws2_32_exports[];
+    ws2_32_exports[], ole32_exports[], comctl32_exports[];
 
 /* pe.c: images and the list of modules */
 struct object;
@@ -74,7 +74,7 @@ struct module {
 };
 extern struct module *modules, *the_program;
 struct module	*load_program(const char *);
-struct module	*load_library(const char *, int);
+struct module	*load_library(const char *);
 struct module	*find_module(const char *);
 struct module	*module_at(const void *);
 void		*find_export(struct module *, const char *, u32);
@@ -100,6 +100,7 @@ struct thread {
 	HANDLE closes_itself;	/* _beginthread(): at the end */
 	u8 *tls[MAX_TLS];	/* a block for each module that has one */
 	void *fls[64];
+	u32 com_depth, sta;
 	struct queue *queue;	/* msg.c: its messages */
 };
 extern struct thread *threads, the_first;

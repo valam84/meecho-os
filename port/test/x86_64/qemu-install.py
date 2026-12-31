@@ -200,7 +200,8 @@ def whole(case, uefi, model, size=4 * GB, dev="c0d0p3"):
 	if "clean" not in pc.text(0):
 		pc.fail("the root was not clean")
 	pc.ok("test -c /dev/console && test -h /etc/mtab && test -x /usr/bin/su")
-	print("     %s: %s" % (case, pc.ok("df -k /").split("\n")[3]), flush=True)
+	print("     %s: %s" % (case, re.search(r"\n(/dev/.*)",
+	    pc.ok("df -k /"))[1]), flush=True)
 	pc.ok("cat /bin/* /sbin/* >/data; sync")
 	pc.type("/sbin/reboot")
 	pc.gone()

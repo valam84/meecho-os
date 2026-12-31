@@ -899,6 +899,13 @@ main(int argc, char *argv[])
 			continue;
 		}
 
+		/* The controller's driver was restarted. */
+		if (is_ipc_notify(ipc_status) && m.m_source == DS_PROC_NR) {
+			usb_hcd_news(&ecm_usb);
+			usbd_ep = usb_hcd();
+			continue;
+		}
+
 		/* lwip, and the ticks, once lwip knows this driver. */
 		if (nd_up) {
 			netdriver_process(&ecm_table, &m, ipc_status);

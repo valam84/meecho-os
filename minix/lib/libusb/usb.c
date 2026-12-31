@@ -1,3 +1,4 @@
+#define _SYSTEM 1	/* the kernel's answers are negative */
 #include <minix/config.h>
 #include <minix/const.h>
 #include <minix/usb.h>
@@ -10,7 +11,17 @@
 #include <string.h>
 
 static struct usb_urb * pending_urbs = NULL;
+/*
+ * The host controller driver, or 0 while there is none: it died, and the
+ * directory service has not named its successor yet.
+ */
 static endpoint_t hcd_ep;
+static char client_name[M_PATH_STRING_MAX];
+
+/* The devices this driver was given, to take back when their HCD is gone. */
+#define MAX_DEVS 32
+static unsigned devs[MAX_DEVS];
+static int ndevs;
 
 static void _usb_urb_complete(struct usb_driver *ud, unsigned int urb_id);
 
@@ -27,7 +38,7 @@ int usb_send_urb(struct usb_urb* urb)
 	}
 
 	if (hcd_ep == 0) {
-		return EINVAL;
+		return ENODEV;
 	}
 
 	/* setup grant */
@@ -49,6 +60,12 @@ int usb_send_urb(struct usb_urb* urb)
 		
 	/* send message */
 	res = ipc_sendrec(hcd_ep, &msg);
+
+	if (res == EDEADSRCDST) {
+		/* Its successor is announced: usb_hcd_news(). */
+		cpf_revoke(gid);
+		return ENODEV;
+	}
 
 	if (res != 0) {
 		panic("usb_send_urb: could not talk to hcd: %d", res);
@@ -86,7 +103,7 @@ int usb_cancle_urb(struct usb_urb* urb)
 		panic("usb_send_urb: urb == NULL!");
 	}
 	
-	if (urb->urb_id == USB_INVALID_URB_ID) {
+	if (urb->urb_id == USB_INVALID_URB_ID || hcd_ep == 0) {
 		return EINVAL;
 	}
 
@@ -96,6 +113,9 @@ int usb_cancle_urb(struct usb_urb* urb)
 
 	/* send message */
 	res = ipc_sendrec(hcd_ep, &msg);
+
+	if (res == EDEADSRCDST)
+		return ENODEV;
 	
 	if (res != 0) {
 		panic("usb_cancle_urb: could not talk to hcd: %d", res);
@@ -123,12 +143,50 @@ int usb_cancle_urb(struct usb_urb* urb)
  * "usbd", or whatever the client's own hcd= argument names.  A PC has more
  * than one controller, each with its own driver and its own clients.
  */
+static void hcd_label(char *label, size_t size)
+{
+	strlcpy(label, "usbd", size);
+	(void)env_get_param("hcd", label, size);
+}
+
 int usb_find_hcd(endpoint_t *endpt)
 {
-	char label[DS_MAX_KEYLEN] = "usbd";
+	char label[DS_MAX_KEYLEN];
 
-	(void)env_get_param("hcd", label, sizeof(label));
+	hcd_label(label, sizeof(label));
 	return ds_retrieve_label_endpt(label, endpt);
+}
+
+/*
+ * Say hello to the HCD that carries the label now.  Dead already is an
+ * answer: there will be news of the next one.
+ */
+static int hello(void)
+{
+	endpoint_t ep;
+	message msg;
+	int res;
+
+	hcd_ep = 0;
+	if ((res = usb_find_hcd(&ep)) != 0)
+		return res;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.m_type = USB_RQ_INIT;
+	strlcpy(msg.USB_RB_INIT_NAME, client_name, M_PATH_STRING_MAX);
+
+	res = ipc_sendrec(ep, &msg);
+	if (res == EDEADSRCDST)
+		return res;
+	if (res != 0)
+		panic("usb_init: can't talk to USB: %d", res);
+	if (msg.m_type != USB_REPLY)
+		panic("usb_init: bad reply from USB: %d", msg.m_type);
+	if (msg.USB_RESULT != 0)
+		panic("usb_init: init failed: %ld", msg.USB_RESULT);
+
+	hcd_ep = ep;
+	return 0;
 }
 
 /*****************************************************************************
@@ -136,35 +194,77 @@ int usb_find_hcd(endpoint_t *endpt)
  ****************************************************************************/
 int usb_init(char *name) 
 {
+	char label[DS_MAX_KEYLEN], key[DS_MAX_KEYLEN + 2];
+	endpoint_t ep;
 	int res;
-	message msg;
 
-	/* get the endpoint of the HCD */
-	res = usb_find_hcd(&hcd_ep);
+	strlcpy(client_name, name, sizeof(client_name));
 
-	if (res != 0) {
+	/*
+	 * Asked for before the HCD is looked up, so that nothing falls
+	 * between.  Without it a client goes on with an HCD that crashed
+	 * only by being restarted itself.
+	 */
+	hcd_label(label, sizeof(label));
+	snprintf(key, sizeof(key), "^%s$", label);
+	res = ds_subscribe(key, DSF_TYPE_LABEL | DSF_OVERWRITE);
+	if (res != 0)
+		printf("usb_init: no news of \"%s\" to be had: %d\n", label,
+		    res);
+
+	if ((res = usb_find_hcd(&ep)) != 0)
 		panic("usb_init: no USB host controller driver: %d", res);
-	}
 
-	msg.m_type = USB_RQ_INIT;
-
-	strncpy(msg.USB_RB_INIT_NAME, name, M_PATH_STRING_MAX);
-	
-	res = ipc_sendrec(hcd_ep, &msg);
-
-	if (res != 0) {
-		panic("usb_init: can't talk to USB: %d", res);
-	}
-
-	if (msg.m_type != USB_REPLY) {
-		panic("usb_init: bad reply from USB: %d", msg.m_type);
-	}
-
-	if (msg.USB_RESULT != 0 ) {
-		panic("usb_init: init failed: %ld", msg.USB_RESULT);
-	}
+	if (hello() != 0)
+		printf("usb_init: \"%s\" is down; waiting for it\n", label);
 
 	return 0;
+}
+
+/*****************************************************************************
+ *         usb_hcd                                                           *
+ ****************************************************************************/
+/* Whom to expect messages from: the HCD in use, or NONE. */
+endpoint_t usb_hcd(void)
+{
+	return hcd_ep == 0 ? NONE : hcd_ep;
+}
+
+/*****************************************************************************
+ *         usb_hcd_news                                                      *
+ ****************************************************************************/
+/*
+ * To be called on a notification from the directory service: the label of
+ * the HCD was published, so an HCD has started under it.  The devices and
+ * transfers of the one before are gone: each transfer ends with ENODEV and
+ * each device is withdrawn, as if all of them had been pulled out, and the
+ * new HCD is told that this driver is here.
+ */
+void usb_hcd_news(struct usb_driver *ud)
+{
+	struct usb_urb *urb;
+	char key[DS_MAX_KEYLEN];
+	int n = 0, type;
+
+	while (ds_check(key, &type, NULL) == OK)
+		n++;
+	if (n == 0)
+		return;
+
+	hcd_ep = 0;
+
+	while ((urb = pending_urbs) != NULL) {
+		pending_urbs = urb->next;
+		urb->next = NULL;
+		cpf_revoke(urb->gid);
+		urb->status = ENODEV;
+		urb->actual_length = 0;
+		ud->urb_completion(urb);
+	}
+	while (ndevs > 0)
+		ud->disconnect_device(devs[--ndevs]);
+
+	(void)hello();
 }
 
 /*****************************************************************************
@@ -207,6 +307,26 @@ static void _usb_urb_complete(struct usb_driver *ud, unsigned int urb_id)
 	}
 }
 
+static void dev_remove(unsigned int id)
+{
+	int i;
+
+	for (i = 0; i < ndevs; i++)
+		if (devs[i] == id) {
+			devs[i] = devs[--ndevs];
+			return;
+		}
+}
+
+static void dev_add(unsigned int id)
+{
+	dev_remove(id);
+	if (ndevs < MAX_DEVS)
+		devs[ndevs++] = id;
+	else
+		printf("libusb: more than %d devices\n", MAX_DEVS);
+}
+
 /*****************************************************************************
  *         usb_handle_msg                                                    *
  ****************************************************************************/
@@ -225,14 +345,20 @@ int usb_handle_msg(struct usb_driver *ud, message *msg)
 		return -1;
 	}
 
+	/* Left over from an HCD that is no more. */
+	if (msg->m_source != hcd_ep)
+		return 0;
+
 	switch(msg->m_type) {
 		case USB_COMPLETE_URB:
 			_usb_urb_complete(ud, (unsigned int)msg->USB_URB_ID);
 			return 0;
 		case USB_ANNOUCE_DEV:
+			dev_add((unsigned int)msg->USB_DEV_ID);
 			ud->connect_device(msg->USB_DEV_ID, msg->USB_INTERFACES);
 			return 0;
 		case USB_WITHDRAW_DEV:
+			dev_remove((unsigned int)msg->USB_DEV_ID);
 			ud->disconnect_device(msg->USB_DEV_ID);
 			return 0;
 		default:
@@ -250,7 +376,7 @@ usb_send_info(long info_type, long info_value)
 	int res = usb_send_dev_info(0, info_type, info_value);
 
 	/* The old contract: anything but success is the HCD gone wrong. */
-	if (res != 0)
+	if (res != 0 && res != ENODEV)
 		panic("usb_send_info: got illegal response from HCD: %d", res);
 	return res;
 }
@@ -275,6 +401,9 @@ usb_send_dev_info(int dev_id, long info_type, long info_value)
 	int res;
 	message msg;
 
+	if (hcd_ep == 0)
+		return ENODEV;
+
 	/* Prepare message */
 	memset(&msg, 0, sizeof(msg));
 	msg.m_type		= USB_RQ_SEND_INFO;
@@ -284,6 +413,9 @@ usb_send_dev_info(int dev_id, long info_type, long info_value)
 
 	/* Send/receive message */
 	res = ipc_sendrec(hcd_ep, &msg);
+
+	if (res == EDEADSRCDST)
+		return ENODEV;
 
 	if (res != 0)
 		panic("usb_send_info: could not talk to HCD: %d", res);

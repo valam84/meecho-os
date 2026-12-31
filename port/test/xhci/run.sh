@@ -33,7 +33,8 @@ CFLAGS="$CFLAGS -I$HERE/shim -I$HERE -I$SRC -D_GNU_SOURCE"
 rm -f "$OBJ"/*.o
 # The driver's register writes reach the model as they are made
 # (mmiohook.h); the model and the checks keep plain stores.
-for f in "$SRC/xhci_ring.c" "$SRC/xhci_dev.c" "$SRC/xhci_tree.c"; do
+for f in "$SRC/xhci_mem.c" "$SRC/xhci_ring.c" "$SRC/xhci_dev.c" \
+    "$SRC/xhci_tree.c"; do
 	o="$OBJ/$(basename "$f" .c).o"
 	$CC $CFLAGS -include "$HERE/mmiohook.h" -c "$f" -o "$o"
 done

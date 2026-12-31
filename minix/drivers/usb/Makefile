@@ -12,6 +12,11 @@ SUBDIR+=	usb_storage usb_hub
 SUBDIR+=	xhci
 .endif
 
+# OHCI, for a PC's USB 2 connectors: mice and keyboards there are its.
+.if ${MACHINE_ARCH} == "x86_64"
+SUBDIR+=	ohci
+.endif
+
 # A keyboard, through the boot protocol.  Only where something above it
 # turns key events into characters: tty on aarch64 does since the screen
 # console (arch/aarch64/keyboard.c), and so does x86_64; i386 has pckbd for

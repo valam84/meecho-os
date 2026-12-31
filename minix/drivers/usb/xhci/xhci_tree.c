@@ -239,7 +239,7 @@ xhci_device_remove(struct xhci_device *dev)
 void
 xhci_root_ports(void)
 {
-	unsigned p, news, reg;
+	unsigned p, news;
 	uint32_t v;
 	struct xhci_device *dev;
 
@@ -249,10 +249,9 @@ xhci_root_ports(void)
 	for (p = 0; p < xhci.nports && p < XHCI_MAX_PORTS; p++) {
 		if (!(news & (1u << p)))
 			continue;
-		reg = xhci.caplength + XHCI_PORTSC(p);
-		v = xhci_rd(xhci.regs, reg);
+		v = xhci_portsc(p);
 		if (v & XHCI_PORTSC_CHANGES)
-			xhci_wr(xhci.regs, reg, XHCI_PORTSC_KEEP(v) |
+			xhci_portsc_set(p, XHCI_PORTSC_KEEP(v) |
 			    (v & XHCI_PORTSC_CHANGES));
 		if (xhci.port_major[p] != 2)
 			continue;
@@ -279,7 +278,7 @@ xhci_root_ports(void)
 			continue;
 
 		micro_delay(100000);
-		v = xhci_rd(xhci.regs, reg);
+		v = xhci_portsc(p);
 		if (!(v & XHCI_PORTSC_CCS)) {
 			log_info(&xhci_log, "port %u: a device came and went\n",
 			    p + 1);

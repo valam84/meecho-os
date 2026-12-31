@@ -886,10 +886,16 @@ struct rproc *rp;				/* pointer to service slot */
   /* No need to inform VFS and VM, cleanup is done on exit automatically. */
 
 #if USE_PCI
-  /* If PCI properties are set, inform the PCI driver. */
-  if(rpub->pci_acl.rsp_nr_device || rpub->pci_acl.rsp_nr_class) {
+  /*
+   * If PCI properties are set, inform the PCI driver.  Not at shutdown: every
+   * service has a SIGTERM coming then, the PCI driver too, and it does not run
+   * until RS has passed that signal on.  RS waiting for its answer would wait
+   * for good, and the machine stay on.
+   */
+  if(!shutting_down &&
+      (rpub->pci_acl.rsp_nr_device || rpub->pci_acl.rsp_nr_class)) {
       r = pci_del_acl(rpub->endpoint);
-      if (r != OK && !shutting_down) {
+      if (r != OK) {
           printf("RS: pci_del_acl call failed (error %d)\n", r);
           result = r;
       }

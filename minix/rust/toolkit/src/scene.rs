@@ -5,6 +5,7 @@ use crate::icon::Icon;
 use meecho_raster::shape::{coverage, round_rect};
 use meecho_raster::{fade, over, premultiply, Canvas, Damage, Image, Rect, Stencil};
 use meecho_text::{Face, Font};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -173,7 +174,17 @@ impl Default for Painter {
     }
 }
 
+thread_local! {
+    static PAINTER: Rc<RefCell<Painter>> = Rc::default();
+}
+
 impl Painter {
+    /// The program's one.  A menu that opens finds the letters that the
+    /// panel has drawn: to make them all again is what it would wait for.
+    pub(crate) fn shared() -> Rc<RefCell<Painter>> {
+        PAINTER.with(Rc::clone)
+    }
+
     pub(crate) fn face(&self, style: Style) -> &Face {
         &self.faces[style as usize]
     }

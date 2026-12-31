@@ -175,6 +175,10 @@ impl Shell {
 
     /// The list behind the bell.
     pub fn notes_ui(&mut self, ui: &mut Ui) {
+        if ui.shortcut(meecho_toolkit::key::ESCAPE, 0) {
+            self.open = None;
+            self.changed = true;
+        }
         ui.set_ground(look::ground());
         let mut r = ui.area();
         let mut head = r.cut_top(52);
@@ -224,6 +228,7 @@ impl Shell {
         if let Some(pid) = gone {
             self.go_to(pid);
             self.open = None;
+            self.changed = true;
         }
     }
 }

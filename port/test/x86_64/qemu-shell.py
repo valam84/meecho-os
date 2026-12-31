@@ -37,8 +37,11 @@ def steps(m):
 		return 56 + 214 * i + 105, h - 5
 
 	def click(x, y, b=1):
+		# QEMU's mouse says 127 points at a time: a long way takes it
+		# a second and more.
 		m.move(-3000, -3000)
 		m.move(x, y)
+		time.sleep(2)
 		m.mon("mouse_button %d" % b)
 		time.sleep(.1)
 		m.mon("mouse_button 0")
@@ -78,11 +81,15 @@ def steps(m):
 	m.until("no mark at the bell", is_(*bell))
 	time.sleep(2)
 	m.shot("notes")
+	above = w - 200, h - 450
+	bare = m.color(*above)
 	click(*bell)
+	m.until("no list", lambda: m.color(*above) != bare)
 	m.until("still marked", lambda: not is_(*bell)())
-	time.sleep(1)
+	time.sleep(.5)
 	m.shot("list")
 	m.key("esc")
+	m.until("the list stays", lambda: m.color(*above) == bare)
 	yield "notes: from a program, and of a service that was restarted"
 
 	# QEMU holds each key down for so long before the next.
@@ -90,12 +97,12 @@ def steps(m):
 	m.until("no other window", is_(*button(0)), 8)
 	m.shot("switch")
 	time.sleep(3)
-	click(56 + 100, h - 20)
+	click(56 + 40, h - 20)
 	m.until("not put away", is_(*button(1)))
 	m.shot("away")
-	click(56 + 100, h - 20)
+	click(56 + 40, h - 20)
 	m.until("not back", is_(*button(0)))
-	click(56 + 100, h - 20, 2)
+	click(56 + 40, h - 20, 2)
 	time.sleep(.5)
 	m.shot("menu")
 	m.key("up")

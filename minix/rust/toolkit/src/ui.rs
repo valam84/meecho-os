@@ -14,8 +14,10 @@ use crate::theme;
 use meecho_display::mods;
 use meecho_motion::Spring;
 use meecho_raster::{fade, mix, Canvas, Damage, Rect};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 pub type Id = u64;
 
@@ -97,7 +99,7 @@ struct Kept {
 pub struct Ui {
     pub(crate) input: Input,
     size: (i32, i32),
-    painter: Painter,
+    painter: Rc<RefCell<Painter>>,
 
     layers: Vec<Layer>,
     current: usize,
@@ -131,7 +133,7 @@ impl Default for Ui {
         Ui {
             input: Input::default(),
             size: (0, 0),
-            painter: Painter::default(),
+            painter: Painter::shared(),
             layers: Vec::new(),
             current: 0,
             clip: Rect::default(),
@@ -206,7 +208,7 @@ impl Ui {
 
     /// Draw the part `r` of the picture.
     pub fn paint(&mut self, c: &mut Canvas, r: Rect) {
-        self.painter.paint(c, &self.shown, r);
+        self.painter.borrow_mut().paint(c, &self.shown, r);
     }
 
     /// When the next pass is due even if nothing happens; a time that has
@@ -457,16 +459,16 @@ impl Ui {
     }
 
     pub fn width(&self, style: Style, text: &str) -> i32 {
-        self.painter.face(style).width(text).ceil() as i32
+        self.painter.borrow().face(style).width(text).ceil() as i32
     }
 
     pub fn line_height(&self, style: Style) -> i32 {
-        self.painter.face(style).height()
+        self.painter.borrow().face(style).height()
     }
 
     /// The place between two letters of `text` nearest to `x` pixels.
     pub fn hit(&self, style: Style, text: &str, x: i32) -> usize {
-        self.painter.face(style).hit(text, x as f32)
+        self.painter.borrow().face(style).hit(text, x as f32)
     }
 
     /// A line of text as it is, its corner at (x, y).
@@ -483,7 +485,7 @@ impl Ui {
 
     /// A line in the middle of the height of `r`, cut with "…" if it is wider.
     pub fn label(&mut self, r: Rect, style: Style, color: u32, align: Align, text: &str) {
-        let text = self.painter.face(style).fit(text, r.w as f32).into_owned();
+        let text = self.painter.borrow().face(style).fit(text, r.w as f32).into_owned();
         let x = match align {
             Align::Left => r.x,
             Align::Middle => r.x + (r.w - self.width(style, &text)) / 2,
@@ -493,7 +495,7 @@ impl Ui {
     }
 
     pub fn wrap<'a>(&self, style: Style, text: &'a str, width: i32) -> Vec<&'a str> {
-        self.painter.face(style).wrap(text, width as f32)
+        self.painter.borrow().face(style).wrap(text, width as f32)
     }
 
     /// Text in as many lines as it takes; how high it is.

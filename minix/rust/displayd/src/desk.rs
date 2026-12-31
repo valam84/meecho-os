@@ -1133,11 +1133,15 @@ impl<M: Memory> Desk<M> {
         self.grab = Grab::Ground;
         let last = self.click.take();
         self.keyboard.use_mods();
-        let Some((i, part)) = self.under() else {
-            // Beside a menu: it loses the keyboard, and goes.
-            let menu = self.focus.and_then(|n| self.find(n)).filter(|i| !self.windows[*i].is_window());
-            return if menu.is_some() { self.focus_top(time) };
-        };
+        let under = self.under();
+        // Beside a menu: it loses the keyboard, and goes.  A note is not
+        // beside anything.
+        let menu = self.focus.and_then(|n| self.find(n)).filter(|i| !self.windows[*i].is_window());
+        let beside = |m| under.is_none_or(|u| u.0 != m && self.windows[u.0].role != Some(Role::Note));
+        if menu.is_some_and(beside) {
+            self.focus_top(time);
+        }
+        let Some((i, part)) = under else { return };
         let w = &self.windows[i];
         let Some(client) = w.client else { return };
         let name = (client, w.id);
@@ -2401,7 +2405,8 @@ mod tests {
         s.desk.key(9, 0xe3, false);
         let tap = Event::ShellKey { time: 9, key: KEY_PAGE | 0xe3, mods: 0 };
         assert_eq!(s.events(shell), [tap]);
-        for beside in [(630, 5), (s.at(a).right() - 3, s.at(a).y + 5)] {
+        s.part(shell, 9, Role::Panel, Rect::new(0, H - 40, W, 40));
+        for beside in [(630, 5), (W / 2, H - 5), (s.at(a).right() - 3, s.at(a).y + 5)] {
             s.part(shell, 2, Role::Menu, Rect::new(4, H - 344, 200, 300));
             assert_eq!(s.active(), Some(shell));
             s.part(shell, 3, Role::Note, Rect::new(W - 210, 10, 200, 80));

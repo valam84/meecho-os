@@ -1,4 +1,5 @@
-//! How large everything is: the sign on the panel, the choice, and the keys.
+//! The screen: how large everything on it is, and after how long it goes dark.
+//! The sign on the panel, the choice, and the keys.
 
 use crate::{look, panel, Order, Shell};
 use meecho_toolkit::{key, theme, Align, Icon, Rect, Scale, Style, Ui};
@@ -30,8 +31,40 @@ pub fn pixels(scale: Scale, r: Rect, points: (i32, i32), screen: (i32, i32)) -> 
     Rect::new(p.x.min(screen.0 - w), y.max(0), w, h)
 }
 
+/// Seconds, 0: never.
+const RESTS: [(u32, &str); 4] = [(300, "5 мин"), (600, "10 мин"), (1800, "30 мин"), (0, "Никогда")];
+pub const REST: u32 = 600;
+
+/// One of several: text, whether it is so now, whether it can be.  The one
+/// that is chosen instead.
+fn choice(ui: &mut Ui, name: &str, mut row: Rect, all: &[(String, bool, bool)]) -> Option<usize> {
+    let mut chosen = None;
+    ui.round(row, 9, look::warm(0.06));
+    for (i, (text, now, can)) in all.iter().enumerate() {
+        let cell = row.cut_left(row.w / (all.len() - i) as i32);
+        let id = ui.id((name, i));
+        let t = if *can { ui.touch(id, cell) } else { Default::default() };
+        if *now {
+            ui.round(cell.inset(3), 7, theme::solid(theme::ACCENT));
+        } else if t.hot {
+            ui.round(cell.inset(3), 7, look::warm(if t.held { 0.06 } else { 0.1 }));
+        }
+        let color = match () {
+            _ if *now => theme::BACK,
+            _ if *can => theme::TEXT,
+            _ => theme::FAINT,
+        };
+        let style = if *now { Style::Bold } else { Style::Body };
+        ui.label(cell, style, color, Align::Middle, text);
+        if t.clicked && !now {
+            chosen = Some(i);
+        }
+    }
+    chosen
+}
+
 impl Shell {
-    pub const SIZE: (i32, i32) = (WIDTH, HEAD + 1 + 118);
+    pub const SIZE: (i32, i32) = (WIDTH, HEAD + 1 + 198);
 
     /// One step up or down, as far as the screen allows.
     pub(crate) fn step_size(&mut self, up: bool) {
@@ -52,41 +85,30 @@ impl Shell {
         let mut head = r.cut_top(HEAD);
         head.cut_left(16);
         head.cut_right(16);
-        ui.label(head, Style::Bold, theme::STRONG, Align::Left, "Размер текста и окон");
+        ui.label(head, Style::Bold, theme::STRONG, Align::Left, "Экран");
         let (w, h) = self.screen;
         ui.label(head, Style::Small, theme::QUIET, Align::Right, &format!("{w} × {h}"));
         ui.rule(r.cut_top(1));
         let mut r = r.inset(16);
 
-        let mut row = r.cut_top(38);
-        ui.round(row, 9, look::warm(0.06));
-        let n = Scale::ALL.len() as i32;
-        for (i, s) in Scale::ALL.into_iter().enumerate() {
-            let cell = row.cut_left(row.w / (n - i as i32));
-            let (now, can) = (s == self.scale, fits(s, self.screen));
-            let id = ui.id(("size", i));
-            let t = if can { ui.touch(id, cell) } else { Default::default() };
-            if now {
-                ui.round(cell.inset(3), 7, theme::solid(theme::ACCENT));
-            } else if t.hot {
-                ui.round(cell.inset(3), 7, look::warm(if t.held { 0.06 } else { 0.1 }));
-            }
-            let color = match () {
-                _ if now => theme::BACK,
-                _ if can => theme::TEXT,
-                _ => theme::FAINT,
-            };
-            let style = if now { Style::Bold } else { Style::Body };
-            ui.label(cell, style, color, Align::Middle, &format!("{} %", s.percent()));
-            if t.clicked && !now {
-                self.orders.push(Order::Scale(s));
-            }
+        ui.label(r.cut_top(18), Style::Small, look::SOFT, Align::Left, "Размер текста и окон");
+        r.cut_top(6);
+        let sizes = Scale::ALL.map(|s| (format!("{} %", s.percent()), s == self.scale, fits(s, self.screen)));
+        if let Some(i) = choice(ui, "size", r.cut_top(38), &sizes) {
+            self.orders.push(Order::Scale(Scale::ALL[i]));
         }
-        r.cut_top(12);
-        let all = Scale::ALL.into_iter().all(|s| fits(s, self.screen));
-        let hint = if all { "Меняется сразу, программы не закрываются" } else { "Крупнее этот экран не вместит" };
-        ui.label(r.cut_top(18), Style::Small, look::SOFT, Align::Left, hint);
-        ui.label(r.cut_top(18), Style::Small, theme::QUIET, Align::Left, "С клавиатуры: Super и + или −");
+        r.cut_top(8);
+        let all = sizes.iter().all(|s| s.2);
+        let hint = if all { "Super и + или −, программы не закрываются" } else { "Крупнее этот экран не вместит" };
+        ui.label(r.cut_top(18), Style::Small, theme::QUIET, Align::Left, hint);
+        r.cut_top(16);
+
+        ui.label(r.cut_top(18), Style::Small, look::SOFT, Align::Left, "Гасить, если компьютером не пользуются");
+        r.cut_top(6);
+        let rests = RESTS.map(|(s, text)| (text.to_owned(), s == self.rest, true));
+        if let Some(i) = choice(ui, "rest", r.cut_top(38), &rests) {
+            self.orders.push(Order::Rest(RESTS[i].0));
+        }
     }
 
     /// The sign on the panel, in the middle of `r`.

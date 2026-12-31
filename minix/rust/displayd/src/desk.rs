@@ -10,6 +10,7 @@ use crate::paint::{self, Button, Can, Decor, Frame, Label, Look};
 use crate::picture::{self, Picture, Shape};
 use crate::pointer::Action;
 use crate::queue::Queue;
+use crate::rest::Rest;
 pub use crate::window::Memory;
 use crate::window::{least, Buffer, Commit, Fill, Window};
 use meecho_display_proto::{
@@ -51,6 +52,8 @@ const PATIENCE: u64 = 3_000_000;
 const ASK: u64 = 1_000_000;
 /// How long the places of windows from before a fall are kept for them.
 const KEEP: u64 = 30_000_000;
+/// The longest wait for the dark, in seconds.
+const MAX_REST: u32 = 24 * 60 * 60;
 
 /// The sides of a window, a set of bits.
 const LEFT: u8 = 1;
@@ -168,6 +171,9 @@ pub struct Desk<M> {
     rearranged: bool,
     /// The user has chosen since `new_scale` was last called.
     rescaled: bool,
+    rest: Rest,
+    /// The key that has ended the dark, until it is let go.
+    waker: Option<u16>,
 
     x: i32,
     y: i32,
@@ -236,6 +242,8 @@ impl<M: Memory> Desk<M> {
             saved_until: 0,
             rearranged: false,
             rescaled: false,
+            rest: Rest::default(),
+            waker: None,
             x: width / 2,
             y: height / 2,
             cursor_shown: true,
@@ -679,6 +687,12 @@ impl<M: Memory> Desk<M> {
             Request::SetScale { percent } => {
                 let scale = Scale::from_percent(percent).ok_or((Fault::Request, percent))?;
                 self.set_scale(scale, now);
+            }
+            Request::SetRest { seconds } => {
+                if seconds > MAX_REST {
+                    return Err((Fault::Request, seconds));
+                }
+                self.rest.set(seconds, now);
             }
             Request::Quit => self.quit = true,
         }
@@ -1150,8 +1164,29 @@ impl<M: Memory> Desk<M> {
 
     // Input.
 
+    /// Somebody is there.  True if the screen was dark: a press is then for
+    /// nobody.
+    fn stir(&mut self, time: u64) -> bool {
+        let shade = self.rest.stir(time);
+        if shade > 0 {
+            self.damage_screen(self.screen());
+        }
+        shade == 255
+    }
+
+    /// Seconds without input until the screen goes dark.
+    pub fn rest(&self) -> u32 {
+        self.rest.seconds()
+    }
+
+    pub fn set_rest(&mut self, seconds: u32, now: u64) {
+        self.rest.set(seconds.min(MAX_REST), now);
+    }
+
     pub fn pointer_action(&mut self, time: u64, action: Action) {
+        let was_dark = self.stir(time);
         match action {
+            Action::Wheel(_) | Action::Button { pressed: true, .. } if was_dark => {}
             Action::Motion { dx, dy } => self.motion(time, dx, dy),
             Action::Wheel(notches) => {
                 self.look_under_pointer(time);
@@ -1551,6 +1586,13 @@ impl<M: Memory> Desk<M> {
     }
 
     pub fn key(&mut self, time: u64, key: u16, pressed: bool) -> Command {
+        if self.stir(time) && pressed {
+            self.waker = Some(key);
+        }
+        if self.waker == Some(key) {
+            self.waker = self.waker.filter(|_| pressed);
+            return Command::None;
+        }
         if !self.keyboard.change(key, pressed) {
             return Command::None;
         }
@@ -1703,6 +1745,9 @@ impl<M: Memory> Desk<M> {
     /// Bring everything that moves to where it is at `now`, and see who has
     /// not answered.
     pub fn tick(&mut self, now: u64) {
+        if self.rest.tick(now) {
+            self.damage_screen(self.screen());
+        }
         let mut i = 0;
         while i < self.windows.len() {
             let w = &mut self.windows[i];
@@ -1751,14 +1796,15 @@ impl<M: Memory> Desk<M> {
 
     /// Something moves by itself: a frame is wanted at every beat.
     pub fn moves(&self) -> bool {
-        self.zone_fade.is_some() || self.windows.iter().any(Window::moves)
+        self.rest.moves() || self.zone_fade.is_some() || self.windows.iter().any(Window::moves)
     }
 
     /// When `tick` has something to find out, if nothing moves.
     pub fn deadline(&self) -> Option<u64> {
         let waiting = self.clients.iter().flatten().filter(|c| !c.hung);
         let answer = waiting.filter_map(|c| c.asked).map(|t| t + PATIENCE).min();
-        answer.into_iter().chain((!self.saved.is_empty()).then_some(self.saved_until)).min()
+        let known = answer.into_iter().chain(self.rest.deadline());
+        known.chain((!self.saved.is_empty()).then_some(self.saved_until)).min()
     }
 
     // The places of the windows, for the server that comes after a fall.
@@ -1854,6 +1900,9 @@ impl<M: Memory> Desk<M> {
     /// Something has changed on the screen, or somebody waits for a frame
     /// that changes nothing.
     pub fn wants_frame(&self) -> bool {
+        if self.rest.sleeps() {
+            return false;
+        }
         !self.damage.is_empty()
             || self.windows.iter().any(|w| !w.minimised && w.commit.is_some_and(|c| c.frame == 0))
     }
@@ -1864,9 +1913,15 @@ impl<M: Memory> Desk<M> {
         let damage = std::mem::take(&mut self.damage);
         let looks: Vec<Look> = self.windows.iter().map(|w| self.look(w)).collect();
         for r in damage.rects() {
-            self.compose_rect(canvas, *r, &looks);
+            if !self.rest.is_dark() {
+                self.compose_rect(canvas, *r, &looks);
+            }
+            if self.rest.shade() > 0 {
+                canvas.wash(*r, self.rest.shade() << 24);
+            }
         }
         drop(looks);
+        self.rest.has_drawn();
         // One that nobody sees waits until somebody does.
         let seen = self.windows.iter_mut().filter(|w| !w.minimised);
         for c in seen.filter_map(|w| w.commit.as_mut()) {
@@ -2821,6 +2876,63 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_rests_and_the_first_press_only_wakes_it() {
+        let mut s = Stand::new();
+        let shell = s.shell();
+        let c = s.window(200, 100, FORMAT_XRGB8888);
+        s.settle();
+        s.events(c);
+        // Nobody has asked for it yet.
+        assert_eq!(s.desk.deadline(), None);
+        s.ask(shell, Request::SetRest { seconds: 60 }).unwrap();
+        s.desk.pointer_action(s.now + 10_000_000, Action::Motion { dx: 1, dy: 0 });
+        let begins = s.now + 70_000_000;
+        assert!((begins..begins + 20_000).contains(&s.desk.deadline().unwrap()));
+        s.show();
+        let bright = s.frame.clone();
+        let draw = |s: &mut Stand, now| {
+            s.now = now;
+            s.desk.tick(now);
+            let mut canvas = Canvas::new(&mut s.frame, W, H, W as usize).unwrap();
+            s.n += 1;
+            s.desk.compose(&mut canvas, s.n)
+        };
+        draw(&mut s, begins - 1);
+        assert!(!s.desk.moves());
+        // Darker and darker; a hand on the mouse stops it, and nothing is lost.
+        draw(&mut s, begins + 700_000);
+        assert!(s.desk.moves() && s.frame.iter().zip(&bright).all(|(a, b)| (a >> 8 & 255) <= (b >> 8 & 255)));
+        s.desk.pointer_action(s.now, Action::Motion { dx: 0, dy: 0 });
+        s.show();
+        let begins = s.now + 60_000_000;
+        draw(&mut s, begins + 700_000);
+        draw(&mut s, begins + 2_000_000);
+        assert!(s.frame.iter().all(|p| p & 0xffffff == 0));
+        assert!(!s.desk.moves() && s.desk.deadline().is_none());
+        // Whatever a program draws, there is no frame.
+        s.ask(c, Request::Commit { surface: 1, buffer: 1, seq: 9, resize: 0 }).unwrap();
+        assert!(!s.desk.wants_frame());
+        s.events(c);
+        s.desk.key(s.now, usage::DOWN, true);
+        s.desk.key(s.now, usage::DOWN, true);
+        s.desk.key(s.now, usage::DOWN, false);
+        assert!(s.events(c).iter().all(|e| !matches!(e, Event::Key { .. })));
+        assert!(s.desk.wants_frame());
+        s.show();
+        s.desk.key(s.now, usage::DOWN, true);
+        assert!(s.events(c).iter().any(|e| matches!(e, Event::Key { .. })));
+        // A click ends it too and does nothing else.
+        s.ask(shell, Request::SetRest { seconds: 1 }).unwrap();
+        draw(&mut s, begins + 9_000_000);
+        assert!(!s.desk.wants_frame());
+        s.press(1, true);
+        s.press(1, false);
+        assert!(s.events(c).iter().all(|e| !matches!(e, Event::Button { .. })) && !s.desk.rest.sleeps());
+        s.show();
+        assert_eq!(s.ask(shell, Request::SetRest { seconds: 1 << 30 }), Err(Fault::Request));
+    }
+
+    #[test]
     fn everything_follows_the_scale() {
         let set = |s: &mut Stand, c, percent| {
             s.ask(c, Request::SetScale { percent }).unwrap();
@@ -3011,6 +3123,7 @@ mod tests {
             Request::Place { surface: 2, role: Role::Panel, x: 0, y: 0 },
             Request::NextLayout,
             Request::SetScale { percent: 150 },
+            Request::SetRest { seconds: 1 },
             Request::Quit,
         ] {
             let c = s.guest(OTHER);

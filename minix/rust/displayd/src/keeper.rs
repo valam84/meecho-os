@@ -9,6 +9,7 @@ use displayd::layout::{self, Saved};
 use meecho_display_proto::CLIP_MAX;
 use meecho_sys::mem::Shared;
 use meecho_sys::{now, socket, wait, warn, PollFd};
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -29,10 +30,11 @@ const WITHIN: u64 = 30_000_000;
 const ASK: Duration = Duration::from_secs(5);
 const PATIENCE: u32 = 3;
 
-/// The windows' places, then the scale, a word, in percent; then the length of
-/// the text in the clipboard, another, and the text.
+/// The windows' places, then two words: the scale, in percent, and after how
+/// many seconds the screen goes dark; then the length of the text in the clipboard, another, and the text.
 const SCALE: usize = layout::SIZE * 4;
-const CLIP: usize = SCALE + 4;
+const REST: usize = SCALE + 4;
+const CLIP: usize = REST + 4;
 const TEXT: usize = CLIP + 4;
 const BYTES: usize = TEXT + CLIP_MAX;
 
@@ -230,13 +232,26 @@ impl Leash {
 
     /// The user's choice; 0 until there is one.
     pub fn scale(&self) -> u32 {
-        // SAFETY: the mapping has BYTES bytes and SCALE is a multiple of 4.
-        unsafe { self.memory.as_ptr().add(SCALE).cast::<u32>().read() }
+        self.word(SCALE).get()
     }
 
     pub fn save_scale(&mut self, percent: u32) {
-        // SAFETY: as above, and nobody else uses it.
-        unsafe { self.memory.as_ptr().add(SCALE).cast::<u32>().write_volatile(percent) }
+        self.word(SCALE).set(percent);
+    }
+
+    pub fn rest(&self) -> u32 {
+        self.word(REST).get()
+    }
+
+    pub fn save_rest(&mut self, seconds: u32) {
+        self.word(REST).set(seconds);
+    }
+
+    fn word(&self, at: usize) -> &Cell<u32> {
+        assert!(at % 4 == 0 && at < CLIP);
+        // SAFETY: the mapping has BYTES bytes for as long as we have it, and
+        // only one server, of one thread, uses it at a time.
+        unsafe { &*self.memory.as_ptr().add(at).cast() }
     }
 
     /// There is no text while it is being written.

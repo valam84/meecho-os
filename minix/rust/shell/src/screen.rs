@@ -44,7 +44,8 @@ pub fn run() -> io::Result<()> {
     let s = d.screen();
     let size = (s.width as i32, s.height as i32);
     let scale = scale_of(&d);
-    let shell = Shell { apps: apps::installed(), time: local_time(), screen: size, scale, ..Shell::default() };
+    let shell = Shell { apps: apps::installed(), time: local_time(), screen: size, scale, rest: kept(REST).unwrap_or(size::REST), ..Shell::default() };
+    d.set_rest(shell.rest)?;
     // What was chosen for a larger screen; it is kept for that one.
     let least = size::at_most(scale, size);
     if least != scale {
@@ -218,7 +219,13 @@ impl Screen {
                 }
                 Order::Scale(s) => {
                     self.d.set_scale(s.percent())?;
-                    keep(s);
+                    keep(SCALE, s.percent());
+                    continue;
+                }
+                Order::Rest(seconds) => {
+                    self.d.set_rest(seconds)?;
+                    keep(REST, seconds);
+                    (self.shell.rest, self.shell.changed) = (seconds, true);
                     continue;
                 }
                 Order::Quit => {
@@ -243,13 +250,23 @@ impl Screen {
     }
 }
 
-/// For the next time: `desktop` reads it.
-fn keep(scale: Scale) {
+/// What was chosen, a number each, for the next time.  `desktop` reads the
+/// first and we the other.
+const SCALE: &str = ".desktop-scale";
+const REST: &str = ".desktop-rest";
+
+fn keep(name: &str, value: u32) {
     let Some(home) = std::env::var_os("HOME") else { return };
-    let path = std::path::Path::new(&home).join(".desktop-scale");
-    if let Err(e) = std::fs::write(&path, format!("{}\n", scale.percent())) {
+    let path = std::path::Path::new(&home).join(name);
+    if let Err(e) = std::fs::write(&path, format!("{value}\n")) {
         warn!("shell: {}: {e}", path.display());
     }
+}
+
+fn kept(name: &str) -> Option<u32> {
+    let path = std::path::Path::new(&std::env::var_os("HOME")?).join(name);
+    // More than a day is no choice of ours, and the server would hang up.
+    std::fs::read_to_string(path).ok()?.trim().parse().ok().filter(|v| *v <= 86400)
 }
 
 fn system(program: &str) -> io::Result<()> {

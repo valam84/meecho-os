@@ -29,6 +29,9 @@ fn main() {
     for name in WANTED {
         writeln!(out, "pub const {}: u32 = 0x{:06x};", name.to_uppercase(), colors[name]).unwrap();
     }
+    let ansi: Vec<String> = (0..16).map(|i| format!("0x{:06x}", colors[format!("ansi{i}").as_str()])).collect();
+    writeln!(out, "/// Of terminals: eight and the same brighter.").unwrap();
+    writeln!(out, "pub const ANSI: [u32; 16] = [{}];", ansi.join(", ")).unwrap();
     let dir = std::env::var("OUT_DIR").unwrap();
     std::fs::write(dir + "/palette.rs", out).unwrap();
 }

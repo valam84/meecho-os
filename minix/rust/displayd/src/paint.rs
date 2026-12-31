@@ -27,11 +27,69 @@ const TITLE_LEFT: i32 = 14;
 /// The parts of a window that are the server's to act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    Minimise,
     Maximise,
     Close,
 }
 
-const BUTTONS: [Button; 2] = [Button::Close, Button::Maximise];
+/// From the corner.
+const BUTTONS: [Button; 3] = [Button::Close, Button::Maximise, Button::Minimise];
+
+/// Which buttons there are besides the one that closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Can {
+    pub maximise: bool,
+    pub minimise: bool,
+}
+
+impl Can {
+    fn has(self, b: Button) -> bool {
+        match b {
+            Button::Close => true,
+            Button::Maximise => self.maximise,
+            Button::Minimise => self.minimise,
+        }
+    }
+
+    pub fn buttons(self) -> i32 {
+        1 + self.maximise as i32 + self.minimise as i32
+    }
+}
+
+/// What is around a client's picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// A bar, an edge, a shadow.
+    Window,
+    /// A bar alone: it fills the screen or a side of it.
+    Flat,
+    /// An edge and a shadow, and frosted glass under the picture: a menu.
+    Card,
+    /// Nothing but the glass: the panel.
+    Strip,
+}
+
+impl Frame {
+    fn bar(self) -> i32 {
+        if self.is_bare() { 0 } else { BAR }
+    }
+
+    fn edge(self) -> i32 {
+        if self.is_flat() { 0 } else { EDGE }
+    }
+
+    fn round(self) -> i32 {
+        if self.is_flat() { 0 } else { ROUND }
+    }
+
+    fn is_flat(self) -> bool {
+        matches!(self, Frame::Flat | Frame::Strip)
+    }
+
+    fn is_bare(self) -> bool {
+        matches!(self, Frame::Card | Frame::Strip)
+    }
+}
 
 /// A shape made once.
 struct Mask {
@@ -74,22 +132,22 @@ pub struct Look<'a> {
     /// The part of the window that is the client's.
     pub content: Rect,
     pub label: &'a Label,
-    /// It fills the screen or a side of it: no corners, edge or shadow.
-    pub flat: bool,
+    pub frame: Frame,
     pub active: bool,
     /// The program does not answer.
     pub hung: bool,
     pub maximised: bool,
     /// The buttons there are, and the one that the pointer is on.
-    pub can_maximise: bool,
+    pub can: Can,
     pub hot: Option<(Button, bool)>,
     pub opacity: u32,
 }
 
 /// The window with its frame, around the content.
-pub fn outer(content: Rect, flat: bool) -> Rect {
-    let e = if flat { 0 } else { EDGE };
-    Rect::new(content.x - e, content.y - BAR, content.w + 2 * e, content.h + BAR + e)
+pub fn outer(content: Rect, frame: Frame) -> Rect {
+    let (e, bar) = (frame.edge(), frame.bar());
+    let top = bar.max(e);
+    Rect::new(content.x - e, content.y - top, content.w + 2 * e, content.h + top + e)
 }
 
 /// The content of a window that fills `r`.
@@ -98,13 +156,13 @@ pub fn filling(r: Rect) -> Rect {
 }
 
 /// All that a window touches, the shadow with it.
-pub fn extent(content: Rect, flat: bool) -> Rect {
-    let o = outer(content, flat);
-    if flat {
-        o
-    } else {
-        Rect::new(o.x - REACH, o.y - REACH, o.w + 2 * REACH, o.h + 2 * REACH + DROP)
-    }
+pub fn extent(content: Rect, frame: Frame) -> Rect {
+    let o = outer(content, frame);
+    if frame.is_flat() { o } else { spread(o) }
+}
+
+fn spread(o: Rect) -> Rect {
+    Rect::new(o.x - REACH, o.y - REACH, o.w + 2 * REACH, o.h + 2 * REACH + DROP)
 }
 
 pub fn bar(content: Rect) -> Rect {
@@ -112,16 +170,16 @@ pub fn bar(content: Rect) -> Rect {
 }
 
 /// Where a button is, the way out in the corner.
-pub fn button(content: Rect, b: Button, can_maximise: bool) -> Rect {
-    if b == Button::Maximise && !can_maximise {
+pub fn button(content: Rect, b: Button, can: Can) -> Rect {
+    if !can.has(b) {
         return Rect::default();
     }
-    let n = BUTTONS.iter().position(|o| *o == b).unwrap_or(0) as i32;
+    let n = BUTTONS.iter().take_while(|o| **o != b).filter(|o| can.has(**o)).count() as i32;
     Rect::new(content.right() - 4 - (n + 1) * BUTTON, content.y - BAR, BUTTON, BAR)
 }
 
-pub fn button_at(content: Rect, can_maximise: bool, x: i32, y: i32) -> Option<Button> {
-    BUTTONS.into_iter().find(|b| button(content, *b, can_maximise).has(x, y))
+pub fn button_at(content: Rect, can: Can, x: i32, y: i32) -> Option<Button> {
+    BUTTONS.into_iter().find(|b| button(content, *b, can).has(x, y))
 }
 
 pub struct Decor {
@@ -136,6 +194,7 @@ pub struct Decor {
     disc: Mask,
     close: Mask,
     maximise: Mask,
+    minimise: Mask,
     restore: Mask,
     face: Face,
 }
@@ -157,8 +216,8 @@ impl Decor {
         let square = |x: f32, y: f32, cx: f32, cy: f32, h: f32| {
             round_rect(x, y, cx, cy, h, h, 1.5).abs() - 0.6
         };
-        let font = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
-        let font = Font::parse(font.to_vec()).expect("Inter is a font");
+        let font: &[u8] = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
+        let font = Font::parse(font).expect("Inter is a font");
         Decor {
             glass: glass(&background),
             background,
@@ -173,6 +232,7 @@ impl Decor {
                 line(x, y, &[(4.0, 4.0), (12.0, 12.0)]).min(line(x, y, &[(12.0, 4.0), (4.0, 12.0)]))
             }),
             maximise: Mask::make(ICON, ICON, |x, y| square(x, y, 8.0, 8.0, 4.5)),
+            minimise: Mask::make(ICON, ICON, |x, y| line(x, y, &[(3.5, 8.5), (12.5, 8.5)])),
             restore: Mask::make(ICON, ICON, |x, y| {
                 let behind = line(x, y, &[(6.0, 4.0), (6.0, 3.0), (13.0, 3.0), (13.0, 10.0), (12.0, 10.0)]);
                 square(x, y, 6.5, 9.5, 3.5).min(behind)
@@ -201,32 +261,60 @@ impl Decor {
 
     /// The part of a window that hides whatever is under it.
     pub fn opaque(l: &Look) -> Rect {
-        if l.opacity < 255 || l.image.is_some_and(|i| !i.is_opaque()) {
+        let clear = l.image.is_some_and(|i| !i.is_opaque()) && !l.frame.is_bare();
+        if l.opacity < 255 || clear {
             return Rect::default();
         }
-        let o = outer(l.content, l.flat);
-        if l.flat { o } else { Rect::new(o.x, o.y + ROUND, o.w, o.h - 2 * ROUND) }
+        let (o, round) = (outer(l.content, l.frame), l.frame.round());
+        Rect::new(o.x, o.y + round, o.w, o.h - 2 * round)
     }
 
     /// The part of a window that is inside `r`.
     pub fn window(&self, c: &mut Canvas, l: &Look, r: Rect) {
-        let r = r.intersect(&extent(l.content, l.flat));
+        let r = r.intersect(&extent(l.content, l.frame));
         if r.is_empty() || l.opacity == 0 {
             return;
         }
-        let o = outer(l.content, l.flat);
-        if !l.flat {
+        let o = outer(l.content, l.frame);
+        if !l.frame.is_flat() {
             let s = &self.shadows[l.active as usize];
-            let spread = Rect::new(o.x - REACH, o.y - REACH, o.w + 2 * REACH, o.h + 2 * REACH + DROP);
-            c.draw_stretched(&s.image(), spread, r, l.opacity);
+            c.draw_stretched(&s.image(), spread(o), r, l.opacity);
         }
-        self.bar(c, l, o, r);
-        self.content(c, l, o, r);
-        if !l.flat {
+        if l.frame.is_bare() {
+            self.card(c, l, o, r);
+        } else {
+            self.bar(c, l, o, r);
+            self.content(c, l, o, r);
+        }
+        if !l.frame.is_flat() {
             c.draw_stretched(&self.edges[l.active as usize].image(), o, r, l.opacity);
         }
         if l.hung {
             self.veil(c, l, o, r);
+        }
+    }
+
+    /// The client's picture on glass.
+    fn card(&self, c: &mut Canvas, l: &Look, o: Rect, r: Rect) {
+        let r = r.intersect(&o);
+        let (glass, at) = (self.glass.image(), (l.content.x, l.content.y));
+        let picture = l.image.as_ref().map(|i| i.bounds().moved(at.0, at.1).intersect(&l.content));
+        let picture = picture.unwrap_or_default();
+        for part in body(o, l.frame.round()) {
+            let part = part.intersect(&r);
+            c.draw_faded(&glass, 0, 0, part, l.opacity);
+            if let Some(image) = &l.image {
+                c.draw_faded(image, at.0, at.1, part.intersect(&picture), l.opacity);
+            }
+        }
+        if l.frame.is_flat() {
+            return;
+        }
+        for (m, x, y) in self.corners(o) {
+            c.draw_masked(&glass, (0, 0), &m.stencil(), x, y, r, l.opacity);
+            if let Some(image) = &l.image {
+                c.draw_masked(image, at, &m.stencil(), x, y, r.intersect(&picture), l.opacity);
+            }
         }
     }
 
@@ -254,7 +342,7 @@ impl Decor {
                 paint(c, part, palette::INK, l.opacity);
             }
         };
-        if l.flat {
+        if l.frame.is_flat() {
             fill(c, b);
         } else {
             fill(c, Rect::new(o.x + ROUND, o.y, o.w - 2 * ROUND, ROUND));
@@ -273,7 +361,7 @@ impl Decor {
         let y = o.y + (BAR - label.height()) / 2;
         c.tint(&label, l.content.x + TITLE_LEFT, y, r, color, l.opacity);
         for b in BUTTONS {
-            let at = button(l.content, b, l.can_maximise);
+            let at = button(l.content, b, l.can);
             let r = r.intersect(&at);
             if r.is_empty() {
                 continue;
@@ -284,12 +372,13 @@ impl Decor {
                 let (x, y) = middle(DISC);
                 let (color, much) = match b {
                     Button::Close => (palette::RED, if pressed { 170 } else { 255 }),
-                    Button::Maximise => (palette::BRIGHT, if pressed { 60 } else { 34 }),
+                    _ => (palette::BRIGHT, if pressed { 60 } else { 34 }),
                 };
                 c.tint(&self.disc.stencil(), x, y, r, color, much * l.opacity / 255);
             }
             let icon = match b {
                 Button::Close => &self.close,
+                Button::Minimise => &self.minimise,
                 Button::Maximise if l.maximised => &self.restore,
                 Button::Maximise => &self.maximise,
             };
@@ -314,7 +403,7 @@ impl Decor {
         let at = (l.content.x, l.content.y);
         let picture = l.image.as_ref().map(|i| i.bounds().moved(at.0, at.1).intersect(&l.content));
         let picture = picture.unwrap_or_default();
-        let round = if l.flat { 0 } else { ROUND };
+        let round = l.frame.round();
         let straight = [
             Rect::new(o.x, below.y, o.w, below.h - round),
             Rect::new(o.x + round, o.bottom() - round, o.w - 2 * round, round),
@@ -328,7 +417,7 @@ impl Decor {
                 c.draw_faded(image, at.0, at.1, part.intersect(&picture), l.opacity);
             }
         }
-        if l.flat {
+        if l.frame.is_flat() {
             return;
         }
         for (m, x, y) in self.corners(o).skip(2) {
@@ -345,20 +434,24 @@ impl Decor {
     /// Dusk over a program that does not answer.
     fn veil(&self, c: &mut Canvas, l: &Look, o: Rect, r: Rect) {
         let much = 130 * l.opacity / 255;
-        let round = if l.flat { 0 } else { ROUND };
-        for part in [
-            Rect::new(o.x + round, o.y, o.w - 2 * round, round),
-            Rect::new(o.x, o.y + round, o.w, o.h - 2 * round),
-            Rect::new(o.x + round, o.bottom() - round, o.w - 2 * round, round),
-        ] {
+        for part in body(o, l.frame.round()) {
             c.wash(part.intersect(&r), premultiply(palette::INK_DEEP, much));
         }
-        if !l.flat {
+        if !l.frame.is_flat() {
             for (m, x, y) in self.corners(o) {
                 c.tint(&m.stencil(), x, y, r, palette::INK_DEEP, much);
             }
         }
     }
+}
+
+/// All of `o` but its corners.
+fn body(o: Rect, round: i32) -> [Rect; 3] {
+    [
+        Rect::new(o.x + round, o.y, o.w - 2 * round, round),
+        Rect::new(o.x, o.y + round, o.w, o.h - 2 * round),
+        Rect::new(o.x + round, o.bottom() - round, o.w - 2 * round, round),
+    ]
 }
 
 /// Where a window will be if it is let go: a light over that part.

@@ -6,6 +6,7 @@ use meecho_display::mods;
 pub mod key {
     pub const A: u32 = 0x7_0004;
     pub const C: u32 = 0x7_0006;
+    pub const E: u32 = 0x7_0008;
     pub const F: u32 = 0x7_0009;
     pub const H: u32 = 0x7_000b;
     pub const L: u32 = 0x7_000f;
@@ -14,11 +15,14 @@ pub mod key {
     pub const Q: u32 = 0x7_0014;
     pub const R: u32 = 0x7_0015;
     pub const S: u32 = 0x7_0016;
+    pub const T: u32 = 0x7_0017;
     pub const V: u32 = 0x7_0019;
     pub const W: u32 = 0x7_001a;
     pub const X: u32 = 0x7_001b;
     pub const Y: u32 = 0x7_001c;
     pub const Z: u32 = 0x7_001d;
+    /// And up to 9 after it.
+    pub const ONE: u32 = 0x7_001e;
     pub const ENTER: u32 = 0x7_0028;
     pub const ESCAPE: u32 = 0x7_0029;
     pub const BACKSPACE: u32 = 0x7_002a;
@@ -39,6 +43,7 @@ pub mod key {
     pub const LEFT: u32 = 0x7_0050;
     pub const DOWN: u32 = 0x7_0051;
     pub const UP: u32 = 0x7_0052;
+    pub const SUPER: u32 = 0x7_00e3;
     pub const MENU: u32 = 0x7_0065;
 }
 

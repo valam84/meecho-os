@@ -200,6 +200,9 @@ fn capabilities() -> Vec<cap::CapabilitySet> {
     ]
 }
 fn accept(tcp: TcpStream, cfg: &Config) -> Result<(Framed<Transport>, auth::AcceptorResult)> {
+    // BSD accept may inherit O_NONBLOCK from the listener. TLS and NLA use
+    // blocking reads with timeouts until the handshake is complete.
+    tcp.set_nonblocking(false)?;
     tcp.set_nodelay(true)?;
     tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -316,21 +319,90 @@ impl Tiles {
     }
 }
 
-fn run(tcp: TcpStream, cfg: &Config, managed: bool) -> Result<()> {
-    let (mut wire, mut connected) = accept(tcp, cfg)?;
+// There is one immutable account per listener. Only a successful, fresh
+// CredSSP exchange for that account may reach the retained desktop.
+struct Session<'a> {
+    config: &'a Config,
+    desktop: Option<Desktop>,
+}
+impl<'a> Session<'a> {
+    fn new(config: &'a Config) -> Self {
+        Self {
+            config,
+            desktop: None,
+        }
+    }
+    fn connect(&mut self, tcp: TcpStream, managed: bool) -> Result<()> {
+        let (wire, connected) = accept(tcp, self.config)?;
+        if managed && stopped()? {
+            return Ok(());
+        }
+        if self.desktop.is_none() {
+            self.desktop = Some(Desktop::open()?);
+        }
+        let desk = self.desktop.as_mut().unwrap();
+        if managed {
+            crate::progress(b'C');
+        }
+        let result = run(wire, connected, desk, managed);
+        desk.detach();
+        if desk.quit() {
+            self.desktop = None;
+        }
+        result
+    }
+    fn wait(&mut self, listener: &TcpListener, managed: bool) -> io::Result<bool> {
+        if let Some(desk) = &mut self.desktop {
+            if managed {
+                crate::progress(b'P');
+            }
+            loop {
+                if managed && stopped()? {
+                    return Ok(false);
+                }
+                desk.draw(false);
+                let ready = desk.service(listener, Duration::from_millis(33))?;
+                if desk.quit() {
+                    self.desktop = None;
+                    break;
+                }
+                if ready {
+                    return Ok(true);
+                }
+            }
+        }
+        if managed {
+            crate::progress(b'L');
+        }
+        let mut fds = vec![PollFd::new(listener.as_fd(), true, false)];
+        if managed {
+            fds.push(PollFd::new(io::stdin().as_fd(), true, false));
+        }
+        loop {
+            wait(&mut fds, None)?;
+            if managed && fds[1].readable() {
+                return Ok(false);
+            }
+            if fds[0].readable() {
+                return Ok(true);
+            }
+        }
+    }
+}
+
+// A new transport gets its own compression state, channels and full frame.
+fn run(
+    mut wire: Framed<Transport>,
+    mut connected: auth::AcceptorResult,
+    desk: &mut Desktop,
+    managed: bool,
+) -> Result<()> {
     let mut stage = ServerActiveStageBuilder::new(
         connected.static_channels.take().context("channels")?,
         connected.user_channel_id,
         connected.io_channel_id,
     )
     .build();
-    if managed && stopped()? {
-        return Ok(());
-    }
-    let mut desk = Desktop::open()?;
-    if managed {
-        crate::progress(b'C');
-    }
     let mut tiles = Tiles::default();
     let mut redraw = true;
     let mut suppressed = false;
@@ -427,21 +499,8 @@ pub fn serve(managed: bool) -> Result<()> {
     if !managed {
         eprintln!("RDP listening on {}", listener.local_addr()?);
     }
-    loop {
-        if managed {
-            crate::progress(b'L');
-        }
-        let mut fds = vec![PollFd::new(listener.as_fd(), true, false)];
-        if managed {
-            fds.push(PollFd::new(io::stdin().as_fd(), true, false));
-        }
-        wait(&mut fds, None)?;
-        if managed && fds[1].readable() {
-            return Ok(());
-        }
-        if !fds[0].readable() {
-            continue;
-        }
+    let mut session = Session::new(&cfg);
+    while session.wait(&listener, managed)? {
         let tcp = match listener.accept() {
             Ok((tcp, _)) => tcp,
             Err(e)
@@ -454,7 +513,7 @@ pub fn serve(managed: bool) -> Result<()> {
             }
             Err(e) => return Err(e.into()),
         };
-        if run(tcp, &cfg, managed).is_err() {
+        if session.connect(tcp, managed).is_err() {
             if managed {
                 crate::progress(b'F');
                 let mut pipe = [PollFd::new(io::stdin().as_fd(), true, false)];
@@ -468,6 +527,7 @@ pub fn serve(managed: bool) -> Result<()> {
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -493,54 +553,75 @@ mod tests {
         };
         let secret = cfg.password.clone();
         let server = std::thread::spawn(move || -> Result<()> {
+            let mut session = Session::new(&cfg);
             for _ in 0..2 {
-                assert!(accept(listener.accept()?.0, &cfg).is_err());
+                assert!(session.connect(listener.accept()?.0, false).is_err());
+                assert!(session.desktop.is_none());
             }
-            run(listener.accept()?.0, &cfg, false)
+            // Normal close, a rejected login, TCP loss and a final clean close.
+            for connection in 0..4 {
+                assert!(session.wait(&listener, false)?);
+                let (socket, _) = listener.accept()?;
+                socket.set_nonblocking(true)?; // inherited on BSD
+                let result = session.connect(socket, false);
+                if connection == 1 {
+                    assert!(result.is_err());
+                } else if connection != 2 {
+                    result?;
+                }
+                assert!(session.desktop.is_some());
+            }
+            Ok(())
         });
         profile.login_screen = true;
         assert!(protocol::connect(&profile, Default::default(), |_| {}).is_err());
         profile.login_screen = false;
         assert!(protocol::connect(&profile, Default::default(), |_| {}).is_err());
-        let mut s = match protocol::connect(&profile, secret, |_| {}) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Server: {:?}", server.join().unwrap());
-                return Err(e);
+        let mut expected = Desktop::open()?;
+        for round in 0..3 {
+            if round == 1 {
+                assert!(protocol::connect(&profile, Default::default(), |_| {}).is_err());
             }
-        };
-        let until = Instant::now() + Duration::from_secs(10);
-        let mut moved = false;
-        let mut cursor = false;
-        while Instant::now() < until && !s.done {
-            s.pump()?;
-            if let Some(r) = s.damage.take() {
-                if !moved && r.bottom() >= HEIGHT as i32 && r.right() >= WIDTH as i32 {
-                    let mut expected = Desktop::open()?;
-                    expected.draw(true);
-                    let mismatch = s
-                        .image
-                        .data()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(expected.pixels.iter())
-                        .position(|(bgra, p)| u32::from_le_bytes(*bgra) & 0xffffff != p & 0xffffff);
-                    assert_eq!(mismatch, None, "remote pixels must match displayd");
-                    let ops = [Operation::MouseMove(MousePosition { x: 82, y: 61 })];
-                    s.input(&Database::new().apply(ops))?;
-                    moved = true;
-                } else if moved && r.has(82, 61) {
-                    cursor = true;
-                    break;
+            let mut s = protocol::connect(&profile, secret.clone(), |_| {})?;
+            let until = Instant::now() + Duration::from_secs(10);
+            let mut moved = false;
+            let mut cursor = false;
+            let (x, y) = (82 + round * 30, 61 + round * 10);
+            while Instant::now() < until && !s.done {
+                s.pump()?;
+                if let Some(r) = s.damage.take() {
+                    if !moved && r.bottom() >= HEIGHT as i32 && r.right() >= WIDTH as i32 {
+                        expected.draw(true);
+                        let mismatch = s
+                            .image
+                            .data()
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(expected.pixels.iter())
+                            .position(|(bgra, p)| {
+                                u32::from_le_bytes(*bgra) & 0xffffff != p & 0xffffff
+                            });
+                        assert_eq!(mismatch, None, "frame after login {round}");
+                        expected.mouse(ironrdp_server_session::MouseEvent::Move { x, y });
+                        let ops = [Operation::MouseMove(MousePosition { x, y })];
+                        s.input(&Database::new().apply(ops))?;
+                        moved = true;
+                    } else if moved && r.has(x.into(), y.into()) {
+                        cursor = true;
+                        break;
+                    }
                 }
+                std::thread::sleep(Duration::from_millis(3));
             }
-            std::thread::sleep(Duration::from_millis(3));
+            ensure!(
+                moved && cursor,
+                "No frame or mouse update on connection {round}"
+            );
+            if round != 1 {
+                s.close();
+            }
         }
-        s.close();
-        drop(s);
-        let end = server.join().unwrap();
-        ensure!(moved && cursor, "Missing frame or pointer damage: {end:?}");
-        end
+        server.join().unwrap()
     }
 }

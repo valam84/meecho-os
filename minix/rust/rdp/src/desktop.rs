@@ -12,7 +12,6 @@ use meecho_raster::{Canvas, Damage, Rect};
 use meecho_sys::{PollFd, now, socket, wait};
 use std::{
     fs, io,
-    net::TcpStream,
     os::{
         fd::AsFd,
         unix::{
@@ -46,6 +45,8 @@ pub struct Desktop {
     frame: u64,
     pointer: (i32, i32),
     scroll: i32,
+    keys: [bool; 232],
+    buttons: [bool; 4],
     peers: Vec<Option<Peer>>,
     listener: UnixListener,
     shell: Option<Child>,
@@ -91,6 +92,8 @@ impl Desktop {
             frame: 0,
             pointer: ((WIDTH / 2).into(), (HEIGHT / 2).into()),
             scroll: 0,
+            keys: [false; 232],
+            buttons: [false; 4],
             peers: Vec::new(),
             listener,
             shell,
@@ -120,6 +123,7 @@ impl Desktop {
                 crate::view::scan(0x70000 | *k).is_some_and(|s| s.as_u8() == (extended, code))
             });
             if let Some(id) = id {
+                self.keys[id as usize] = pressed;
                 self.stop |= self.desk.key(now(), id as u16, pressed) == Command::Quit;
             }
         }
@@ -147,6 +151,7 @@ impl Desktop {
                     MouseButton::Middle => button::MIDDLE,
                     _ => return,
                 };
+                self.buttons[button as usize] = pressed;
                 self.desk
                     .pointer_action(t, Action::Button { button, pressed });
             }
@@ -160,6 +165,28 @@ impl Desktop {
             }
             _ => {}
         }
+    }
+    // A vanished TCP peer may have left a drag, a repeating key or a
+    // modifier down. Do not carry that input over to the next connection.
+    pub fn detach(&mut self) {
+        let t = now();
+        for (key, down) in self.keys.iter_mut().enumerate() {
+            if std::mem::take(down) {
+                self.desk.key(t, key as u16, false);
+            }
+        }
+        for (button, down) in self.buttons.iter_mut().enumerate() {
+            if std::mem::take(down) {
+                self.desk.pointer_action(
+                    t,
+                    Action::Button {
+                        button: button as u32,
+                        pressed: false,
+                    },
+                );
+            }
+        }
+        self.scroll = 0;
     }
     pub fn draw(&mut self, full: bool) -> Damage {
         let time = now();
@@ -188,19 +215,21 @@ impl Desktop {
         self.desk.disconnect(id, now());
         self.peers[id] = None;
     }
-    pub fn service(&mut self, tcp: &TcpStream, timeout: Duration) -> io::Result<()> {
+    /// Continue to serve the shell and its applications while waiting
+    /// either for RDP traffic or for a new connection on the listener.
+    pub fn service(&mut self, network: &impl AsFd, timeout: Duration) -> io::Result<bool> {
         if let Some(child) = &mut self.shell
             && child.try_wait()?.is_some()
         {
             self.shell = None;
             self.stop = true;
-            return Ok(());
+            return Ok(false);
         }
         while let Some(id) = self.desk.take_doomed() {
             self.disconnect(id);
         }
         let mut fds = vec![
-            PollFd::new(tcp.as_fd(), true, false),
+            PollFd::new(network.as_fd(), true, false),
             PollFd::new(self.listener.as_fd(), true, false),
         ];
         let mut clients = Vec::new();
@@ -262,6 +291,35 @@ impl Desktop {
                 });
             }
         }
+        Ok(fds[0].readable())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detach_releases_modifiers_and_mouse() -> io::Result<()> {
+        let mut desk = Desktop::open()?;
+        desk.keyboard(Key::Pressed {
+            code: 29,
+            extended: false,
+            extended1: false,
+        });
+        desk.mouse(Mouse::Button {
+            x: 300,
+            y: 130,
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        desk.mouse(Mouse::VerticalScroll { value: 60 });
+        assert_ne!(desk.desk.mods() & meecho_display_proto::mods::CTRL, 0);
+        assert!(desk.buttons[button::LEFT as usize]);
+        desk.detach();
+        assert_eq!(desk.desk.mods() & meecho_display_proto::mods::CTRL, 0);
+        assert!(!desk.buttons.iter().any(|v| *v));
+        assert_eq!(desk.scroll, 0);
+        assert_eq!(desk.pointer, (300, 130));
         Ok(())
     }
 }

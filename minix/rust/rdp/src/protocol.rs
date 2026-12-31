@@ -24,7 +24,8 @@ use std::{
     fs::File,
     io::{self, BufReader, Write},
     net::{TcpStream, ToSocketAddrs},
-    time::Duration,
+    os::fd::AsFd,
+    time::{Duration, Instant},
 };
 use x509_cert::der::Decode;
 use zeroize::Zeroizing;
@@ -359,10 +360,41 @@ impl Remote {
         let out = self.stage.process_fastpath_input(&mut self.image, events)?;
         self.output(out)
     }
-    pub fn close(&mut self) {
-        if let Ok(out) = self.stage.graceful_shutdown() {
-            let _ = self.output(out);
+    // Allow the server to answer ShutdownRequest. IronRDP generates the
+    // disconnect ultimatum on ShutdownDenied. Never restart activation or
+    // wait indefinitely for a peer that ignores the shutdown request.
+    fn shutdown(&mut self) -> Result<()> {
+        self.output(self.stage.graceful_shutdown()?)?;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            let (action, data) = match self.framed.read_pdu() {
+                Ok(pdu) => pdu,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let mut fds = [meecho_sys::PollFd::new(self.socket().as_fd(), true, false)];
+                    meecho_sys::wait(
+                        &mut fds,
+                        Some(deadline.saturating_duration_since(Instant::now())),
+                    )?;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            // Once our ultimatum is sent, drain the peer's final packets
+            // until EOF so closing the socket does not reset the TLS stream.
+            if self.done {
+                continue;
+            }
+            let outputs =
+                self.stage
+                    .process(&mut self.image, action, &data, self.framed.last_read_at())?;
+            if outputs.iter().any(|o| matches!(o, Output::Terminate(_))) {
+                self.output(outputs)?;
+            }
         }
+        Ok(())
+    }
+    pub fn close(&mut self) {
+        let _ = self.shutdown();
         let stream = self.framed.get_inner_mut().0;
         stream.conn.send_close_notify();
         let _ = stream.flush();

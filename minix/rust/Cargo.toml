@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["proto", "motion", "palette", "raster", "text", "sys", "client", "toolkit", "displayd", "windemo", "uidemo"]
+members = ["proto", "motion", "palette", "raster", "text", "sys", "client", "toolkit", "displayd", "windemo", "uidemo", "shell", "term"]
 
 [workspace.package]
 version = "0.1.0"

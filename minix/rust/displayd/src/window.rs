@@ -3,7 +3,8 @@
 
 use crate::desk::ClientId;
 use crate::motion::Spring;
-use crate::paint::{self, Label};
+use crate::paint::{self, Frame, Label};
+use meecho_display_proto::Role;
 use meecho_raster::{Damage, Image, Rect};
 use std::rc::Rc;
 
@@ -51,13 +52,21 @@ pub(crate) struct Commit {
 
 /// The least a window may be made.
 pub(crate) const MIN: (i32, i32) = (160, 24);
-/// How far a new window rises while it appears.
+/// How far a new window rises while it appears, and one that is put away
+/// falls.
 const RISE: f32 = 18.0;
+const FALL: f32 = 70.0;
 
 pub(crate) struct Window<M> {
     /// None: the client has gone, the picture is fading.
     pub client: Option<ClientId>,
     pub id: u32,
+    /// The server's own name for it, never used again: the shell's.
+    pub number: u32,
+    /// Something of the shell's, not a window.
+    pub role: Option<Role>,
+    /// What the shell has been told of it: its state and its title.
+    pub told: Option<(u32, String)>,
     /// How it looked when its client went: active, and hung.
     pub last: (bool, bool),
     pub title: String,
@@ -74,12 +83,15 @@ pub(crate) struct Window<M> {
     /// The content's place, when all movement has ended.
     pub place: Rect,
     pub fill: Fill,
+    /// Put away by the user, or on the way there.
+    pub minimised: bool,
     /// Its place before it filled anything.
     pub restore: Rect,
     /// The way there: x, y, width, height.
     way: Option<[Spring; 4]>,
     /// From 0 to 1 while it appears, to 0 while it goes.
     fade: Option<Spring>,
+    fall: f32,
     /// Where it is on the screen now, and how much of it is there.
     pub drawn: Rect,
     pub opacity: u32,
@@ -99,10 +111,13 @@ pub(crate) struct Window<M> {
 }
 
 impl<M: Memory> Window<M> {
-    pub fn new(client: ClientId, id: u32, place: Rect) -> Window<M> {
+    pub fn new(client: ClientId, id: u32, number: u32, place: Rect) -> Window<M> {
         Window {
             client: Some(client),
             id,
+            number,
+            role: None,
+            told: None,
             last: (false, false),
             title: String::new(),
             spelled: Vec::new(),
@@ -112,9 +127,11 @@ impl<M: Memory> Window<M> {
             commit: None,
             place,
             fill: Fill::None,
+            minimised: false,
             restore: place,
             way: None,
             fade: None,
+            fall: RISE,
             drawn: place,
             opacity: 0,
             returns: None,
@@ -131,9 +148,29 @@ impl<M: Memory> Window<M> {
         self.client == Some(client) && self.id == id
     }
 
+    /// It has come and has not gone.
+    pub fn there(&self) -> bool {
+        self.client.is_some() && self.buffer.is_some()
+    }
+
     /// Somebody can see it and do something with it.
     pub fn live(&self) -> bool {
-        self.client.is_some() && self.buffer.is_some()
+        self.there() && !self.minimised
+    }
+
+    /// A window of a program, not a part of the shell.
+    pub fn is_window(&self) -> bool {
+        self.role.is_none()
+    }
+
+    /// What is in a higher layer is above everything in a lower one.
+    pub fn layer(&self) -> u32 {
+        self.role.map_or(0, |r| r as u32)
+    }
+
+    /// Nothing of it is to be seen.
+    pub fn is_away(&self) -> bool {
+        self.minimised && self.fade.is_none()
     }
 
     /// It has no edge and no shadow; one on its way there still has them.
@@ -141,11 +178,20 @@ impl<M: Memory> Window<M> {
         self.fill != Fill::None && self.way.is_none() && self.fade.is_none()
     }
 
+    pub fn frame(&self) -> Frame {
+        match self.role {
+            Some(Role::Panel) => Frame::Strip,
+            Some(_) => Frame::Card,
+            None if self.flat() => Frame::Flat,
+            None => Frame::Window,
+        }
+    }
+
     pub fn extent(&self) -> Rect {
-        if self.buffer.is_none() {
+        if self.buffer.is_none() || self.is_away() {
             return Rect::default();
         }
-        paint::extent(self.drawn, self.flat())
+        paint::extent(self.drawn, self.frame())
     }
 
     pub fn can_resize(&self) -> bool {
@@ -187,9 +233,25 @@ impl<M: Memory> Window<M> {
     pub fn vanish(&mut self, now: u64) {
         self.client = None;
         self.commit = None;
+        self.fade_to(0.0, now);
+    }
+
+    fn fade_to(&mut self, to: f32, now: u64) {
         match &mut self.fade {
-            Some(f) => f.aim(0.0, now),
-            None => self.fade = Some(Spring::new(1.0, 0.0, now)),
+            Some(f) => f.aim(to, now),
+            None => {
+                self.fall = RISE;
+                self.fade = Some(Spring::new(1.0 - to, to, now));
+            }
+        }
+    }
+
+    /// Put it away or bring it back.
+    pub fn minimise(&mut self, away: bool, now: u64) {
+        if away != self.minimised {
+            self.minimised = away;
+            self.fade_to(if away { 0.0 } else { 1.0 }, now);
+            self.fall = FALL;
         }
     }
 
@@ -212,15 +274,16 @@ impl<M: Memory> Window<M> {
                 Rect::new(left, top, (right - left).max(MIN.0), (bottom - top).max(MIN.1))
             }
         };
-        self.opacity = 255;
+        self.opacity = if self.is_away() { 0 } else { 255 };
         if let Some(f) = self.fade {
             if f.rests(0.01, now) {
                 self.fade = None;
+                self.opacity = if self.minimised { 0 } else { 255 };
                 return self.client.is_some();
             }
             let much = f.at(now).clamp(0.0, 1.0);
             self.opacity = (much * 255.0) as u32;
-            self.drawn.y += ((1.0 - much) * RISE) as i32;
+            self.drawn.y += ((1.0 - much) * self.fall) as i32;
         }
         true
     }

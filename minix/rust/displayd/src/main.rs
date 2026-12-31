@@ -250,7 +250,11 @@ impl Server {
             while let Some(id) = self.desk.take_doomed() {
                 self.kill(id);
             }
+            self.desk.brief();
             self.flush();
+            if self.desk.quits() {
+                return Ok(());
+            }
 
             // What to wait for: the devices and the listener, then clients.
             fds.clear();

@@ -1,8 +1,11 @@
 //! A program's side of the display protocol: the connection, and buffers to
 //! draw into.  What is drawn, and with what, is the program's own business.
 
-pub use meecho_display_proto::{button, mods, Event, Fault, NOTCH, SUBPIXEL};
+mod shell;
+
+pub use meecho_display_proto::{button, mods, state, Action, Event, Fault, Role, NOTCH, SUBPIXEL};
 pub use meecho_sys::{now, say, warn};
+pub use shell::{Desk, Told, Window};
 
 use meecho_display_proto::{self as proto, Request, SIZE};
 use meecho_sys::mem::Shared;
@@ -32,6 +35,7 @@ struct Surface {
     size: (u32, u32),
     title: String,
     limits: Option<Request>,
+    place: Option<Request>,
     /// The last commit: the buffer and the number.
     shown: Option<(u32, u64)>,
     /// The serial of the last Resize the program has been given.
@@ -54,10 +58,31 @@ pub struct Display {
     buffers: Vec<(Request, Rc<Shared>)>,
     /// Events of our own making, given before those that come.
     made: VecDeque<Event>,
+    /// We are the shell, and these are the windows it has been told of.
+    shell: bool,
+    windows: Vec<u32>,
+    next_buffer: u32,
 }
 
 fn dial() -> io::Result<UnixStream> {
     UnixStream::connect(std::env::var_os(proto::SOCKET_ENV).unwrap_or(proto::SOCKET.into()))
+}
+
+/// As much of it as one message can say.
+fn cut(text: &str) -> &str {
+    let mut end = text.len().min(proto::TITLE_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn pieces(text: &str) -> impl Iterator<Item = (u32, u32, [u8; proto::TITLE_PIECE])> + '_ {
+    text.as_bytes().chunks(proto::TITLE_PIECE).enumerate().map(|(i, piece)| {
+        let mut bytes = [0; proto::TITLE_PIECE];
+        bytes[..piece.len()].copy_from_slice(piece);
+        ((i * proto::TITLE_PIECE) as u32, text.len() as u32, bytes)
+    })
 }
 
 /// Whether the error says that nobody is there any more.
@@ -78,6 +103,9 @@ impl Display {
             surfaces: Vec::new(),
             buffers: Vec::new(),
             made: VecDeque::new(),
+            shell: false,
+            windows: Vec::new(),
+            next_buffer: 0,
         };
         d.greet()?;
         Ok(d)
@@ -103,8 +131,17 @@ impl Display {
     /// Send, to this server and no other.
     fn put(&self, r: Request, fd: Option<BorrowedFd>) -> io::Result<()> {
         // A smaller server does not know what came later.
-        let later = matches!(r, Request::Title { .. } | Request::Limits { .. } | Request::Pong { .. });
-        if later && self.minor < 1 {
+        let since = match r {
+            Request::Title { .. } | Request::Limits { .. } | Request::Pong { .. } => 1,
+            Request::Shell
+            | Request::Place { .. }
+            | Request::Act { .. }
+            | Request::NextLayout
+            | Request::Quit
+            | Request::Tell { .. } => 2,
+            _ => 0,
+        };
+        if self.minor < since {
             return Ok(());
         }
         let w = r.encode();
@@ -156,6 +193,11 @@ impl Display {
         self.stream = dial()?;
         (self.at, self.have) = (0, 0);
         self.greet()?;
+        if self.shell {
+            self.put(Request::Shell, None)?;
+            let gone = self.windows.drain(..).map(|window| Event::WindowGone { window });
+            self.made.extend(gone);
+        }
         for (r, memory) in &self.buffers {
             self.put(*r, Some(memory.as_fd()))?;
         }
@@ -164,6 +206,9 @@ impl Display {
         }
         for s in &self.surfaces {
             self.put(Request::CreateSurface { surface: s.id, width: s.size.0, height: s.size.1 }, None)?;
+            if let Some(p) = s.place {
+                self.put(p, None)?;
+            }
             self.put_title(s.id, &s.title)?;
             if let Some(l) = s.limits {
                 self.put(l, None)?;
@@ -203,6 +248,7 @@ impl Display {
             size: (width, height),
             title: String::new(),
             limits: None,
+            place: None,
             shown: None,
             resize: 0,
             focused: false,
@@ -217,11 +263,7 @@ impl Display {
     }
 
     pub fn set_title(&mut self, surface: u32, title: &str) -> io::Result<()> {
-        let mut end = title.len().min(proto::TITLE_MAX);
-        while !title.is_char_boundary(end) {
-            end -= 1;
-        }
-        let title = &title[..end];
+        let title = cut(title);
         if let Some(s) = self.surface(surface) {
             s.title = title.into();
         }
@@ -232,11 +274,18 @@ impl Display {
     }
 
     fn put_title(&self, surface: u32, title: &str) -> io::Result<()> {
-        for (i, piece) in title.as_bytes().chunks(proto::TITLE_PIECE).enumerate() {
-            let mut text = [0; proto::TITLE_PIECE];
-            text[..piece.len()].copy_from_slice(piece);
-            let (at, len) = ((i * proto::TITLE_PIECE) as u32, title.len() as u32);
+        for (at, len, text) in pieces(title) {
             self.put(Request::Title { surface, at, len, text }, None)?;
+        }
+        Ok(())
+    }
+
+    /// Tell the user something, by the shell if there is one: what it is about
+    /// and more of it.  Together they are cut at `TITLE_MAX` bytes.
+    pub fn tell(&mut self, about: &str, more: &str) -> io::Result<()> {
+        let text = format!("{}\n{more}", about.replace('\n', " "));
+        for (at, len, text) in pieces(cut(&text)) {
+            self.send(Request::Tell { at, len, text }, None)?;
         }
         Ok(())
     }
@@ -258,6 +307,12 @@ impl Display {
     }
 
     /// Zeroed: black, or clear if it has alpha.
+    pub fn new_buffer(&mut self, width: u32, height: u32, alpha: bool) -> io::Result<Buffer> {
+        self.next_buffer += 1;
+        self.create_buffer(self.next_buffer, width, height, alpha)
+    }
+
+    /// The same, under a name of the caller's.
     pub fn create_buffer(
         &mut self,
         id: u32,
@@ -339,6 +394,10 @@ impl Display {
                         s.entered = false;
                     }
                 }
+                Event::Window { window, .. } if !self.windows.contains(&window) => {
+                    self.windows.push(window);
+                }
+                Event::WindowGone { window } => self.windows.retain(|w| *w != window),
                 _ => {}
             }
             return Ok(Some(e));

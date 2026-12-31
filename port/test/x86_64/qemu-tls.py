@@ -114,8 +114,8 @@ def main():
 	a = a.parse_args()
 
 	os.makedirs(W, exist_ok=True)
-	certificates()
 	if not a.n:
+		certificates()		# the image holds the CA
 		suite.make_image(proto)
 	good = serve("good")
 	with socket.socket() as s:
@@ -218,7 +218,7 @@ def main():
 
 		sh("date -u 203001010000")
 		out = fetch("good.test", good)
-		sh("date -u %s" % time.strftime("%Y%m%d%H%M", time.gmtime()))
+		sh("date -u %s" % time.strftime("%Y%m%d%H%M.%S", time.gmtime()))
 		back = fetch("good.test", good)
 		check("https: a certificate out of date is refused",
 		    "rc=0" not in out and "verify" in out and "rc=0" in back,

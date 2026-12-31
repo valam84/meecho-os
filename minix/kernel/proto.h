@@ -84,6 +84,8 @@ void vm_suspend(struct proc *caller, const struct proc *target,
 void enqueue(struct proc *rp);
 void dequeue(struct proc *rp);
 void switch_to_user(void);
+void hold_users(clock_t until);
+void hold_users_tick(void);
 void arch_proc_reset(struct proc *rp);
 #if defined(__aarch64__)
 /*

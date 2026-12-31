@@ -135,6 +135,10 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   должно остаться. 3 %, перегрев и кнопка — `SIGUSR1` для `init`. `acpi=0`,
   `acpi_verbose=1`. Стенды — `port/test/acpi/` (`run.sh`, `mutate.sh`,
   `qemu-laptop.py`, нужен `iasl`). На ноутбуке не запускалось.
+- **Закрытая крышка — сон: `sys_holdusers(ticks)`**, ядро не даёт процессора
+  никому, кроме служб (`pick_proc()`). Это аренда: `acpi` продлевает её, упавшая
+  служба никого не запирает. `CLOCK_MONOTONIC` идёт и во сне. `lidsleep=0` —
+  не спать. Не S3: включить Radeon обратно некому (О69).
 - **Графика ПК — `minix/rust`: `displayd`, экранный сервер, и `windemo`,
   пробные окна** (стадия `rust` у `build-amd64.sh`; без cargo образ
   собирается без них). Протокол — `proto/src/lib.rs`, экран —

@@ -60,6 +60,53 @@ static const char *state;
 static uint64_t battery_at, temp_at;
 static int empty_seen, hot_seen, going;
 
+static int lid_sleeps, asleep;
+static int lid_was = -1;		/* at the look before */
+static uint64_t asleep_since;
+
+/*
+ * Sleep: the lid is shut, no program runs, and the processors halt between
+ * the drivers' interrupts.  The machine's own deep sleep (S3) is not used:
+ * it takes the power from the video card, and nobody but its firmware could
+ * start that again.  The hold is renewed at every tick and ends by itself if
+ * this service does.
+ */
+#define HOLD_MS		(5 * POWER_TICK_MS)
+
+static void
+go_to_sleep(void)
+{
+	if (asleep || going)
+		return;
+	asleep = 1;
+	asleep_since = now_ms();
+	say("the lid is shut, sleeping\n");
+	hold_programs(HOLD_MS);
+}
+
+static void
+wake_up(const char *why)
+{
+	if (!asleep)
+		return;
+	asleep = 0;
+	hold_programs(0);
+	say("%s, awake after %lu s\n", why,
+	    (unsigned long)((now_ms() - asleep_since) / 1000));
+	battery_at = temp_at = 0;	/* what is known is old */
+}
+
+/* The programs are needed to go in order. */
+static void
+go_off(const char *why)
+{
+	if (going)
+		return;
+	wake_up(why);
+	going = 1;
+	power_off(why);
+}
+
 static int
 number(ACPI_HANDLE h, char *name, UINT64 *val)
 {
@@ -217,10 +264,8 @@ read_battery(void)
 	 * answer zero once.
 	 */
 	if (discharging && ac != 1 && percent <= EMPTY_PERCENT) {
-		if (++empty_seen >= 2 && !going) {
-			going = 1;
-			power_off("the battery is empty");
-		}
+		if (++empty_seen >= 2)
+			go_off("the battery is empty");
 	} else
 		empty_seen = 0;
 }
@@ -250,10 +295,8 @@ read_temperature(void)
 
 	if (!hot)
 		hot_seen = 0;
-	else if (++hot_seen >= 2 && !going) {
-		going = 1;
-		power_off("it is too hot");
-	}
+	else if (++hot_seen >= 2)
+		go_off("it is too hot");
 }
 
 static void
@@ -324,17 +367,17 @@ on_lid(ACPI_HANDLE h, UINT32 value, void *context)
 	(void)h;
 	(void)value;
 	(void)context;
-	read_lid();
+	read_lid();		/* and see lid_moved() */
 }
 
 static void ACPI_SYSTEM_XFACE
 button_pressed(void *context)
 {
 	(void)context;
-	if (!going) {
-		going = 1;
-		power_off("the power button");
-	}
+	if (asleep)
+		wake_up("the power button");
+	else
+		go_off("the power button");
 }
 
 static UINT32 ACPI_SYSTEM_XFACE
@@ -425,9 +468,9 @@ add_zone(ACPI_HANDLE h, UINT32 level, void *context, void **ret)
 }
 
 void
-power_init(int lid_sleeps)
+power_init(int sleeps)
 {
-	(void)lid_sleeps;
+	lid_sleeps = sleeps;
 	AcpiGetDevices("PNP0C0A", add_battery, NULL, NULL);
 	AcpiGetDevices("ACPI0003", add_mains, NULL, NULL);
 	AcpiGetDevices("PNP0C0D", add_lid, NULL, NULL);
@@ -444,14 +487,34 @@ power_init(int lid_sleeps)
 	power_tick();
 }
 
+/*
+ * Only the movement counts: a machine that was started with its lid shut, or
+ * woken by its button, is wanted so.  A lid that cannot be read any more is
+ * no reason to sleep on.
+ */
+static void
+lid_moved(void)
+{
+	if (lid_closed == 1 && lid_was == 0 && lid_sleeps && !asleep) {
+		if (going_down())
+			return;		/* and look again, should it stay */
+		go_to_sleep();
+	}
+	if (lid_closed != 1 && asleep)
+		wake_up("the lid is open");
+	if (lid_closed != -1)
+		lid_was = lid_closed;
+}
+
 /* After an event: what it has marked as old. */
 void
 power_news(void)
 {
 	uint64_t now = now_ms();
 
+	lid_moved();
 	if (now >= battery_at) {
-		battery_at = now + BATTERY_MS;
+		battery_at = now + (asleep ? 4 : 1) * BATTERY_MS;
 		read_battery();
 	}
 	if (now >= temp_at) {
@@ -468,4 +531,6 @@ power_tick(void)
 	ec_queries();
 	read_lid();
 	power_news();
+	if (asleep)
+		hold_programs(HOLD_MS);
 }

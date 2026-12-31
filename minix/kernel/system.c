@@ -286,6 +286,9 @@ void system_init(void)
   /* A Qualcomm SoC's secure monitor, for drivers TrustZone has a say in. */
   map(SYS_QCOMSCM, do_qcomscm);		/* ask TrustZone */
 
+  /* A laptop's sleep. */
+  map(SYS_HOLDUSERS, do_holdusers);	/* keep user processes from running */
+
   /* Machine state switching. */
   map(SYS_SETMCONTEXT, do_setmcontext); /* set machine context */
   map(SYS_GETMCONTEXT, do_getmcontext); /* get machine context */

@@ -222,5 +222,7 @@ int do_qcomscm(struct proc * caller, message *m_ptr);
 #define do_qcomscm NULL
 #endif
 
+int do_holdusers(struct proc * caller, message *m_ptr);
+
 #endif	/* SYSTEM_H */
 

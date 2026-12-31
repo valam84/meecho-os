@@ -29,6 +29,8 @@ pub enum What {
     /// `items` are where they lie in the trash.
     Restore,
     EmptyTrash,
+    /// `items`, where they lie in the trash, for good.
+    Purge,
     /// The archive `to`: all of it into the folder `items[0]`, one of its own
     /// if it holds more than one thing.
     Unpack,
@@ -50,9 +52,9 @@ pub enum What {
     Look,
 }
 
-const ALL: [What; 15] = {
+const ALL: [What; 16] = {
     use What::*;
-    [Copy, Move, Trash, Delete, Restore, EmptyTrash, Unpack, TakeOut, Pack, PutIn, CutOut, RenameIn, FolderIn, List, Look]
+    [Copy, Move, Trash, Delete, Restore, EmptyTrash, Purge, Unpack, TakeOut, Pack, PutIn, CutOut, RenameIn, FolderIn, List, Look]
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,6 +310,12 @@ pub fn run(job: &Job, talk: &Arc<dyn Talk>) -> Result<End, Trouble> {
             if !failed.is_empty() {
                 return Err(Trouble::Failed(list(failed.into_iter())));
             }
+        }
+        What::Purge => {
+            let trash = trash()?;
+            let wanted = job.paths();
+            let items: Vec<_> = trash.list()?.into_iter().filter(|i| wanted.contains(&i.trashed_path)).collect();
+            trash.delete(&items)?;
         }
         What::EmptyTrash => trash()?.empty()?,
         What::Unpack => {

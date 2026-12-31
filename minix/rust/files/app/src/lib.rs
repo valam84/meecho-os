@@ -14,6 +14,7 @@ pub mod look;
 pub mod place;
 pub mod text;
 mod texts;
+mod view;
 pub mod window;
 pub mod wire;
 pub mod worker;

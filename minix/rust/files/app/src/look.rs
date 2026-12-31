@@ -7,8 +7,8 @@ use rf_core::textload::{break_long_lines, detect, detect_and_decode};
 use std::io::Read;
 use std::path::Path;
 
-/// Pictures are made to fit this.
-pub const SIDE: u32 = 480;
+/// Pictures are made to fit this: the pane they are shown in.
+pub const FIT: (u32, u32) = (268, 400);
 /// Of a member of an archive, so much is unpacked for a look at it.
 pub const MOST: u64 = 32 << 20;
 /// Of a text, so much is read.
@@ -57,7 +57,7 @@ impl Seen {
                 let mut n = || f.number() as u32;
                 let (size, full) = ((n(), n()), (n(), n()));
                 let pixels: Vec<u32> = f.bytes().chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
-                let right = size.0 <= SIDE && size.1 <= SIDE && pixels.len() == (size.0 * size.1) as usize;
+                let right = size.0 <= FIT.0 && size.1 <= FIT.1 && pixels.len() == (size.0 * size.1) as usize;
                 if right { Seen::Picture { size, full, pixels } } else { Seen::Nothing }
             }
             _ => Seen::Nothing,
@@ -97,7 +97,7 @@ fn picture(path: &Path, head: &[u8]) -> Option<Seen> {
     r.limits(limits);
     let picture = r.decode().ok()?;
     let full = (picture.width(), picture.height());
-    let small = if full.0 > SIDE || full.1 > SIDE { picture.thumbnail(SIDE, SIDE) } else { picture };
+    let small = if full.0 > FIT.0 || full.1 > FIT.1 { picture.thumbnail(FIT.0, FIT.1) } else { picture };
     let small = small.into_rgba8();
     let pixels = small.pixels().map(|p| u32::from_be_bytes([p.0[3], p.0[0], p.0[1], p.0[2]])).collect();
     Some(Seen::Picture { size: small.dimensions(), full, pixels })
@@ -133,12 +133,12 @@ fn words(head: &[u8], whole: bool) -> Seen {
 }
 
 fn bytes(b: &[u8]) -> String {
-    let line = |(i, row): (usize, &[u8])| {
+    let line = |row: &[u8]| {
         let codes: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
         let signs: String = row.iter().map(|b| if b.is_ascii_graphic() || *b == b' ' { *b as char } else { '.' }).collect();
-        format!("{:04x}  {:<23}  {signs}", i * 8, codes.join(" "))
+        format!("{:<23}  {signs}", codes.join(" "))
     };
-    b.chunks(8).enumerate().map(line).collect::<Vec<_>>().join("\n")
+    b.chunks(8).map(line).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -158,7 +158,7 @@ mod tests {
         let utf16: Vec<u8> = "\u{feff}Привет".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(text(&utf16), ("Привет".into(), false));
         let (t, code) = text(&[0x7f, b'E', b'L', b'F', 0, 1]);
-        assert!(code && t.starts_with("0000  7f 45 4c 46 00 01") && t.ends_with(".ELF.."), "{t}");
+        assert!(code && t.starts_with("7f 45 4c 46 00 01") && t.ends_with(".ELF.."), "{t}");
     }
 
     #[test]

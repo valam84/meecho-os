@@ -8,6 +8,7 @@ use crate::worker::{self, *};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 pub enum News {
@@ -26,9 +27,19 @@ pub struct Helper {
     ended: bool,
 }
 
+static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+
+/// Tests are not the program that they test.
+pub fn set_program(p: &Path) {
+    let _ = PROGRAM.set(p.to_path_buf());
+}
+
 /// This program's own file.  The system may not be able to tell, and then it
 /// is where programs are.
 fn program() -> PathBuf {
+    if let Some(p) = PROGRAM.get() {
+        return p.clone();
+    }
     let own = std::env::current_exe().ok().filter(|p| p.is_file());
     own.or_else(|| {
         let name = PathBuf::from(std::env::args_os().next()?);
@@ -131,10 +142,15 @@ impl Helper {
 
 impl Drop for Helper {
     fn drop(&mut self) {
+        // Its input at an end is its sign to stop and to clean up behind it.
         self.to = None;
-        if !self.ended {
-            let _ = self.child.kill();
+        for _ in 0..200 {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }

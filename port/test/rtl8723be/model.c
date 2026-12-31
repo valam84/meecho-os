@@ -10,7 +10,8 @@ static struct rtl d;
 static struct rtl_dma dma;
 static uint8_t regfile[8192], fw[RTL_FW_SIZE], fuse[512], llt[256];
 #define BT_OPT 10 /* physical eFuse fixture offset for logical byte 0xc3 */
-static unsigned written, delivered, reports, kicks, elapsed;
+static unsigned written, delivered, reports, kicks, elapsed, surveys;
+static int mastered, one_way, hung;	/* one_way: IQK closes only there */
 static enum { GOOD, POWER, FUSE, LLT, CHECKSUM, READY, MAILBOX,
     RF_GONE, TX_FAIL, BAD_REF, RX_FAIL, UNSTABLE, RETRY, OUTLIER } fault;
 
@@ -45,7 +46,14 @@ shot(void)
 
 	assert(calibrating && rd(0xe48, 4) == 0xf9000000);
 	assert(rd(0x764, 4) == 0x800 && rd(0x522, 1) == 255);
-	assert(rd(0x948, 4) == ((fuse[BT_OPT] & 1) ? 0x280 : 0));
+	/* The way in the eFuse first, the other when that one fails. */
+	assert(rd(0x948, 4) == (((fuse[BT_OPT] & 1) ^ (ncmd > 2)) ? 0x280 : 0));
+	if (one_way && rd(0x948, 4) != (one_way == 1 ? 0 : 0x280)) {
+		put32(0xeac, 1u << 28);
+		last_value = elapsed;
+		shots++;
+		return;
+	}
 	assert((rd(0xe28, 4) >> 8) == 0x808000);
 	assert(!(rd(0x100, 1) & 0xc0));
 	assert(!(rd(0x40, 1) & 0x20) && rd(0x85c, 4) == 0x01c00014);
@@ -157,6 +165,15 @@ wr(unsigned r, unsigned w, uint32_t v)
 	}
 	if (r == 0x80)
 		v &= ~4;
+	/* Descriptors are fetched as soon as DMA is let go. */
+	if (r == 0x301 && !v)
+		assert(mastered && rd(0x340, 4) == d.pa);
+	if (r == 3 && !(v & 1) && (rd(3, 1) & 1))
+		hung = 0;
+	if (r == 0x353)
+		v = (v & ~3) | hung;
+	if (r == 0x664)
+		v &= 0xf0000000;
 	if (r == 3 && (v & 4) && (regfile[0x80] & 2) && fault != READY)
 		regfile[0x80] |= 0xc0;
 	if (r == 0x300) {
@@ -171,7 +188,8 @@ wr(unsigned r, unsigned w, uint32_t v)
 	if (r == 0x86c)
 		assert(!(v & 0xffffff00));
 	if (r == 0x840 && (v >> 20) == 0x18)
-		assert((v & 1023) >= 1 && (v & 1023) <= 11);
+		assert((v & 1023) >= 1 && (v & 1023) <= 11 &&
+		    (!d.running || (v & 0xffc00) == 0x7c00));
 	memcpy(regfile + r, &v, w);
 }
 
@@ -191,6 +209,22 @@ report(const struct wcn_bss *b)
 {
 	assert(b->chan == 1 && b->ssid_len == 3);
 	reports++;
+}
+
+static void
+master(void)
+{
+	mastered = 1;
+}
+
+static void
+survey(struct rtl *p)
+{
+	uint32_t air[16];
+
+	rtl_air(p, air);
+	assert(++surveys <= 2 && p->channel == 11 && !kicks);
+	assert(rd(0x948, 4) == (p->aux ? 0x280u : 0));
 }
 
 static void
@@ -217,6 +251,8 @@ reset(int f)
 	d.report = report;
 	d.deliver = deliver;
 	d.random = rnd;
+	d.master = master;
+	d.survey = survey;
 	d.dma = &dma;
 	d.pa = 0x800000;
 	memset(fuse, 0xff, sizeof(fuse));
@@ -226,6 +262,8 @@ reset(int f)
 	memset(radio, 0, sizeof(radio));
 	radio[0x31] = 0x13;
 	radio[0x43] = 0x300bd;
+	radio[0x18] = 0xfc07;	/* the synthesizer's bits, LC start */
+	mastered = one_way = hung = surveys = 0;
 	ncmd = shots = tx_runs = extension = busy = stall = calibrating = 0;
 	fault = f;
 	if (fault == MAILBOX)
@@ -259,7 +297,8 @@ boot(void)
 	assert(((rd(0xc4c, 4) >> 29) & 1) == ((-3u * scale >> 7) & 1));
 	assert((rd(0xc14, 4) & 0xffff) == (0xfe | (fault == GOOD ? 62u : 2u) << 10));
 	assert(rd(0xca0, 4) >> 28 == (fault == GOOD ? 15u : 0u));
-	assert(rd(0x948, 4) == (aux ? 0x80 : 0x200));
+	assert(rd(0x948, 4) == (aux ? 0x280 : 0) && (regfile[0x64] & 1) == aux);
+	assert((rd(0x764, 4) & 0x1800) == 0x800);	/* Wi-Fi's antenna */
 	assert(rd(0x6c0, 4) == 0x55555555 && rd(0x6c4, 4) == 0x55555555);
 	assert(rd(0x6c8, 4) == 0xffffff && rd(0x6cc, 4) == 3);
 	assert(written == sizeof(fw) - 32 && d.running);
@@ -327,7 +366,7 @@ associate(struct auth *a)
 	static const uint8_t ies[] = {0,3,'l','a','b', 1,2,0x82,0x84, 3,1,1};
 	uint8_t f[256];
 	size_t n;
-	unsigned i;
+	unsigned i, first;
 
 	reports = 0;
 	header(f, 0x80);
@@ -350,6 +389,17 @@ associate(struct auth *a)
 	for (i = 1; i <= 11; i++) {
 		assert(d.channel == i);
 		rtl_tick(&d);
+	}
+	if (surveys == 1) {
+		/* Nothing is joined before the other antenna had its round;
+		 * nothing is heard on it, so the first one comes back. */
+		first = !d.aux;
+		assert(d.state == SCAN && !kicks);
+		for (i = 1; i <= 11; i++) {
+			assert(d.channel == i && d.aux == !first);
+			rtl_tick(&d);
+		}
+		assert(surveys == 2 && d.aux == first && d.heard[first]);
 	}
 	if (!d.ssid_len || d.secure != !!a) {
 		assert(d.state == SCAN && !kicks);
@@ -559,7 +609,9 @@ main(int argc, char **argv)
 		d.ssid_len = 3;	/* a station; a listener is below */
 		assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
 		assert(!calibrating && !d.coex_active && !kicks);
-		assert(ncmd == 3 && commands[1] == 0x6d && commands[2] == 0x16e);
+		/* Both ways are tried, unless the radio is not there. */
+		assert(ncmd == (i == RF_GONE ? 3u : 5u) && commands[1] == 0x6d &&
+		    commands[ncmd - 1] == 0x16e);
 		assert(rd(0x764, 4) == 0x1800 && !rd(0x100, 2));
 		assert(!memcmp(saved_bb + 0xc80, regfile + 0xc80, 4));
 	}
@@ -576,6 +628,44 @@ main(int argc, char **argv)
 		assert(!kicks && !d.transmitting);
 		rtl_stop(&d);
 	}
+	for (i = 1; i <= 2; i++) {
+		reset(GOOD);
+		one_way = i;
+		fuse[BT_OPT] = i == 1;	/* the wrong one */
+		hung = 3;		/* and a warm start with DMA stuck */
+		regfile[3] |= 1;
+		assert(!rtl_start(&d, fw, sizeof(fw)) && !d.uncalibrated);
+		assert(ncmd == 11 && shots == 12 && !hung);
+		assert(d.iqk[i == 1].status >> 28 && !(d.iqk[i != 1].status >> 28));
+		rtl_stop(&d);
+	}
+	/* The better antenna wins, whichever the eFuse names. */
+	for (i = 0; i <= 1; i++) {
+		unsigned c;
+
+		reset(GOOD);
+		fuse[BT_OPT] = i ? 0x40 : 0;
+		boot();
+		assert(d.aux == i);
+		for (c = 0; c < 11; c++)
+			rtl_tick(&d);
+		assert(d.aux == !i && surveys == 1);
+		inject(fw, 128, 0);
+		for (c = 0; c < 11; c++)
+			rtl_tick(&d);
+		assert(surveys == 2 && d.aux == !i && d.heard[!i] == 1);
+		rtl_stop(&d);
+	}
+	/* Both hear, the first one more: it is the one to stay with. */
+	reset(GOOD);
+	boot();
+	for (i = 0; i < 25; i++) {
+		if (i == 0 || i == 1 || i == 12)
+			inject(fw, 128, 0);
+		rtl_tick(&d);
+	}
+	assert(surveys == 2 && d.aux == 0 && d.heard[0] == 2 && d.heard[1] == 1);
+	rtl_stop(&d);
 	for (i = 1; i <= 9; i++) {
 		reset(GOOD);
 		stall = i;

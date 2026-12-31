@@ -41,9 +41,35 @@ wait_bits(struct rtl *d, unsigned reg, uint32_t mask, uint32_t value,
 	return -1;
 }
 
+/* A warm start may find the card's PCIe DMA engine hung (0x350 bits 25:24),
+ * and then no descriptor ever moves. From r23be_reset_pcie_interface_dma. */
+static void
+unhang(struct rtl *d)
+{
+	unsigned cr = R8(CR);
+
+	if (!(R8(0x353) & 4)) {
+		UPDATE8(0x353, 0, 4);
+		d->delay(100000);
+	}
+	if (!(R8(0x353) & 3))
+		return;
+	UPDATE8(0x1c, 3, 0);
+	UPDATE8(0xcc, 0, 4);
+	UPDATE8(0x286, 0, 4);
+	W8(PCIE + 1, 0xff);
+	if (cr && cr != 0xea)
+		W8(CR, 0);
+	UPDATE8(3, 1, 0);
+	UPDATE8(3, 0, 1);
+	UPDATE8(0xfa, 0, 2);
+	UPDATE8(0xcc, 4, 0);
+}
+
 static int
 power(struct rtl *d)
 {
+	unhang(d);
 	W8(0x1c, 0);
 	UPDATE8(APS + 1, 0x9c, 0);
 	UPDATE8(0x75, 0, 1);
@@ -74,6 +100,7 @@ power(struct rtl *d)
 	W32(0x1c0, 0);
 	W8(0x577, 3);
 	W32(0x58, 0);
+	UPDATE8(0xf0, 0x80, 0);
 	return 0;
 }
 
@@ -238,6 +265,24 @@ pages(struct rtl *d)
 	return 0;
 }
 
+/* RF 0xb2 and 0xb6 may refuse a write when hot. 0xb2 takes the next one only
+ * after the channel register was touched. From r23b_rf_write. */
+static void
+rf_program(struct rtl *d, unsigned r, uint32_t v)
+{
+	uint32_t mask = r == 0xb2 ? 0xfffff : 0xfff00;
+	unsigned i;
+
+	rtl_rf_write(d, r, v);
+	if (r != 0xb2 && r != 0xb6)
+		return;
+	for (i = 0; i < 6 && ((rtl_rf_read(d, r) ^ v) & mask); i++) {
+		rtl_rf_write(d, r, v);
+		if (r == 0xb2)
+			rtl_rf_write(d, 0x18, 0x0fc07);
+	}
+}
+
 static int
 radio(struct rtl *d, const uint8_t *rom)
 {
@@ -283,8 +328,12 @@ radio(struct rtl *d, const uint8_t *rom)
 		if (r > 0xf8)
 			d->delay(v ? v : 50000);
 		else
-			rtl_rf_write(d, r, v);
+			rf_program(d, r, v);
 	}
+	/* The upper bits are the synthesizer's own and stay on every
+	 * channel. An absent radio is refused by the calibration. */
+	d->rf_chan = rtl_rf_read(d, 0x18);
+	d->rf_chan = d->rf_chan == 0xfffff ? 0 : d->rf_chan & ~0x8fffu;
 	UPDATE32(0x800, 1, 0x03000000);
 	UPDATE32(0x900, 1, 0);
 	UPDATE32(0xce4, 0xc0000000, 0);
@@ -371,7 +420,7 @@ rtl_tune(struct rtl *d, unsigned chan, const uint8_t *ap)
 	W8(PAUSE, 0xff);
 	W8(CR, 0x3f);
 	UPDATE8(0x102, 3, 0);
-	rtl_rf_write(d, 0x18, 0xc00 | chan);
+	rtl_rf_write(d, 0x18, d->rf_chan | 0xc00 | chan);
 	d->delay(10000);
 	d->channel = chan;
 	W16(0x6a4, ap ? 0xffff : 0);
@@ -428,6 +477,21 @@ signal_dbm(const uint8_t *phy, unsigned rate)
 	return gain[phy[5] >> 5] - 2 * (phy[5] & 31);
 }
 
+/* The MAC's own count of what came from the air, by kind, and a new start:
+ * it tells a deaf radio from a receive ring that nothing reaches. */
+void
+rtl_air(struct rtl *d, uint32_t count[16])
+{
+	unsigned i;
+
+	for (i = 0; i < 16; i++) {
+		W32(0x664, i << 28);
+		count[i] = R32(0x664) & 0xfffff;
+		W32(0x664, i << 28 | 1u << 27);
+	}
+	W32(0x664, 0);
+}
+
 void
 rtl_poll(struct rtl *d)
 {
@@ -445,6 +509,7 @@ rtl_poll(struct rtl *d)
 		rtl_stop(d);
 		return;
 	}
+	d->events |= stat;
 	W32(HIMR, 0);
 	W32(HIMRE, 0);
 	W32(HISR, stat & IRQ_MASK);
@@ -458,8 +523,12 @@ rtl_poll(struct rtl *d)
 		n = flags & 0x3fff;
 		off = ((flags >> 16) & 15) * 8 + ((flags >> 24) & 3);
 		buf = d->dma->in[i];
-		/* Complete MPDU, no CRC/ICV error, no C2H report. */
-		if ((flags & 0x3000c000) == 0x30000000 &&
+		d->filled++;
+		if (p[2] & 0x10000000)
+			d->reports++;
+		/* Whole MPDU (first and last segment, or neither mark),
+		 * no CRC/ICV error, no C2H report. */
+		if (!(flags & 0xc000) && (flags >> 28 & 3) % 3 == 0 &&
 		    !(p[2] & 0x10000000) && n + off <= RTL_BUF) {
 			rssi = off >= 8 && (flags & 0x04000000) ?
 			    signal_dbm(buf, p[3] & 0x7f) : -110;
@@ -488,7 +557,10 @@ rtl_start(struct rtl *d, const uint8_t *fw, size_t n)
 	W32(HIMRE, 0);
 	d->detail = 0;
 	d->uncalibrated = 0;
-	d->frames = 0;
+	d->frames = d->filled = d->reports = d->mark = d->tried = 0;
+	d->events = 0;
+	d->heard[0] = d->heard[1] = 0;
+	memset(d->iqk, 0, sizeof(d->iqk));
 	d->step = "power on";
 	if (power(d))
 		goto fail;
@@ -526,6 +598,8 @@ rtl_start(struct rtl *d, const uint8_t *fw, size_t n)
 	d->step = NULL;
 	d->running = 1;
 	rtl_leave(d);
+	/* The first thing the card does now is to fetch a descriptor. */
+	d->master();
 	UPDATE8(0x286, 4, 0);
 	W8(PCIE + 1, 0);
 	W32(HISR, UINT32_MAX);

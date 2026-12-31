@@ -60,6 +60,13 @@ pub(crate) fn least() -> (i32, i32) {
 const RISE: f32 = 18.0;
 const FALL: f32 = 70.0;
 
+/// How quickly they do, see Spring::brisk: a window is there after a tenth of
+/// a second.  A menu is only the way to something else, and nobody waits to
+/// see a thing go.
+const COMES: f32 = 40.0;
+const POPS: f32 = 60.0;
+const GOES: f32 = 60.0;
+
 pub(crate) struct Window<M> {
     /// None: the client has gone, the picture is fading.
     pub client: Option<ClientId>,
@@ -237,7 +244,7 @@ impl<M: Memory> Window<M> {
     }
 
     pub fn appear(&mut self, now: u64) {
-        self.fade = Some(Spring::new(0.0, 1.0, now));
+        self.fade_to(1.0, now);
         self.step(now);
     }
 
@@ -248,13 +255,19 @@ impl<M: Memory> Window<M> {
     }
 
     fn fade_to(&mut self, to: f32, now: u64) {
-        match &mut self.fade {
-            Some(f) => f.aim(to, now),
+        let from = match &self.fade {
+            Some(f) => f.at(now),
             None => {
                 self.fall = RISE;
-                self.fade = Some(Spring::new(1.0 - to, to, now));
+                1.0 - to
             }
-        }
+        };
+        let stiff = match self.role {
+            _ if to == 0.0 => GOES,
+            None => COMES,
+            Some(_) => POPS,
+        };
+        self.fade = Some(Spring::brisk(from, to, stiff, now));
     }
 
     /// Put it away or bring it back.

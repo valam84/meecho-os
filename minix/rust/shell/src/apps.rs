@@ -21,7 +21,7 @@ pub const TERMINAL: &str = "/usr/bin/term";
 pub const FILES: &str = "/usr/bin/files";
 
 /// All that there may be; the menu shows those that are installed.
-const APPS: [App; 5] = [
+const APPS: [App; 6] = [
     App {
         name: "Терминал",
         about: "Команды системы",
@@ -44,6 +44,14 @@ const APPS: [App; 5] = [
         words: "editor edit text notepad блокнот текст",
         icon: Icon::Edit,
         path: "/usr/bin/edit",
+        args: &[],
+    },
+    App {
+        name: "Удалённый рабочий стол",
+        about: "Подключиться к компьютеру",
+        words: "rdp remote desktop удаленный подключение",
+        icon: Icon::Window,
+        path: "/usr/bin/rdp",
         args: &[],
     },
     App {

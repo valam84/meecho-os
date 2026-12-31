@@ -24,6 +24,21 @@ for p in displayd windemo uidemo shell term edit; do
 	    "$OBJ/target/x86_64-unknown-meecho/release/$p"
 done
 
+# IronRDP has a separate lockfile and needs crates.io for the first build.
+# Installing the program never starts a listener.
+if [ "${MEECHO_RDP:-no}" = yes ]; then
+	(
+		cd rdp
+		export CARGO_TARGET_DIR=$OBJ/rdp-target
+		bash "$PORT/rust/cargo" build --release --locked
+		mkdir -p "$OBJ/rdp"
+		"$STRIP" -o "$OBJ/rdp/rdp" \
+		    "$CARGO_TARGET_DIR/x86_64-unknown-meecho/release/rdp"
+	)
+else
+	rm -f "$OBJ/rdp/rdp"
+fi
+
 # The file manager is a workspace of its own: unlike the rest it is made of
 # crates, which come over the network the first time.  Without them the
 # system goes without it.

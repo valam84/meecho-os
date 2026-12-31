@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "rdp"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+publish = false
+
+[dependencies]
+meecho-display = { path = "../client" }
+meecho-raster = { path = "../raster" }
+meecho-toolkit = { path = "../toolkit" }
+ironrdp = { version = "0.19", features = ["connector", "session", "graphics", "input"] }
+ironrdp-blocking = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+zeroize = "1"
+anyhow = "1"
+x509-cert = "0.3.2"
+libc = "0.2"
+ironrdp-acceptor = "0.14"
+ironrdp-async = "0.14"
+ironrdp-server-session = "0.2"
+displayd = { path = "../displayd" }
+meecho-sys = { path = "../sys" }
+meecho-display-proto = { path = "../proto" }
+
+[profile.release]
+panic = "abort"
+strip = "debuginfo"

@@ -8,7 +8,6 @@
 #include <string.h>
 #include <unistd.h>
 
-W int MessageBoxW(HANDLE, const wc *, const wc *, u32);
 
 struct ofn {
 	u32 size;

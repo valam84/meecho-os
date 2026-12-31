@@ -876,7 +876,6 @@ tell_all(struct window *w, u32 msg)
 			tell_all(c, msg);
 }
 
-extern W u32 RevokeDragDrop(HANDLE);
 
 static void
 end_tree(struct window *w)

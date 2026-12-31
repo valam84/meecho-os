@@ -360,6 +360,8 @@ W BOOL	ShowScrollBar(HANDLE, int, BOOL);
 W int	SetScrollInfo(HANDLE, int, const int *, BOOL);
 W BOOL	DrawIconEx(HANDLE, int, int, HANDLE, int, int, u32, HANDLE, u32);
 W HANDLE LoadCursorW(HANDLE, const wc *);
+W int MessageBoxW(HANDLE, const wc *, const wc *, u32);
+W u32 RevokeDragDrop(HANDLE);
 HANDLE	load_icon(HANDLE, const wc *, int, int, u32);
 void	draw_bars(struct window *, struct dc *);
 int	bar_mouse(struct window *, u32, int, int);

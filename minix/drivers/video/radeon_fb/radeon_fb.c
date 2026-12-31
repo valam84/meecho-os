@@ -59,6 +59,8 @@ static endpoint_t selector = NONE;
 static unsigned selected;		/* what it waits for */
 
 static long use_dma = 1;		/* dma=0: the processor copies all */
+static long use_native = 1;		/* native=0: the firmware's size */
+static long whole_lb;			/* lb=1: more buffers for a large frame */
 
 static struct { unsigned irqs, frames, ticked; } count;
 
@@ -108,6 +110,8 @@ bring_up(void)
 	int r;
 
 	(void)env_parse("dma", "d", 0, &use_dma, 0, 1);
+	(void)env_parse("native", "d", 0, &use_native, 0, 1);
+	(void)env_parse("lb", "d", 0, &whole_lb, 0, 1);
 	if ((r = radeon_open(&gpu, &irq)) != OK)
 		return r;
 
@@ -124,7 +128,8 @@ bring_up(void)
 		radeon_say("the registers do not answer\n");
 		return EIO;
 	}
-	radeon_want_native(&gpu);
+	if (use_native)
+		radeon_want_native(&gpu);
 	if ((why = radeon_room(&gpu)) != NULL) {
 		radeon_say("the screen is left alone: %s\n", why);
 		return ENXIO;
@@ -147,9 +152,12 @@ bring_up(void)
 		radeon_say("the kernel would not give up the screen (%d)\n", r);
 
 	off = gpu.room + RADEON_RING;
-	if (gpu.width != gpu.scr_width || gpu.height != gpu.scr_height)
+	if (gpu.width != gpu.scr_width || gpu.height != gpu.scr_height) {
+		radeon_say_scaler(&gpu, "before");
 		radeon_native(&gpu, off);
-	else {
+		if (whole_lb)
+			radeon_native_buffers(&gpu);
+	} else {
 		wr32(&gpu, GRPH_FLIP_CONTROL + gpu.crtc[gpu.cur].off, 0);
 		radeon_flip(&gpu, off);
 	}
@@ -164,6 +172,7 @@ bring_up(void)
 	radeon_say("the screen: %ux%u (it was %ux%u), %u.%03u frames a "
 	    "second\n", gpu.width, gpu.height, gpu.scr_width, gpu.scr_height,
 	    gpu.mhz / 1000, gpu.mhz % 1000);
+	radeon_say_scaler(&gpu, "now");
 	return OK;
 }
 

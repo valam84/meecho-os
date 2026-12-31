@@ -81,7 +81,7 @@ def make():
 	    stdout=subprocess.DEVNULL)
 
 
-HOME = {0x6d08: 1, 0x6b04: 768, 0x6d74: 1024 << 16 | 768, 0x6d78: 0x80008,
+HOME = {0x6d08: 1, 0x6d0c: 0x303, 0x6d1c: 0x11, 0x6d4c: 0x1212, 0x6b04: 768, 0x6d74: 1024 << 16 | 768, 0x6d78: 0x80008,
     0x6d7c: 0x40004, 0x6b18: 0x11, 0x6b1c: 0x22,
     0x6e04: 20 << 16 | 20 + PW, 0x6e34: 5 << 16 | 5 + PH}
 
@@ -103,6 +103,8 @@ class Card(radeon.Card):
 		"""What the panel shows, as (width, height, RGB)."""
 		if self.rd(0x6d08):
 			raise RuntimeError("the picture is stretched")
+		if any(self.rd(r) for r in (0x6d0c, 0x6d14, 0x6d1c, 0x6d4c)):
+			raise RuntimeError("the picture is filtered")
 		w, h = self.rd(0x6d74) >> 16, self.rd(0x6d74) & 0xffff
 		if (w, h) != (PW, PH) or self.rd(0x6834) != w or \
 		   self.rd(0x6838) != h or self.rd(0x6844) or self.rd(0x6d44):
@@ -253,6 +255,31 @@ def steps(g, c, panel, vga):
 	g.command("echo by itself", 20)
 	vga.wait(r"^by itself$")
 	yield "nobody pressed Enter: the old screen by itself"
+
+	at = len(g.buf)
+	g.type("screen radeon small")
+	g.expect(rb"press Enter", at, 40)
+	g.type("")
+	g.expect(rb"screen: kept\r?\n[^\n]*# $", at)
+	if any(c.rd(r) != v for r, v in HOME.items()) or \
+	   c.state() == c.first:
+		raise RuntimeError("not the firmware's size on the card")
+	yield "the card, in the firmware's size"
+
+	at = len(g.buf)
+	g.type("screen radeon lb")
+	g.expect(rb"press Enter", at, 60)
+	g.type("")
+	g.expect(rb"screen: kept\r?\n[^\n]*# $", at)
+	g.command("echo whole buffer", 20)
+	panel.wait(r"^whole buffer$")
+	if c.rd(0x6b0c) != 2 << 20:
+		raise RuntimeError("the line buffer: %x" % c.rd(0x6b0c))
+	g.command("screen fw", 40)
+	time.sleep(.2)
+	if c.state() != c.first or c.rd(0x6b0c):
+		raise RuntimeError("registers not as they were")
+	yield "and with the whole line buffer, and back"
 
 
 def main():

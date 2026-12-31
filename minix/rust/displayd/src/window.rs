@@ -60,6 +60,8 @@ const FALL: f32 = 70.0;
 pub(crate) struct Window<M> {
     /// None: the client has gone, the picture is fading.
     pub client: Option<ClientId>,
+    /// Still charged to this process while the picture fades.
+    pub owner: i32,
     pub id: u32,
     /// The server's own name for it, never used again: the shell's.
     pub number: u32,
@@ -111,9 +113,10 @@ pub(crate) struct Window<M> {
 }
 
 impl<M: Memory> Window<M> {
-    pub fn new(client: ClientId, id: u32, number: u32, place: Rect) -> Window<M> {
+    pub fn new(client: ClientId, owner: i32, id: u32, number: u32, place: Rect) -> Window<M> {
         Window {
             client: Some(client),
+            owner,
             id,
             number,
             role: None,

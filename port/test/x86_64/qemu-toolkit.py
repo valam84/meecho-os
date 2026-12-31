@@ -5,7 +5,7 @@ A mouse and a keyboard work the program in MEECHO; the same doings are told
 to the same program on the host (its example, shot), and the two windows have
 to be the same, pixel by pixel.
 
-	qemu-toolkit.py [-s shots-dir] [-k] [case]		as qemu-display.py
+	qemu-toolkit.py [--scale 125] [-s shots-dir] [-k] [case]		as qemu-display.py
 """
 import argparse
 import importlib.util
@@ -21,13 +21,17 @@ display = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(display)
 suite = display.suite
 
-W, H = 1000, 620		# uidemo's window
+SCALE = 100
 DIR = "/tmp/uidemo-files"	# the same name here and there
 CTRL, SHIFT, ALT, SECOND = 2, 1, 4, 64
 KEYS = dict(ret=0x28, esc=0x29, backspace=0x2a, tab=0x2b, down=0x51, up=0x52,
     f2=0x3b, delete=0x4c, end=0x4d, home=0x4a, spc=0x2c)
 KEYS.update({str(i): 0x1d + i for i in range(1, 10)})
 KEYS.update({c: 4 + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")})
+
+
+def px(point):
+	return (point * SCALE + 50) // 100
 
 
 def make_shot():
@@ -54,13 +58,13 @@ FILES = ("mkdir %s; cd %s; mkdir album work; i=0; while [ $i -lt 30 ]; do "
     "cd /tmp\n" % (DIR, DIR))
 
 
-def uncornered(px):
+def uncornered(pixels, w, h):
 	"""The server rounds the lower corners: they are not the program's."""
-	px, n = bytearray(px), 12
-	for y in range(H - n, H):
-		for x in 0, W - n:
-			px[(y * W + x) * 3:(y * W + x + n) * 3] = bytes(n * 3)
-	return bytes(px)
+	data, n = bytearray(pixels), px(12)
+	for y in range(h - n, h):
+		for x in 0, w - n:
+			data[(y * w + x) * 3:(y * w + x + n) * 3] = bytes(n * 3)
+	return bytes(data)
 
 
 class User:
@@ -69,10 +73,34 @@ class User:
 		self.m, self.words, self.layout = m, [], 0
 		w, h, _ = m.picture()
 		self.screen = w, h
-		self.x = (w - W) // 2 - 96
-		self.y = (h - H - 34) // 2 - 96 + 34
+		bar = px(34)
+		self.w = min(px(1000), w - 2)
+		self.h = min(px(620), h - bar - 1)
+		self.x = max(1, (w - self.w) // 2 - 96)
+		self.y = max(0, (h - self.h - bar) // 2 - 96) + bar
+
+	def frame_button(self):
+		"""The maximise/restore button, by the centre of its sign."""
+		self.m.move(-3000, -3000)
+		self.m.move(self.x + self.w - px(61), self.y - px(17))
+		time.sleep(.3)
+		self.m.mon("mouse_button 1")
+		time.sleep(.1)
+		self.m.mon("mouse_button 0")
+		self.away()
+
+	def maximise_and_restore(self):
+		before = self.x, self.y, self.w, self.h
+		self.frame_button()
+		self.x, self.y = 0, px(34)
+		self.w, self.h = self.screen[0], self.screen[1] - self.y
+		self.same("maximised")
+		self.frame_button()
+		self.x, self.y, self.w, self.h = before
+		self.same("restored")
 
 	def at(self, x, y):
+		x, y = px(x), px(y)
 		self.m.move(-3000, -3000)
 		self.m.move(self.x + x, self.y + y)
 		self.words.append("at:%d,%d" % (x, y))
@@ -101,17 +129,20 @@ class User:
 
 	def same(self, name):
 		"""The window here as the window there."""
-		subprocess.check_call([SHOT, "/tmp/uidemo.ppm", DIR] +
-		    self.words)
-		with open("/tmp/uidemo.ppm", "rb") as f:
-			want = uncornered(f.read()[-W * H * 3:])
+		W, H = self.w, self.h
+		ppm = display.WORK + "uidemo.ppm"
+		env = dict(os.environ, MEECHO_SCALE=str(SCALE),
+		    SHOT_SIZE="%dx%d" % (W, H))
+		subprocess.check_call([SHOT, ppm, DIR] + self.words, env=env)
+		with open(ppm, "rb") as f:
+			want = uncornered(f.read()[-W * H * 3:], W, H)
 		end = time.time() + 15
 		while True:
 			w, _, px = self.m.picture()
 			at = lambda y: ((self.y + y) * w + self.x) * 3
 			got = b"".join(px[at(y):at(y) + W * 3]
 			    for y in range(H))
-			got = uncornered(got)
+			got = uncornered(got, W, H)
 			if got == want:
 				break
 			if time.time() > end:
@@ -132,14 +163,31 @@ def steps(m):
 	m.type("root\n")
 	m.wait(r"^# ?$")
 	m.type(FILES)
+	if SCALE != 100:
+		m.type("export MEECHO_SCALE=%d\n" % SCALE)
 	m.type("printf '\\033[H\\033[J'; displayd -v 2>d& sleep 2; "
 	    "uidemo %s 2>w; echo over\n" % DIR)
 	u = User(m)
-	m.until("no window", lambda: m.color(u.x + 30, u.y + 113) == "2e5a82",
+	m.until("no window", lambda: m.color(u.x + px(30), u.y + px(113)) == "2e5a82",
 	    30)
 	u.away()
 	u.same("list")
 	yield "the window, exactly as the host draws it"
+
+	u.maximise_and_restore()
+	yield "maximise and restore by the frame button"
+
+	u.at(400, 190)
+	m.mon("mouse_move 0 0 -1")
+	u.words.append("wheel:84")
+	u.away()
+	u.same("scrolled")
+	u.at(400, 190)
+	m.mon("mouse_move 0 0 1")
+	u.words.append("wheel:-84")
+	u.away()
+	u.same("back")
+	yield "the wheel scrolls three rows and back"
 
 	u.at(400, 190)
 	u.click()
@@ -152,7 +200,7 @@ def steps(m):
 	u.same("end")
 	yield "the list: a click, arrows, Shift, End"
 
-	u.at(690, 63)
+	u.at(640, 63)		# inside Size even when the screen caps the width
 	u.click()
 	u.away()
 	u.same("sorted")
@@ -212,12 +260,14 @@ def steps(m):
 
 
 def main():
-	global SHOT
+	global SHOT, SCALE
 	a = argparse.ArgumentParser()
+	a.add_argument("--scale", type=int, choices=[100, 125, 150, 200], default=100)
 	a.add_argument("-s")
 	a.add_argument("-k", action="store_true")
 	a.add_argument("case", nargs="?", default="uefi-1080")
 	a = a.parse_args()
+	SCALE = a.scale
 
 	if a.s:
 		os.makedirs(a.s, exist_ok=True)

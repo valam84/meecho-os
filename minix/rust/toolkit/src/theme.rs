@@ -36,3 +36,8 @@ pub const ROW: i32 = 28;
 /// Between things that belong together, and around groups.
 pub const GAP: i32 = 8;
 pub const MARGIN: i32 = 16;
+
+/// Read once when a window opens. All theme dimensions stay in points.
+pub fn scale() -> crate::Scale {
+    crate::Scale::parse(&std::env::var("MEECHO_SCALE").unwrap_or_default())
+}

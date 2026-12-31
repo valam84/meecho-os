@@ -5,9 +5,11 @@
 
 mod blend;
 mod damage;
+mod scale;
 pub mod shape;
 
 pub use damage::Damage;
+pub use scale::Scale;
 
 /// A rectangle of pixels; empty if a side is not positive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

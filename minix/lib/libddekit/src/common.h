@@ -10,3 +10,9 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
+
+/*
+ * A notification from DS as the message queues see it: a type of its own, in
+ * the range the USB client listens to and past what an HCD sends.
+ */
+#define DDEKIT_DS_NEWS	(USB_BASE + 0xfff)

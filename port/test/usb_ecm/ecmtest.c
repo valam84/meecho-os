@@ -469,6 +469,17 @@ usb_init(char *name)
 	return 0;
 }
 
+void
+usb_hcd_news(struct usb_driver *ud)
+{
+}
+
+endpoint_t
+usb_hcd(void)
+{
+	return NONE;
+}
+
 int
 usb_handle_msg(struct usb_driver *ubd, message *msg)
 {

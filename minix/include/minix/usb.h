@@ -161,6 +161,15 @@ int usb_get_device_id(int dev_id, struct usb_device_id *usb_device_id);
 /* the endpoint of the HCD usb_init() will talk to, or an error for none */
 int usb_find_hcd(endpoint_t *endpt);
 
+/*
+ * An HCD can crash and be restarted under its clients.  A client calls
+ * usb_hcd_news() on every notification from DS_PROC_NR; its transfers then end
+ * with ENODEV, its devices are withdrawn, and the new HCD announces what it
+ * finds.  usb_hcd() is the endpoint its messages come from, NONE meanwhile.
+ */
+void usb_hcd_news(struct usb_driver *ud);
+endpoint_t usb_hcd(void);
+
 /* this initializes a session with the HCD */
 int usb_init(char *name);
 

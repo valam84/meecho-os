@@ -1,5 +1,6 @@
-//! Two languages: English when LANG (or LC_ALL, LC_MESSAGES before it) says
-//! so, else Russian.
+//! Two languages, by LC_ALL, LC_MESSAGES or LANG, whichever is set first.
+//! With none of them the window is Russian and the commands are English: the
+//! console's font has no Cyrillic letters.
 
 use crate::texts::TEXTS;
 use rf_core::format;
@@ -7,9 +8,13 @@ use std::sync::OnceLock;
 
 static ENGLISH: OnceLock<bool> = OnceLock::new();
 
-pub fn init() {
+pub fn init(otherwise_english: bool) {
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
-    speak(lang.is_some_and(|l| l.starts_with("en")));
+    speak(match lang {
+        Some(l) if l.starts_with("en") => true,
+        Some(l) if l.starts_with("ru") => false,
+        _ => otherwise_english,
+    });
 }
 
 /// The first call counts.

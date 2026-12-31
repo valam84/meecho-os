@@ -80,5 +80,38 @@ fn main() {
     s.click(400, 560, 2, 1);
     save(&mut s, &out.join("6-menu-empty.ppm"));
     s.key(key::ESCAPE, 0);
+    // The same name twice, and an archive.
+    s.click(400, line(7), 1, 1);
+    s.key(key::A, mods::CTRL);
+    s.key(key::C, mods::CTRL);
+    put(d.join("Документы/заметки.txt"), "старые\n");
+    put(d.join("Документы/hello.c"), "main(){}\n");
+    s.click(400, line(0), 1, 1);
+    s.click(400, line(7), 1, 1);
+    s.press(400, line(4), 1, 1, mods::CTRL);
+    s.key(key::C, mods::CTRL);
+    s.click(400, line(0), 1, 1);
+    s.click(400, line(0), 1, 2);
+    s.key(key::V, mods::CTRL);
+    save(&mut s, &out.join("7-taken.ppm"));
+    s.key(key::ESCAPE, 0);
+    s.key(key::BACKSPACE, 0);
+    s.click(400, line(3), 1, 1);
+    s.press(400, line(7), 1, 1, mods::SHIFT);
+    s.app.ask_to_pack();
+    s.rest();
+    save(&mut s, &out.join("8-pack.ppm"));
+    s.key(key::ENTER, 0);
+    s.key(key::ENTER, 0);
+    s.click(400, line(6), 1, 1);
+    save(&mut s, &out.join("9-archive.ppm"));
+    s.key(key::BACKSPACE, 0);
+    s.click(400, line(1), 1, 1);
+    s.key(key::DELETE, 0);
+    s.click(400, line(4), 1, 1);
+    s.key(key::DELETE, 0);
+    s.click(100, 49 + 28 * 5 + 14, 1, 1);
+    s.click(400, line(0), 1, 1);
+    save(&mut s, &out.join("a-trash.ppm"));
     let _ = std::fs::remove_dir_all(&d);
 }

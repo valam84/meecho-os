@@ -321,6 +321,12 @@ dir.uidemo:=	minix/rust/uidemo
 ETC+=			desktest
 ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
 .endif
+# The file manager, which is made of crates and may be missing.
+.if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/files/files)
+RAMDISK_DEFINES+=	-DRAMDISK_FILES=1
+PROGRAMS+=		files
+dir.files:=	minix/rust/files
+.endif
 .endif
 # A filesystem that is only ever read can be sized to its contents exactly,
 # and that is what mkfs.mfs does by default.  This one is written to - utmpx,

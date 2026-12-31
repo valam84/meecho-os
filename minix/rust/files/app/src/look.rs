@@ -134,9 +134,10 @@ fn words(head: &[u8], whole: bool) -> Seen {
 
 fn bytes(b: &[u8]) -> String {
     let line = |row: &[u8]| {
-        let codes: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+        // In pairs, or it is too wide for the pane.
+        let codes: Vec<String> = row.chunks(2).map(|p| p.iter().map(|b| format!("{b:02x}")).collect()).collect();
         let signs: String = row.iter().map(|b| if b.is_ascii_graphic() || *b == b' ' { *b as char } else { '.' }).collect();
-        format!("{:<23}  {signs}", codes.join(" "))
+        format!("{:<19}  {signs}", codes.join(" "))
     };
     b.chunks(8).map(line).collect::<Vec<_>>().join("\n")
 }
@@ -158,7 +159,7 @@ mod tests {
         let utf16: Vec<u8> = "\u{feff}Привет".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(text(&utf16), ("Привет".into(), false));
         let (t, code) = text(&[0x7f, b'E', b'L', b'F', 0, 1]);
-        assert!(code && t.starts_with("7f 45 4c 46 00 01") && t.ends_with(".ELF.."), "{t}");
+        assert!(code && t.starts_with("7f45 4c46 0001") && t.ends_with(".ELF.."), "{t}");
     }
 
     #[test]

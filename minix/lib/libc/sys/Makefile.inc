@@ -4,13 +4,13 @@ MINIX_SYS_SRCS= accept.c access.c adjtime.c bind.c brk.c sbrk.c m_closefrom.c ge
 	chdir.c chmod.c fchmod.c chown.c fchown.c chroot.c close.c \
 	clock_getres.c clock_gettime.c clock_settime.c \
 	connect.c dup.c dup2.c execve.c fcntl.c flock.c fpathconf.c fork.c \
-	fstatfs.c fstatvfs.c fsync.c ftruncate.c gcov_flush_sys.c getdents.c \
+	fstatfs.c fstatvfs.c fsync.c ftruncate.c futex.c gcov_flush_sys.c getdents.c \
 	getegid.c getgid.c \
 	getgroups.c getitimer.c setitimer.c __getlogin.c getpeername.c \
 	getpgrp.c getpid.c getppid.c priority.c getrlimit.c getsockname.c \
 	getsockopt.c setsockopt.c gettimeofday.c geteuid.c getuid.c \
 	getvfsstat.c \
-	ioctl.c issetugid.c kill.c link.c listen.c loadname.c lseek.c \
+	ioctl.c issetugid.c kill.c link.c listen.c loadname.c lseek.c lwp.c \
 	memfd_create.c minix_rs.c mkdir.c mkfifo.c mknod.c mmap.c mmap_cdev.c mount.c \
 	mprotect.c msync.c nanosleep.c \
 	getpgid.c open.c pathconf.c pipe.c poll.c posix_fadvise.c \

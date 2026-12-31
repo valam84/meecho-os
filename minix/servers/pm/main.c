@@ -75,10 +75,11 @@ main(void)
 	if (pm_isokendpt(who_e, &who_p) != OK)
 		panic("PM got message from invalid endpoint: %d", who_e);
 	mp = &mproc[who_p];	/* process slot of caller */
+	owner_p = mp->mp_owner;	/* the process, if the caller is a thread */
 	call_nr = m_in.m_type;	/* system call number */
 
-	/* Drop delayed calls from exiting processes. */
-	if (mp->mp_flags & EXITING)
+	/* Drop delayed calls from exiting processes and threads. */
+	if (LWP_GONE(mp))
 		continue;
 
 	if (IS_VFS_PM_RS(call_nr) && who_e == VFS_PROC_NR) {
@@ -149,6 +150,8 @@ static int sef_cb_init_fresh(int UNUSED(type), sef_init_info_t *UNUSED(info))
 	rmp->mp_magic = MP_MAGIC;
 	rmp->mp_sigact = mpsigact[rmp - mproc];
 	rmp->mp_eventsub = NO_EVENTSUB;
+	rmp->mp_owner = rmp - mproc;
+	rmp->mp_lid = rmp->mp_nextlid = 1;
   }
 
   /* Build the set of signals which cause core dumps, and the set of signals
@@ -290,6 +293,21 @@ get_nice_value(
 }
 
 /*===========================================================================*
+ *				forker_waits				     *
+ *===========================================================================*/
+static int
+forker_waits(struct mproc *rmp)
+{
+/* Is the thread that made 'rmp', by fork(2) or _lwp_create(2), still there to
+ * get an answer?  The process it was in may be alive without it.
+ */
+  int slot;
+
+  return (pm_isokendpt(rmp->mp_forker, &slot) == OK &&
+	!LWP_GONE(&mproc[slot]));
+}
+
+/*===========================================================================*
  *				handle_vfs_reply       			     *
  *===========================================================================*/
 static void
@@ -348,6 +366,10 @@ handle_vfs_reply(void)
 	break;
 
   case VFS_PM_EXEC_REPLY:
+	if (m_in.VFS_PM_STATUS == VFS_PM_EXEC_THREADS) {
+		lwp_exec(rmp);
+		break;
+	}
 	exec_restart(rmp, m_in.VFS_PM_STATUS, (vir_bytes)m_in.VFS_PM_PC,
 		(vir_bytes)m_in.VFS_PM_NEWSP,
 		(vir_bytes)m_in.VFS_PM_NEWPS_STR);
@@ -382,17 +404,36 @@ handle_vfs_reply(void)
 		exit_proc(rmp, -1, FALSE /*dump_core*/);
 
 		/* Wake up the parent with a failed fork (unless dead) */
-		if (!new_parent)
-			reply(rmp->mp_parent, -1);
+		if (!new_parent && forker_waits(rmp))
+			reply(_ENDPOINT_P(rmp->mp_forker), -1);
 	}
 	else {
 		/* Wake up the child */
 		reply(proc_n, OK);
 
 		/* Wake up the parent, unless the parent is already dead */
-		if (!new_parent)
-			reply(rmp->mp_parent, rmp->mp_pid);
+		if (!new_parent && forker_waits(rmp))
+			reply(_ENDPOINT_P(rmp->mp_forker), rmp->mp_pid);
 	}
+
+	break;
+
+  case VFS_PM_THREAD_REPLY:
+	/* VFS knows the thread: it may run, and its creator hear of it. */
+	r = OK;
+	if (rmp->mp_scheduler != KERNEL && rmp->mp_scheduler != NONE)
+		r = sched_start_user(rmp->mp_scheduler, rmp);
+	if (r != OK) {
+		rmp->mp_scheduler = NONE;	/* never started */
+		rmp->mp_flags |= LWP_NOJOIN;
+	}
+	if (forker_waits(rmp)) {
+		mproc[_ENDPOINT_P(rmp->mp_forker)].mp_reply.m_pm_lc_lwp.lid =
+			rmp->mp_lid;
+		reply(_ENDPOINT_P(rmp->mp_forker), (r == OK) ? OK : EAGAIN);
+	}
+	if (r != OK)
+		lwp_exit(rmp);
 
 	break;
 

@@ -280,6 +280,12 @@ static int sef_cb_init_fresh(int UNUSED(type), sef_init_info_t *UNUSED(info))
       fill_call_mask(calls, NR_SYS_CALLS,
           rp->r_priv.s_k_call_mask, KERNEL_CALL, TRUE);
 
+      /* What threads block on is the kernel's (<minix/futex.h>), and it is
+       * all of the kernel that a user process may ask for.
+       */
+      if (!(rp->r_priv.s_flags & SYS_PROC))
+          SET_BIT(rp->r_priv.s_k_call_mask, SYS_FUTEX - KERNEL_CALL);
+
       /* Set the privilege structure. RS and VM are exceptions and are already
        * running.
        */

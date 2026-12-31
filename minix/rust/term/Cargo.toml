@@ -1,0 +1,10 @@
+[package]
+name = "term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meecho-palette = { path = "../palette" }
+meecho-sys = { path = "../sys" }
+meecho-toolkit = { path = "../toolkit" }

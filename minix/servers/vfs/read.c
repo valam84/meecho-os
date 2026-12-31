@@ -117,6 +117,7 @@ int actual_read_write_peek(struct fproc *rfp, int rw_flag, int fd,
 
   r = read_write(rfp, rw_flag, fd, f, buf, nbytes, who_e);
 
+  if (r == SUSPEND) hold_filp(f);
   unlock_filp(f);
   return(r);
 }

@@ -60,8 +60,17 @@
 #define PM_GETSYSINFO		(PM_BASE + 47)
 #define PM_SETPGID		(PM_BASE + 48)
 #define PM_JOBCTL		(PM_BASE + 49)
+#define PM_LWP_CREATE		(PM_BASE + 50)
+#define PM_LWP_EXIT		(PM_BASE + 51)
+#define PM_LWP_SELF		(PM_BASE + 52)
+#define PM_LWP_WAIT		(PM_BASE + 53)
+#define PM_LWP_DETACH		(PM_BASE + 54)
+#define PM_LWP_KILL		(PM_BASE + 55)
 
-#define NR_PM_CALLS		50	/* highest number from base plus one */
+#define NR_PM_CALLS		56	/* highest number from base plus one */
+
+/* Flags of PM_LWP_CREATE. */
+#define PM_LWP_DETACHED	0x1	/* nobody will wait for the thread */
 
 /* PM_JOBCTL: what a terminal driver asks PM, which owns process groups and
  * sessions, about the session a terminal belongs to.  PM keeps the terminal's

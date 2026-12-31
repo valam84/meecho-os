@@ -5,6 +5,7 @@ use crate::icon::Icon;
 use meecho_raster::shape::{coverage, round_rect};
 use meecho_raster::{fade, over, premultiply, Canvas, Damage, Image, Rect, Stencil};
 use meecho_text::{Face, Font};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -17,7 +18,7 @@ pub enum Style {
     Body,
     Bold,
     Title,
-    /// All letters of one width.
+    /// All letters of one width, nine pixels.
     Code,
 }
 
@@ -25,6 +26,8 @@ pub enum Style {
 /// with the opacity above them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Shape {
+    /// What is under everything: it replaces what is there, clear or not.
+    Ground(u32),
     Fill(u32),
     Round { radius: i32, color: u32 },
     Ring { radius: i32, color: u32 },
@@ -144,8 +147,8 @@ const CODE: &[u8] =
 
 impl Default for Painter {
     fn default() -> Painter {
-        let face = |file: &[u8], size| {
-            Face::new(Font::parse(file.to_vec()).expect("a font of ours"), size)
+        let face = |file: &'static [u8], size| {
+            Face::new(Font::parse(file).expect("a font of ours"), size)
         };
         let half = SHADOW as f32 / 2.0;
         let shadow = (0..SHADOW * SHADOW)
@@ -163,7 +166,7 @@ impl Default for Painter {
                 face(REGULAR, 14.0),
                 face(BOLD, 14.0),
                 face(BOLD, 20.0),
-                face(CODE, 14.0),
+                face(CODE, 15.0),
             ],
             icons: HashMap::new(),
             shadow,
@@ -171,7 +174,17 @@ impl Default for Painter {
     }
 }
 
+thread_local! {
+    static PAINTER: Rc<RefCell<Painter>> = Rc::default();
+}
+
 impl Painter {
+    /// The program's one.  A menu that opens finds the letters that the
+    /// panel has drawn: to make them all again is what it would wait for.
+    pub(crate) fn shared() -> Rc<RefCell<Painter>> {
+        PAINTER.with(Rc::clone)
+    }
+
     pub(crate) fn face(&self, style: Style) -> &Face {
         &self.faces[style as usize]
     }
@@ -185,6 +198,7 @@ impl Painter {
             }
             let p = op.place;
             match &op.shape {
+                Shape::Ground(color) => c.fill(p.intersect(&clip), *color),
                 Shape::Fill(color) if color >> 24 == 255 => c.fill(p.intersect(&clip), *color),
                 Shape::Fill(color) => c.wash(p.intersect(&clip), *color),
                 Shape::Round { radius, color } => round(c, p, clip, *radius, *color),

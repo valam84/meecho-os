@@ -178,6 +178,11 @@ int do_sigsend(struct proc * caller, message * m_ptr)
    * possibly leading to corrupted process state.
    */
 
+  /* A sleep on a futex ends here.  Its result goes out like the reply to an
+   * interrupted system call: before the handler runs.
+   */
+  futex_cancel(rp, EINTR);
+
   /* Reset user registers to execute the signal handler. */
   rp->p_reg.sp = (reg_t) frp;
   rp->p_reg.pc = (reg_t) smsg.sm_sighandler;

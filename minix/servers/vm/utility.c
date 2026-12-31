@@ -81,6 +81,12 @@ struct memory *mem_chunks)                      /* store mem chunks here */
 /*===========================================================================*
  *                              vm_isokendpt                           	     *
  *===========================================================================*/
+/*
+ * Whose address space an endpoint means.  A thread's endpoint gives the slot
+ * of its process, and so everything VM does for a thread it does to the
+ * process, without knowing.  What has to come back to the thread itself - a
+ * reply, a signal, the end of its page fault - goes by the endpoint.
+ */
 int vm_isokendpt(endpoint_t endpoint, int *procn)
 {
         *procn = _ENDPOINT_P(endpoint);
@@ -90,6 +96,8 @@ int vm_isokendpt(endpoint_t endpoint, int *procn)
                 return EDEADEPT;
         if(*procn >= 0 && !(vmproc[*procn].vm_flags & VMF_INUSE))
                 return EDEADEPT;
+	if(vmproc[*procn].vm_flags & VMF_THREAD)
+		*procn = vmproc[*procn].vm_owner;
         return OK;
 }
 

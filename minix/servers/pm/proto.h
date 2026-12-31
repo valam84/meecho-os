@@ -16,6 +16,7 @@ void publish_event(struct mproc *rmp);
 
 /* exec.c */
 int do_exec(void);
+void exec_again(struct mproc *rmp);
 int do_newexec(void);
 int do_execrestart(void);
 void exec_restart(struct mproc *rmp, int result, vir_bytes pc, vir_bytes sp,
@@ -28,7 +29,7 @@ int do_exit(void);
 void exit_proc(struct mproc *rmp, int exit_status, int dump_core);
 void exit_restart(struct mproc *rmp);
 int do_wait4(void);
-int wait_test(struct mproc *rmp, struct mproc *child);
+struct mproc *wait_test(struct mproc *parent, struct mproc *child);
 void job_news(struct mproc *child);
 
 /* getset.c */
@@ -76,6 +77,7 @@ int do_srv_kill(void);
 int process_ksig(endpoint_t proc_nr_e, int signo);
 int check_sig(pid_t proc_id, int signo, int ksig);
 void sig_proc(struct mproc *rmp, int signo, int trace, int ksig);
+void sig_lwp(struct mproc *rmp, int signo, int trace, int ksig);
 int do_sigaction(void);
 int do_sigpending(void);
 int do_sigprocmask(void);
@@ -90,6 +92,22 @@ int do_time(void);
 int do_getres(void);
 int do_gettime(void);
 int do_settime(void);
+
+/* thread.c */
+int do_lwp_create(void);
+int do_lwp_exit(void);
+int do_lwp_self(void);
+int do_lwp_wait(void);
+int do_lwp_detach(void);
+int do_lwp_kill(void);
+struct mproc *next_lwp(struct mproc *owner, struct mproc *rmp);
+void lwp_sync(struct mproc *rmp);
+int find_free_slot(void);
+void lwp_exit_proc(struct mproc *owner, int exit_status, int dump_core);
+void lwp_exec(struct mproc *owner);
+void lwp_exit(struct mproc *rmp);
+void lwp_gone(struct mproc *rmp);
+void lwp_proceed(struct mproc *owner);
 
 /* trace.c */
 int do_trace(void);

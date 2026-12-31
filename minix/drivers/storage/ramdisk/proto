@@ -108,6 +108,7 @@ d--755 0 0
 		usb_mouse ---755 0 0 usb_mouse
 		ahci ---755 0 0 ahci
 		virtio_blk ---755 0 0 virtio_blk
+		random ---755 0 0 random
 		e1000 ---755 0 0 e1000
 		rtl8139 ---755 0 0 rtl8139
 		rtl8169 ---755 0 0 rtl8169
@@ -137,6 +138,12 @@ d--755 0 0
 #if defined(__x86_64__)
 			winrun ---755 0 0 winrun
 			sed ---755 0 0 sed
+			hexdump ---755 0 0 hexdump
+#if RAMDISK_SSL == 1
+			ssh ---755 0 0 ssh
+			ftp ---755 0 0 ftp
+			sntp ---755 0 0 sntp
+#endif
 #if RAMDISK_RUST == 1
 			displayd ---755 0 0 displayd
 			windemo ---755 0 0 windemo

@@ -138,3 +138,17 @@ usr.bin/uname
 usr.bin/uniq
 usr.bin/wc
 usr.bin/xargs
+crypto/external/apache2/openssl/include
+crypto/external/apache2/openssl/lib/libcommon
+crypto/external/apache2/openssl/lib/libcrypto
+crypto/external/apache2/openssl/lib/libdefault
+crypto/external/apache2/openssl/lib/libssl
+crypto/external/apache2/openssl/lib/libapps
+crypto/external/apache2/openssl/bin
+external/mpl/mozilla-certdata
+minix/usr.sbin/sntp
+external/bsd/fetch/lib
+usr.bin/ftp
+crypto/external/bsd/openssh/lib
+crypto/external/bsd/openssh/libexec
+crypto/external/bsd/openssh/bin

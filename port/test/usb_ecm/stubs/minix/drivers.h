@@ -19,6 +19,7 @@
 #define NONE		(-1)
 #define ANY		(-2)
 #define CLOCK		(-3)
+#define DS_PROC_NR	6
 #define TRUE		1
 #define FALSE		0
 #define SUSPEND		(-998)

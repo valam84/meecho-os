@@ -72,6 +72,11 @@ static void dispatcher_thread(void *unused) {
 				case CLOCK:
 					_ddekit_timer_pending = 0;
 					break;
+				case DS_PROC_NR:
+					/* For whoever subscribed. */
+					m.m_type = DDEKIT_DS_NEWS;
+					ddekit_minix_queue_msg(&m, ipc_status);
+					break;
 				default:
 					ddekit_thread_schedule();
 			}

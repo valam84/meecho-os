@@ -7,12 +7,22 @@ use meecho_palette as palette;
 use meecho_raster::shape::{coverage, round_rect, segment};
 use meecho_raster::{fade, premultiply, Canvas, Image, Rect, Scale, Stencil};
 use meecho_text::{Face, Font};
+use std::cell::Cell;
 
-/// displayd and its clients inherit the same value at startup. All frame
-/// geometry, including the compositor's hit tests, uses this grid.
+thread_local! {
+    /// The server is one thread, and a test has a desktop of its own.
+    static SCALE: Cell<Scale> = Cell::new(Scale::parse(&std::env::var("MEECHO_SCALE").unwrap_or_default()));
+}
+
+/// What the desktop is drawn in, MEECHO_SCALE until the user chooses.  All
+/// frame geometry, including the compositor's hit tests, uses this grid.
 pub fn scale() -> Scale {
-    static SCALE: std::sync::OnceLock<Scale> = std::sync::OnceLock::new();
-    *SCALE.get_or_init(|| Scale::parse(&std::env::var("MEECHO_SCALE").unwrap_or_default()))
+    SCALE.get()
+}
+
+/// What has been made for the scale before is wrong then: `Decor::rescale`.
+pub fn set_scale(scale: Scale) {
+    SCALE.set(scale);
 }
 
 pub fn px(points: i32) -> i32 {
@@ -192,8 +202,10 @@ fn spread(o: Rect) -> Rect {
     Rect::new(o.x - px(REACH), o.y - px(REACH), o.w + 2 * px(REACH), o.h + 2 * px(REACH) + px(DROP))
 }
 
+/// All that the title bar's things are drawn on: in a window that is too narrow
+/// for its buttons that is the edge too.
 pub fn bar(content: Rect) -> Rect {
-    Rect::new(content.x, content.y - bar_height(), content.w, bar_height())
+    Rect::new(content.x - EDGE, content.y - bar_height(), content.w + 2 * EDGE, bar_height())
 }
 
 /// Where a button is, the way out in the corner.
@@ -229,6 +241,18 @@ pub struct Decor {
 impl Decor {
     pub fn new(width: i32, height: i32) -> Decor {
         let background = crate::picture::background(width, height);
+        Decor::around(glass(&background), background)
+    }
+
+    /// Everything but the background anew, in the scale there is now.
+    pub fn rescale(&mut self) {
+        let nothing = || Picture::make(1, 1, false, |_, _| 0);
+        let glass = std::mem::replace(&mut self.glass, nothing());
+        let background = std::mem::replace(&mut self.background, nothing());
+        *self = Decor::around(glass, background);
+    }
+
+    fn around(glass: Picture, background: Picture) -> Decor {
         let r = px(ROUND) as f32;
         let corner = |right: bool, bottom: bool| {
             Mask::make(px(ROUND), px(ROUND), |x, y| {
@@ -246,7 +270,7 @@ impl Decor {
         let font: &[u8] = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
         let font = Font::parse(font).expect("Inter is a font");
         Decor {
-            glass: glass(&background),
+            glass,
             background,
             shadows: [shadow(px(24) as f32, 84.0), shadow(px(REACH) as f32, 150.0)],
             edges: [edge(palette::LINE, 200), edge(palette::DIM, 220)],

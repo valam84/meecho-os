@@ -187,7 +187,7 @@ pub enum Shape {
 /// The arrow, or two of them with their backs to each other.
 pub fn pointer(shape: Shape, screen_height: i32) -> (Picture, (i32, i32)) {
     // As large as it is on a screen of 1080 lines, and never too small to see.
-    let scale = (screen_height as f32 / 1080.0).max(0.8) * 1.15;
+    let scale = (screen_height as f32 / 1080.0).max(0.8) * 1.15 * crate::paint::scale().factor();
     let turn = match shape {
         Shape::Arrow => return arrow(scale),
         Shape::Wide => (1.0, 0.0),

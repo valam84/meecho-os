@@ -28,6 +28,10 @@ pub mod key {
     pub const BACKSPACE: u32 = 0x7_002a;
     pub const TAB: u32 = 0x7_002b;
     pub const SPACE: u32 = 0x7_002c;
+    pub const MINUS: u32 = 0x7_002d;
+    pub const PLUS: u32 = 0x7_002e;
+    pub const PAD_MINUS: u32 = 0x7_0056;
+    pub const PAD_PLUS: u32 = 0x7_0057;
     pub const F1: u32 = 0x7_003a;
     pub const F2: u32 = 0x7_003b;
     pub const F3: u32 = 0x7_003c;

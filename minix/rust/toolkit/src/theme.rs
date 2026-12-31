@@ -38,6 +38,8 @@ pub const GAP: i32 = 8;
 pub const MARGIN: i32 = 16;
 
 /// Read once when a window opens. All theme dimensions stay in points.
+///
+/// Only for what is drawn without a server, and with one that has no scale.
 pub fn scale() -> crate::Scale {
     crate::Scale::parse(&std::env::var("MEECHO_SCALE").unwrap_or_default())
 }

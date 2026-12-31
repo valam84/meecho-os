@@ -2,10 +2,11 @@
 //! and dialogs in the system's colours, drawn by the processor and only where
 //! something has changed.
 //!
-//! Window sizes and widget coordinates are points at 100%. Export
-//! `MEECHO_SCALE=125`, `150` or `200` before starting `desktop` (or before
-//! starting both `displayd` and its clients). Missing and unsupported
-//! values select 100%. The display protocol and damage use surface pixels.
+//! Window sizes and widget coordinates are points at 100%. How large a
+//! point is, the display server says, and it may change while the program
+//! runs: the window is drawn anew and the program notices nothing. With
+//! `MEECHO_SCALE=125`, `150` or `200` the server begins at that; the display
+//! protocol and damage use surface pixels.
 //!
 //! A program has its data and one function that says what is in its window:
 //!
@@ -57,4 +58,4 @@ pub use pane::{Pane, Say};
 pub use scene::{Picture, Style};
 pub use ui::{Align, Id, Input, Key, Touch, Ui};
 pub use widgets::{Answer, Edited, Item, Scroll, Weight};
-pub use window::{run, App};
+pub use window::{run, scale_of, App};

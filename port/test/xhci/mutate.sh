@@ -85,8 +85,8 @@ changed() {
 
 mut_link() {
 	sed -i 's/^\t\t    (r->cycle ? XHCI_TRB_C : 0);$/\t\t    0;/' \
-	    "$WORK/src/xhci_ring.c"
-	changed xhci_ring.c link
+	    "$WORK/src/xhci_mem.c"
+	changed xhci_mem.c link
 }
 
 mut_first() {
@@ -104,7 +104,7 @@ mut_isp() {
 }
 
 mut_doorbell() {
-	perl -0pi -e 's/\n\txhci_wr\(xhci\.regs, xhci\.dboff \+ XHCI_DB\(dev->slot\), ep->dci\);\n/\n\t\/* the doorbell, deliberately not rung *\/\n/g' \
+	perl -0pi -e 's/\n\txhci_doorbell\(dev, ep->dci\);\n/\n\t\/* the doorbell, deliberately not rung *\/\n/g' \
 	    "$WORK/src/xhci_dev.c"
 	changed xhci_dev.c doorbell
 }
@@ -389,7 +389,7 @@ mut_rootnews() {
 
 # rootack:  the port's change bits left set - the next arrival is silent.
 mut_rootack() {
-	perl -0pi -e 's/\t\tif \(v & XHCI_PORTSC_CHANGES\)\n\t\t\txhci_wr/\t\tif (0)\n\t\t\txhci_wr/' \
+	perl -0pi -e 's/\t\tif \(v & XHCI_PORTSC_CHANGES\)\n\t\t\txhci_portsc_set/\t\tif (0)\n\t\t\txhci_portsc_set/' \
 	    "$WORK/src/xhci_tree.c"
 	changed xhci_tree.c rootack
 }

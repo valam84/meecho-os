@@ -193,7 +193,7 @@ ETC+=			meecho-install
 ETCSRC.meecho-install= ${NETBSDSRCDIR}/minix/commands/meecho-install/meecho-install.sh
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does
 # not make them look so: the controller, hubs and the two kinds of device.
-.for usbdrv in xhci usb_hub usb_kbd usb_mouse
+.for usbdrv in xhci ohci usb_hub usb_kbd usb_mouse
 PROGRAMS+=		${usbdrv}
 dir.${usbdrv}:=	minix/drivers/usb/${usbdrv}
 ETC+=			system.conf.d/${usbdrv}

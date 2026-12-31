@@ -20,12 +20,16 @@ Needs x86_64-w64-mingw32-gcc and what ../qemu-suite.py needs.
 import difflib
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)) + "/"
 WORK = os.path.join(os.environ.get("OBJ", os.path.expanduser("~/obj-amd64")),
     "work-windows/")
+# MinGW's POSIX model can pull libwinpthread-1.dll into the TLS test.
+# The guest provides Win32 threads itself.
+CC = shutil.which("x86_64-w64-mingw32-gcc-win32") or "x86_64-w64-mingw32-gcc"
 TESTS = ["hello", "crt", "files", "process", "threads", "gui"]
 
 SCRIPT = """cd /usr/tests/minix-posix; mkdir w; cp *.exe w; cd w
@@ -52,7 +56,7 @@ def main():
 		del args[i:i + 2]
 	os.makedirs(WORK, exist_ok=True)
 	for t in TESTS:
-		subprocess.check_call(["x86_64-w64-mingw32-gcc", "-O2", "-Wall",
+		subprocess.check_call([CC, "-O2", "-Wall",
 		    "-o", WORK + t + ".exe", HERE + t + ".c", "-lgdi32"])
 	if "--wine" in args:
 		# Wine needs a clean environment, and a directory of its own.
@@ -65,7 +69,7 @@ def main():
 			if v in os.environ:
 				env[v] = os.environ[v]
 		for t in TESTS:
-			r = subprocess.run(["wine", WORK + t + ".exe"], cwd=d,
+			r = subprocess.run([shutil.which("wine") or "wine", WORK + t + ".exe"], cwd=d,
 			    env=env, stdout=subprocess.PIPE,
 			    stderr=subprocess.DEVNULL)
 			print("== %s\nrc=%d\n%s== end" % (t, r.returncode,
@@ -79,9 +83,9 @@ def main():
 	cmd = [sys.executable, HERE + "../qemu-run.py", "-T", "1500"]
 	for f in [WORK + t + ".exe" for t in TESTS] + hurt[1:] + [WORK + "w.sh"]:
 		cmd += ["-f", f]
-	out = subprocess.run(cmd + ["-c", "sh w.sh", HERE + "badpe.c"],
-	    stdout=subprocess.PIPE).stdout.decode(errors="replace")
-	out = out.replace("\r", "")
+	guest = subprocess.run(cmd + ["-c", "sh w.sh", HERE + "badpe.c"],
+	    stdout=subprocess.PIPE)
+	out = guest.stdout.decode(errors="replace").replace("\r", "")
 	with open(WORK + "log", "w") as f:
 		f.write(out)
 	part = dict(re.findall(r"^== ([^\n]+)\n(.*?)^== end$", out,
@@ -94,9 +98,17 @@ def main():
 		bad += not ok
 		print("%-20s %s" % (name, "ok" if ok else "FAILED\n" + said))
 
+	if guest.returncode:
+		check("QEMU", False, "guest command failed or timed out\n" + out[-600:])
 	if only and TESTS[0] not in ("crt", "gui"):
-		print(part.get(TESTS[0], out))
-		return 0
+		t = TESTS[0]
+		said = part.get(t, "")
+		print(said or out)
+		if t in ("files", "process", "threads"):
+			check(t, " checks, 0 failed\n" in said, said)
+		elif t == "hello":
+			check(t, said == "rc=7\nHello from Windows\n", said)
+		return bad != 0 or t not in part
 	if not only:
 		check("hello", part.get("hello") == "rc=7\nHello from Windows\n",
 		    part.get("hello", out))
@@ -110,14 +122,18 @@ def main():
 	if only:
 		return bad != 0
 	for t in ("files", "process", "threads"):
-		said = part.get(t, out)
-		check(t, " checks, 0 failed\n" in said, said)
+		said = part.get(t, "")
+		check(t, " checks, 0 failed\n" in said, said or out[-600:])
 	check("setuid", part.get("setuid") == "opened\nrefused\n",
 	    part.get("setuid", out))
 	for p in map(os.path.basename, hurt):
-		said = part.get("bad " + p, out)
-		check("damaged " + p, bool(re.search(r"\b0 failed", said)), said)
-		print("    " + said.strip().split("\n")[-1])
+		said = part.get("bad " + p, "")
+		summary = re.search(r"^([1-9]\d*) files: (\d+) refused, (\d+) started, 0 failed\n\Z",
+		    said, re.M)
+		check("damaged " + p, summary and int(summary[1]) ==
+		    int(summary[2]) + int(summary[3]), said or out[-600:])
+		if summary:
+			print("    " + summary[0].strip())
 	print("log: " + WORK + "log")
 	return bad != 0
 

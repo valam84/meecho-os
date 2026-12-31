@@ -217,6 +217,7 @@ def steps(m):
 	m.type("\n")
 	m.wait(r"^# ECHO CAPS$")
 	m.type("cat\n")
+	time.sleep(1)			# too soon, it would hit the shell
 	m.key("ctrl-c")
 	m.type("echo $?.\n")
 	m.wait(r"^130\.$")
@@ -263,14 +264,15 @@ def steps(m):
 
 def usb_crash(m):
 	"""
-	The drivers of the controllers are killed; they come back, and what is
-	plugged in has to work again without anybody touching it.  The command
+	The drivers of the controllers are killed three times and then replaced
+	alive (refresh); what is plugged in has to work again without anybody touching it.  The command
 	that kills waits first: the last key's release has to be out.
 	"""
-	for n in range(1, 4):
-		m.type("clear; sleep 1; for p in /proc/[0-9]*; do grep -q "
-		    "' xhci ' $p/psinfo && kill -9 ${p#/proc/} && "
-		    "echo k''illed; done\n")
+	for n in range(1, 5):
+		kill = ("minix-service refresh usbd && echo k''illed" if n == 4
+		    else "for p in /proc/[0-9]*; do grep -q ' xhci ' "
+		    "$p/psinfo && kill -9 ${p#/proc/} && echo k''illed; done")
+		m.type("clear; sleep 1; %s\n" % kill)
 		m.wait(r"^killed$", 10)
 		end = time.time() + 40
 		while True:			# keys typed too soon are lost
@@ -283,7 +285,7 @@ def usb_crash(m):
 				m.shot("dead")
 				raise RuntimeError("no keyboard after crash "
 				    "%d:\n%s" % (n, m.text()))
-	yield "the keyboard, after three crashes of the controllers' drivers"
+	yield "the keyboard, after its controller's driver fell and was replaced"
 
 	m.type("clear; mouseev -q -t 6\n")
 	time.sleep(1.5)

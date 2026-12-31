@@ -10,6 +10,7 @@ SUBDIR+=	virtio_blk
 
 .  if ${MACHINE_ARCH} == "x86_64"
 SUBDIR+=	ahci
+SUBDIR+=	nvme
 SUBDIR+=	virtio_blk
 .  endif # ${MACHINE_ARCH} == "x86_64"
 

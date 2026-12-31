@@ -2,23 +2,28 @@
  *								7 Dec 1995
  * Entry point:
  *   partition:	partition a disk to the partition table(s) on it.
+ *   partition_lba: the same, for a disk with blocks of any size, and with
+ *		either kind of table, the old one (MBR) or GPT.
  */
 
 #include <minix/blockdriver.h>
 #include <minix/drvlib.h>
+#include <stddef.h>
+#include <string.h>
 #include <unistd.h>
 
 /* Extended partition? */
 #define ext_part(s)	((s) == 0x05 || (s) == 0x0F)
 
 static void parse_part_table(struct blockdriver *bdp, int device,
-	int style, int atapi, u8_t *tmp_buf);
+	int style, unsigned int lba, u8_t *tmp_buf);
 
 static void extpartition(struct blockdriver *bdp, int extdev,
-	unsigned long extbase, u8_t *tmp_buf);
+	unsigned long extbase, unsigned int lba, u8_t *tmp_buf);
 
 static int get_part_table(struct blockdriver *bdp, int device,
-	unsigned long offset, struct part_entry *table, u8_t *tmp_buf);
+	unsigned long offset, struct part_entry *table, unsigned int lba,
+	u8_t *tmp_buf);
 
 static void sort(struct part_entry *table);
 
@@ -47,7 +52,194 @@ void partition(
   if (!(tmp_buf = alloc_contig(CD_SECTOR_SIZE, AC_ALIGN4K, NULL)))
 	panic("partition: unable to allocate temporary buffer");
 
-  parse_part_table(bdp, device, style, atapi, tmp_buf);
+  parse_part_table(bdp, device, style, SECTOR_SIZE, tmp_buf);
+
+  free_contig(tmp_buf, CD_SECTOR_SIZE);
+}
+
+/*============================================================================*
+ *				GPT					      *
+ *============================================================================*/
+/*
+ * The partition table of UEFI, which every PC of the last ten years has.  A
+ * header in the second block of the disk (and a spare in the last one) names
+ * an array of entries; both carry a checksum.  The first block holds an old
+ * table with one partition of type 0xEE across the disk, so that a system
+ * that knows no GPT does not take the disk for an empty one.
+ *
+ * Partition 1 ... 4 are p0 ... p3, as in the old table, and the next sixteen
+ * take the places of the subpartitions, p0s0 to p3s3: there are no other
+ * minor numbers to give them.
+ */
+#define GPT_PROTECTIVE	0xEE
+#define GPT_MAX		(NR_PARTITIONS + SUB_PER_DRIVE)
+
+struct gpt_header {
+  char		sig[8];			/* "EFI PART" */
+  u32_t		revision;
+  u32_t		size;
+  u32_t		crc;			/* of the header, this as zero */
+  u32_t		reserved;
+  u64_t		self, other;
+  u64_t		first, last;		/* what partitions may use */
+  u8_t		disk[16];
+  u64_t		table;
+  u32_t		entries;
+  u32_t		entry_size;
+  u32_t		table_crc;
+};
+#define GPT_HEADER_SIZE	92
+
+struct gpt_entry {
+  u8_t		type[16];		/* zeroes: not in use */
+  u8_t		id[16];
+  u64_t		first, last;		/* the last is part of it */
+};
+
+static u32_t crc32_add(u32_t crc, const u8_t *p, size_t n)
+{
+  int i;
+
+  for (; n > 0; n--) {
+	crc ^= *p++;
+	for (i = 0; i < 8; i++)
+		crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));
+  }
+  return crc;
+}
+
+static int read_buf(struct blockdriver *bdp, int device, u64_t position,
+	u8_t *tmp_buf)
+{
+  iovec_t iovec1;
+
+  iovec1.iov_addr = (vir_bytes) tmp_buf;
+  iovec1.iov_size = CD_SECTOR_SIZE;
+  return (*bdp->bdr_transfer)(device, FALSE /*do_write*/, position, SELF,
+	&iovec1, 1, BDEV_NOFLAGS) == CD_SECTOR_SIZE;
+}
+
+/* Go through the entries, twice: the first time only for the checksum, so
+ * that a damaged table gives no partitions rather than some.
+ */
+static int gpt_entries(struct blockdriver *bdp, int device,
+	const struct gpt_header *hdr, unsigned int lba, u8_t *tmp_buf)
+{
+  struct gpt_entry ent;
+  struct device *dv;
+  u32_t i, crc;
+  size_t off, bytes, n;
+  u64_t base;
+  int pass, minor;
+  static const u8_t unused[16];
+
+  bytes = (size_t)hdr->entries * hdr->entry_size;
+  base = (*bdp->bdr_part)(device)->dv_base;
+
+  for (pass = 0, crc = ~0U; pass < 2; pass++) {
+	for (off = 0, i = 0; off < bytes; off += n) {
+		n = bytes - off < CD_SECTOR_SIZE ? bytes - off :
+			CD_SECTOR_SIZE;
+		if (!read_buf(bdp, device, hdr->table * lba + off, tmp_buf))
+			return FALSE;
+		if (pass == 0) {
+			crc = crc32_add(crc, tmp_buf, n);
+			continue;
+		}
+		for (; (size_t)(i + 1) * hdr->entry_size <= off + n; i++) {
+			if (i == GPT_MAX) return TRUE;
+			memcpy(&ent, tmp_buf + i * hdr->entry_size - off,
+				sizeof(ent));
+			if (!memcmp(ent.type, unused, sizeof(unused)))
+				continue;
+			if (ent.first < hdr->first || ent.last > hdr->last ||
+				ent.first > ent.last)
+				continue;
+			minor = i < NR_PARTITIONS ? device + 1 + (int)i :
+				MINOR_d0p0s0 + device / DEV_PER_DRIVE *
+				SUB_PER_DRIVE + (int)i - NR_PARTITIONS;
+			if ((dv = (*bdp->bdr_part)(minor)) == NULL) continue;
+			dv->dv_base = base + ent.first * lba;
+			dv->dv_size = (ent.last - ent.first + 1) * lba;
+		}
+	}
+	if (pass == 0 && ~crc != hdr->table_crc)
+		return FALSE;
+  }
+  return TRUE;
+}
+
+static int gpt_partition(struct blockdriver *bdp, int device, u64_t where,
+	u64_t blocks, unsigned int lba, u8_t *tmp_buf)
+{
+  struct gpt_header hdr;
+  u32_t crc;
+  u64_t position, skip;
+
+  /* The last block may be smaller than what is read at once. */
+  position = where * lba;
+  skip = 0;
+  if (position + CD_SECTOR_SIZE > blocks * lba) {
+	skip = position + CD_SECTOR_SIZE - blocks * lba;
+	position -= skip;
+  }
+  if (!read_buf(bdp, device, position, tmp_buf))
+	return FALSE;
+  memcpy(&hdr, tmp_buf + skip, GPT_HEADER_SIZE);
+  if (memcmp(hdr.sig, "EFI PART", sizeof(hdr.sig)) || hdr.self != where ||
+	hdr.size < GPT_HEADER_SIZE || hdr.size > SECTOR_SIZE)
+	return FALSE;
+  memset(tmp_buf + skip + offsetof(struct gpt_header, crc), 0, sizeof(crc));
+  crc = ~crc32_add(~0U, tmp_buf + skip, hdr.size);
+  if (crc != hdr.crc)
+	return FALSE;
+
+  /* The checksum says that it is what was written, not that it is sane. */
+  if (hdr.entry_size < 128 || hdr.entry_size > CD_SECTOR_SIZE ||
+	(hdr.entry_size & (hdr.entry_size - 1)) || hdr.entries > 1024 ||
+	hdr.last >= blocks || hdr.table >= blocks)
+	return FALSE;
+
+  return gpt_entries(bdp, device, &hdr, lba, tmp_buf);
+}
+
+/*============================================================================*
+ *				partition_lba				      *
+ *============================================================================*/
+void partition_lba(
+	struct blockdriver *bdp,	/* device dependent entry points */
+	int device,             	/* device to partition */
+	unsigned int lba		/* bytes in the blocks tables count */
+)
+{
+/* Partition a hard disk, one that may be larger or newer than the tables that
+ * partition() knows.  A disk whose GPT is damaged gets no partitions: what
+ * the protective table offers in its place is the disk under another name.
+ */
+  struct part_entry table[NR_PARTITIONS];
+  struct device *dv;
+  u64_t blocks;
+  u8_t *tmp_buf;
+  int i, gpt = FALSE;
+
+  if ((dv = (*bdp->bdr_part)(device)) == NULL || dv->dv_size == 0)
+	return;
+  blocks = dv->dv_size / lba;
+
+  if (!(tmp_buf = alloc_contig(CD_SECTOR_SIZE, AC_ALIGN4K, NULL)))
+	panic("partition: unable to allocate temporary buffer");
+
+  if (get_part_table(bdp, device, 0L, table, lba, tmp_buf)) {
+	for (i = 0; i < NR_PARTITIONS; i++)
+		if (table[i].sysind == GPT_PROTECTIVE) gpt = TRUE;
+	if (!gpt)
+		parse_part_table(bdp, device, P_PRIMARY, lba, tmp_buf);
+	else if (!gpt_partition(bdp, device, 1, blocks, lba, tmp_buf)) {
+		printf("partition: the partition table (GPT) is damaged%s\n",
+			gpt_partition(bdp, device, blocks - 1, blocks, lba,
+			tmp_buf) ? ", using the spare" : ", no partitions");
+	}
+  }
 
   free_contig(tmp_buf, CD_SECTOR_SIZE);
 }
@@ -59,7 +251,7 @@ static void parse_part_table(
 	struct blockdriver *bdp,	/* device dependent entry points */
 	int device,             	/* device to partition */
 	int style,              	/* partitioning style: floppy, primary, sub. */
-	int atapi,              	/* atapi device */
+	unsigned int lba,		/* what the table counts in */
 	u8_t *tmp_buf           	/* temporary buffer */
 )
 {
@@ -78,11 +270,11 @@ static void parse_part_table(
   /* Get the geometry of the device to partition */
   if ((dv = (*bdp->bdr_part)(device)) == NULL
 				|| dv->dv_size == 0) return;
-  base = (unsigned long)(dv->dv_base / SECTOR_SIZE);
-  limit = base + (unsigned long)(dv->dv_size / SECTOR_SIZE);
+  base = (unsigned long)(dv->dv_base / lba);
+  limit = base + (unsigned long)(dv->dv_size / lba);
 
   /* Read the partition table for the device. */
-  if(!get_part_table(bdp, device, 0L, table, tmp_buf)) {
+  if(!get_part_table(bdp, device, 0L, table, lba, tmp_buf)) {
 	  return;
   }
 
@@ -114,18 +306,19 @@ static void parse_part_table(
 	if (pe->lowsec < base) pe->lowsec = base;
 	if (part_limit < pe->lowsec) part_limit = pe->lowsec;
 
-	dv->dv_base = (u64_t)pe->lowsec * SECTOR_SIZE;
-	dv->dv_size = (u64_t)(part_limit - pe->lowsec) * SECTOR_SIZE;
+	dv->dv_base = (u64_t)pe->lowsec * lba;
+	dv->dv_size = (u64_t)(part_limit - pe->lowsec) * lba;
 
 	if (style == P_PRIMARY) {
 		/* Each Minix primary partition can be subpartitioned. */
 		if (pe->sysind == MINIX_PART)
-			parse_part_table(bdp, device + par, P_SUB, atapi,
+			parse_part_table(bdp, device + par, P_SUB, lba,
 				tmp_buf);
 
 		/* An extended partition has logical partitions. */
 		if (ext_part(pe->sysind))
-			extpartition(bdp, device + par, pe->lowsec, tmp_buf);
+			extpartition(bdp, device + par, pe->lowsec, lba,
+				tmp_buf);
 	}
   }
 }
@@ -137,6 +330,7 @@ static void extpartition(
 	struct blockdriver *bdp,	/* device dependent entry points */
 	int extdev,             	/* extended partition to scan */
 	unsigned long extbase,  	/* sector offset of the base ext. partition */
+	unsigned int lba,		/* what the table counts in */
 	u8_t *tmp_buf           	/* temporary buffer */
 )
 {
@@ -154,7 +348,8 @@ static void extpartition(
 
   offset = 0;
   do {
-	if (!get_part_table(bdp, extdev, offset, table, tmp_buf)) return;
+	if (!get_part_table(bdp, extdev, offset, table, lba,
+		tmp_buf)) return;
 	sort(table);
 
 	/* The table should contain one logical partition and optionally
@@ -170,8 +365,8 @@ static void extpartition(
 			if ((dv = (*bdp->bdr_part)(subdev)) == NULL) return;
 
 			dv->dv_base = (u64_t)(extbase + offset + pe->lowsec) *
-								SECTOR_SIZE;
-			dv->dv_size = (u64_t)pe->size * SECTOR_SIZE;
+								lba;
+			dv->dv_size = (u64_t)pe->size * lba;
 
 			/* Out of devices? */
 			if (++subdev % NR_PARTITIONS == 0) return;
@@ -188,6 +383,7 @@ static int get_part_table(
 	int device,
 	unsigned long offset,    	/* sector offset to the table */
 	struct part_entry *table,	/* four entries */
+	unsigned int lba,		/* bytes in a sector */
 	u8_t *tmp_buf)           	/* temporary buffer */
 {
 /* Read the partition table for the device, return true iff there were no
@@ -197,7 +393,7 @@ static int get_part_table(
   u64_t position;
   int r;
 
-  position = (u64_t)offset * SECTOR_SIZE;
+  position = (u64_t)offset * lba;
   iovec1.iov_addr = (vir_bytes) tmp_buf;
   iovec1.iov_size = CD_SECTOR_SIZE;
   r = (*bdp->bdr_transfer)(device, FALSE /*do_write*/, position, SELF,

@@ -163,12 +163,14 @@ dir.readclock.drv:= minix/drivers/clock/readclock
 # The keyboard and mouse of a PC: PS/2, or USB ones the firmware makes look so.
 PROGRAMS+=		pckbd
 dir.pckbd:=	minix/drivers/hid/pckbd
-# The disks: SATA behind an AHCI controller, or virtio in a virtual machine,
-# both found through the PCI server.
+# The disks: SATA behind an AHCI controller, NVMe, or virtio in a virtual
+# machine, all found through the PCI server.
 PROGRAMS+=		pci
 dir.pci:=	minix/drivers/bus/pci
 PROGRAMS+=		ahci
 dir.ahci:=	minix/drivers/storage/ahci
+PROGRAMS+=		nvme
+dir.nvme:=	minix/drivers/storage/nvme
 PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does

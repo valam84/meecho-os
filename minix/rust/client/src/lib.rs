@@ -4,7 +4,7 @@
 mod clip;
 mod shell;
 
-pub use meecho_display_proto::{button, mods, state, Action, Event, Fault, Role, NOTCH, SUBPIXEL};
+pub use meecho_display_proto::{button, mods, state, Action, Cursor, Event, Fault, Role, NOTCH, SUBPIXEL};
 pub use meecho_sys::{now, say, warn};
 pub use shell::{Desk, Told, Window};
 
@@ -39,6 +39,7 @@ struct Surface {
     title: String,
     limits: Option<Request>,
     place: Option<Request>,
+    cursor: Option<Request>,
     /// The last commit: the buffer and the number.
     shown: Option<(u32, u64)>,
     /// The serial of the last Resize the program has been given.
@@ -97,8 +98,12 @@ fn is_gone(e: &io::Error) -> bool {
 
 impl Display {
     pub fn connect() -> io::Result<Display> {
+        Self::from_stream(dial()?)
+    }
+
+    fn from_stream(stream: UnixStream) -> io::Result<Display> {
         let mut d = Display {
-            stream: dial()?,
+            stream,
             screen: Screen { width: 0, height: 0, refresh: 0, scale: 0 },
             minor: 0,
             buf: [0; SIZE * 64],
@@ -150,6 +155,7 @@ impl Display {
             Request::Copy { .. } | Request::Paste { .. } => 4,
             Request::SetScale { .. } => 5,
             Request::SetRest { .. } => 6,
+            Request::SetCursor { .. } => 7,
             _ => 0,
         };
         if self.minor < since {
@@ -221,6 +227,9 @@ impl Display {
             if let Some(p) = s.place {
                 self.put(p, None)?;
             }
+            if let Some(cursor) = s.cursor {
+                self.put(cursor, None)?;
+            }
             self.put_title(s.id, &s.title)?;
             if let Some(l) = s.limits {
                 self.put(l, None)?;
@@ -261,6 +270,7 @@ impl Display {
             title: String::new(),
             limits: None,
             place: None,
+            cursor: None,
             shown: None,
             resize: 0,
             focused: false,
@@ -272,6 +282,15 @@ impl Display {
     pub fn destroy_surface(&mut self, surface: u32) -> io::Result<()> {
         self.surfaces.retain(|s| s.id != surface);
         self.send(Request::DestroySurface { surface }, None)
+    }
+
+    /// Older servers keep their usual arrow.
+    pub fn set_cursor(&mut self, surface: u32, shape: Cursor) -> io::Result<()> {
+        let r = Request::SetCursor { surface, shape };
+        if let Some(s) = self.surface(surface) {
+            s.cursor = Some(r);
+        }
+        self.send(r, None)
     }
 
     pub fn set_title(&mut self, surface: u32, title: &str) -> io::Result<()> {
@@ -530,6 +549,38 @@ impl Buffer {
         // it twice.
         unsafe {
             std::slice::from_raw_parts_mut(self.memory.as_ptr().cast(), self.memory.len() / 4)
+        }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn no_cursor_request_to_an_older_display() {
+        for minor in [3, 6, 7] {
+            let (stream, mut server) = UnixStream::pair().unwrap();
+            let welcome = Event::Welcome {
+                major: 1, minor, width: 800, height: 600, refresh: 0, scale: 100,
+            };
+            server.write_all(&welcome.encode()).unwrap();
+            let mut d = Display::from_stream(stream).unwrap();
+            d.create_surface(1, 80, 60).unwrap();
+            d.set_cursor(1, Cursor::Text).unwrap();
+            d.destroy_surface(1).unwrap();
+            let mut next = || {
+                let mut buf = [0; SIZE];
+                server.read_exact(&mut buf).unwrap();
+                Request::decode(&buf).unwrap()
+            };
+            assert!(matches!(next(), Request::Hello { .. }));
+            assert!(matches!(next(), Request::CreateSurface { .. }));
+            if minor >= 7 {
+                assert_eq!(next(), Request::SetCursor { surface: 1, shape: Cursor::Text });
+            }
+            assert_eq!(next(), Request::DestroySurface { surface: 1 });
         }
     }
 }

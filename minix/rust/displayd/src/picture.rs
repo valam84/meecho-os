@@ -172,16 +172,51 @@ pub fn glass(p: &Picture) -> Picture {
     })
 }
 
-/// What the pointer says it would do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Shape {
-    #[default]
-    Arrow,
-    /// To the left and right, up and down, and along the two diagonals.
-    Wide,
-    High,
-    Falling,
-    Rising,
+pub use meecho_display_proto::Cursor as Shape;
+
+fn symbol(shape: Shape, scale: f32) -> (Picture, (i32, i32)) {
+    let mid = (15.0 * scale).ceil() as i32;
+    let side = 2 * mid + 1;
+    let offset = match shape {
+        Shape::Hand => (-3., -10.),
+        Shape::Up => (0., -10.),
+        Shape::Working | Shape::Help => (-9., -9.),
+        _ => (0., 0.),
+    };
+    let picture = Picture::make(side, side, true, |x, y| {
+        let (u, v) = ((x - mid) as f32 / scale, (y - mid) as f32 / scale);
+        let line = |a, b| segment(u, v, a, b);
+        let ring = |x: f32, y: f32, r: f32| ((u - x).hypot(v - y) - r).abs();
+        let d = match shape {
+            Shape::Text => u.abs().max(v.abs() - 9.).min((v.abs() - 9.).abs().max(u.abs() - 4.)),
+            Shape::Cross => u.abs().min(v.abs()).max(u.abs().max(v.abs()) - 10.),
+            Shape::Forbidden => ring(0., 0., 9.).min(line((-6., -6.), (6., 6.))),
+            Shape::Wait => ring(0., 0., 9.).min(line((0., -6.), (0., 0.))).min(line((0., 0.), (4., 2.))),
+            Shape::Move => {
+                let (a, b) = (u.abs().max(v.abs()), u.abs().min(v.abs()));
+                b.max(a - 11.).min(segment(a, b, (11., 0.), (7., 4.)))
+            }
+            Shape::Hand => polygon(u, v, &[(-5., 2.), (-5., -10.), (-2., -10.), (-2., -3.),
+                (2., -3.), (8., 0.), (7., 7.), (5., 11.), (-3., 11.), (-10., 2.), (-9., 0.)]),
+            Shape::Up => polygon(u, v, &[(0., -10.), (7., -2.), (2., -2.), (2., 9.),
+                (-2., 9.), (-2., -2.), (-7., -2.)]),
+            Shape::Working | Shape::Help => {
+                let arrow = polygon(u, v, &[(-9., -9.), (-9., 8.), (-5., 4.), (-2., 10.),
+                    (1., 9.), (-2., 2.), (3., 2.)]);
+                let badge = if shape == Shape::Working {
+                    ring(7., -5., 4.)
+                } else {
+                    ring(7., -6., 3.).max(v + 6.).min(line((10., -6.), (7., -2.)))
+                        .min(line((7., 1.), (7., 1.)))
+                };
+                arrow.min(badge)
+            }
+            _ => unreachable!(),
+        };
+        let outline = premultiply(palette::BRIGHT, coverage((d - 1.9) * scale));
+        over(premultiply(palette::INK, coverage((d - 0.9) * scale)), outline)
+    });
+    (picture, (mid + (offset.0 * scale) as i32, mid + (offset.1 * scale) as i32))
 }
 
 /// The arrow, or two of them with their backs to each other.
@@ -194,6 +229,8 @@ pub fn pointer(shape: Shape, screen_height: i32) -> (Picture, (i32, i32)) {
         Shape::High => (0.0, 1.0),
         Shape::Falling => (0.707, 0.707),
         Shape::Rising => (0.707, -0.707),
+        Shape::Hidden => return (Picture::make(1, 1, true, |_, _| 0), (0, 0)),
+        _ => return symbol(shape, scale),
     };
     let points: Vec<(f32, f32)> = [(11.0, 0.0), (5.2, 5.2), (5.2, 1.3), (-5.2, 1.3), (-5.2, 5.2),
         (-11.0, 0.0), (-5.2, -5.2), (-5.2, -1.3), (5.2, -1.3), (5.2, -5.2)]

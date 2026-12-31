@@ -25,6 +25,7 @@
 			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
 #endif
 #if defined(__x86_64__)
+			random ---644 0 0 etc/system.conf.d/random
 			e1000 ---644 0 0 etc/system.conf.d/e1000
 			rtl8139 ---644 0 0 etc/system.conf.d/rtl8139
 			rtl8169 ---644 0 0 etc/system.conf.d/rtl8169
@@ -43,6 +44,9 @@
 		$
 		openssl d--755 0 0
 			certs.conf ---644 0 0 etc/openssl/certs.conf
+#if RAMDISK_SSL == 1
+			cert.pem ---644 0 0 cert.pem
+#endif
 			certs d--755 0 0
 			$
 		$

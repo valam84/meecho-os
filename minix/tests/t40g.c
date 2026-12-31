@@ -34,11 +34,12 @@ main(int argc, char **argv)
 	}
 
 	/*
-	 * Do a select on /dev/zero, with the expectation that it will fail
-	 * with an EBADF error code.
+	 * Do a select on a device whose driver does not support it, with the
+	 * expectation that it will fail with an EBADF error code.  That was
+	 * /dev/zero, which can be waited for now, as elsewhere.
 	 */
-	fd = open("/dev/zero", O_RDONLY);
-	if (fd < 0) em(1, "unable to open /dev/zero");
+	fd = open("/dev/mem", O_RDONLY);
+	if (fd < 0) em(1, "unable to open /dev/mem");
 
 	FD_ZERO(&set);
 	FD_SET(fd, &set);

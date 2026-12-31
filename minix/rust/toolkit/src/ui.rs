@@ -13,7 +13,7 @@ use crate::scene::{compare, Op, Painter, Picture, Shape, Style, REACH};
 use crate::theme;
 use meecho_display::mods;
 use meecho_motion::Spring;
-use meecho_raster::{fade, mix, Canvas, Damage, Rect};
+use meecho_raster::{fade, mix, Canvas, Damage, Rect, Scale};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -58,7 +58,7 @@ pub struct Input {
     /// A button of the mouse and whether this is its first, second... click.
     pub pressed: Option<(u32, u32)>,
     pub released: Option<u32>,
-    /// Pixels to scroll down.
+    /// Points to scroll down.
     pub wheel: i32,
     pub key: Option<Key>,
     pub mods: u32,
@@ -99,6 +99,8 @@ struct Kept {
 pub struct Ui {
     pub(crate) input: Input,
     size: (i32, i32),
+    scale: Scale,
+    pixels: Rect,
     painter: Rc<RefCell<Painter>>,
 
     layers: Vec<Layer>,
@@ -123,17 +125,31 @@ pub struct Ui {
     /// When to have another pass without anything happening.
     wake: Option<u64>,
     shown: Vec<Op>,
-    clipboard: String,
+    /// Cut or copied in this pass, for the program's connection to take.
+    pub(crate) copied: Option<String>,
+    /// Who has asked for the text in the clipboard, and for whom it is here.
+    pub(crate) asks: Option<Id>,
+    pub(crate) pasted: Option<(Id, Rc<str>)>,
+    pub(crate) can_paste: bool,
     quit: bool,
     ground: u32,
 }
 
 impl Default for Ui {
     fn default() -> Ui {
+        Ui::at_scale(theme::scale())
+    }
+}
+
+impl Ui {
+    /// A surface at a fixed scale. Ui::default uses MEECHO_SCALE.
+    pub fn at_scale(scale: Scale) -> Ui {
         Ui {
+            scale,
+            pixels: Rect::default(),
             input: Input::default(),
             size: (0, 0),
-            painter: Painter::shared(),
+            painter: Painter::shared(scale),
             layers: Vec::new(),
             current: 0,
             clip: Rect::default(),
@@ -149,7 +165,10 @@ impl Default for Ui {
             pass: 0,
             wake: None,
             shown: Vec::new(),
-            clipboard: String::new(),
+            copied: None,
+            asks: None,
+            pasted: None,
+            can_paste: false,
             quit: false,
             ground: theme::BACK,
         }
@@ -158,7 +177,17 @@ impl Default for Ui {
 
 /// A pass and what is made of it.
 impl Ui {
-    pub fn pass(&mut self, input: Input, size: (i32, i32), f: impl FnOnce(&mut Ui)) {
+    /// From the next pass on.  What is on the surface is out of date then.
+    pub(crate) fn set_scale(&mut self, scale: Scale) {
+        (self.scale, self.painter) = (scale, Painter::shared(scale));
+    }
+
+    /// Size and pointer arrive in surface pixels. The application sees
+    /// points throughout, including the distance scrolled per wheel notch.
+    pub fn pass(&mut self, mut input: Input, size: (i32, i32), f: impl FnOnce(&mut Ui)) {
+        self.pixels = Rect::new(0, 0, size.0, size.1);
+        let size = (self.scale.points(size.0), self.scale.points(size.1));
+        input.pointer = input.pointer.map(|(x, y)| (self.scale.point(x), self.scale.point(y)));
         self.pass += 1;
         (self.input, self.size, self.wake) = (input, size, None);
         self.layers = vec![Layer { id: BASE, ops: Vec::new() }];
@@ -168,6 +197,7 @@ impl Ui {
         let area = self.area();
         self.put(area, area, Shape::Ground(self.ground));
         f(self);
+        self.pasted = None;
 
         if !self.active_seen || input.released == Some(1) {
             self.active = None;
@@ -177,7 +207,12 @@ impl Ui {
         self.top = self.layers.last().map_or(BASE, |l| l.id);
         let layers = &self.layers;
         self.focus.retain(|layer, _| layers.iter().any(|l| l.id == *layer));
-        if old_top == self.top {
+        if old_top != self.top {
+            // This pass drew focus and hover for the previous top layer.
+            // If release and Enter arrived in one frame, there may be no
+            // further event after a dialog closes. Redraw the exposed layer.
+            self.wake_at(input.now);
+        } else {
             let at = self.focus.get(&old_top).and_then(|f| self.order.iter().position(|o| o == f));
             if at.is_none() {
                 self.focus.remove(&old_top);
@@ -249,13 +284,37 @@ impl Ui {
         self.quit = true;
     }
 
-    /// Text cut or copied, here alone: programs have no common one yet.
-    pub fn clipboard(&self) -> &str {
-        &self.clipboard
+    /// Text cut or copied, for all programs.  Only in answer to a key or a
+    /// button: at other times it is not taken.
+    pub fn set_clipboard(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.copied = Some(text.into());
+        }
     }
 
-    pub fn set_clipboard(&mut self, text: &str) {
-        self.clipboard = text.into();
+    /// Whether there is something to paste.
+    pub fn can_paste(&self) -> bool {
+        self.can_paste
+    }
+
+    /// The user wants the clipboard's text in the thing of this name.  It gets
+    /// it by `pasted` in the next pass, before anything that happens later; or
+    /// not at all, if there is none.
+    pub fn ask_paste(&mut self, id: Id) {
+        self.asks = Some(id);
+    }
+
+    /// The text that this thing has asked for.
+    pub fn pasted(&mut self, id: Id) -> Option<Rc<str>> {
+        self.pasted.take_if(|p| p.0 == id).map(|p| p.1)
+    }
+
+    /// For a program that is run without a server, in a test: it has a
+    /// clipboard of its own.  True: another pass is to follow, with the text.
+    pub fn clip_alone(&mut self) -> bool {
+        self.can_paste = self.copied.is_some();
+        self.pasted = self.asks.take().and_then(|id| Some((id, self.copied.as_deref()?.into())));
+        self.pasted.is_some()
     }
 
     /// The number a name stands for.  Names must differ among those of one
@@ -329,7 +388,7 @@ impl Ui {
         self.input.mods
     }
 
-    /// The wheel over `r`, for one that does not `scroll`: pixels down.
+    /// The wheel over `r`, for one that does not `scroll`: points down.
     pub fn wheel(&mut self, r: Rect) -> i32 {
         let over = self.listens() && self.pointer().is_some_and(|(x, y)| r.has(x, y));
         if over { std::mem::take(&mut self.input.wheel) } else { 0 }
@@ -400,6 +459,9 @@ impl Ui {
     fn put(&mut self, place: Rect, clip: Rect, shape: Shape) {
         let clip = clip.intersect(&self.clip);
         if !clip.is_empty() && self.opacity > 0 {
+            // Compare, damage and rasterise in the same coordinate system.
+            let place = self.scale.rect(place);
+            let clip = self.scale.rect(clip).intersect(&self.pixels);
             self.layers[self.current].ops.push(Op { place, clip, shape });
         }
     }
@@ -471,7 +533,7 @@ impl Ui {
         self.painter.borrow().face(style).height()
     }
 
-    /// The place between two letters of `text` nearest to `x` pixels.
+    /// The place between two letters of `text` nearest to `x` points.
     pub fn hit(&self, style: Style, text: &str, x: i32) -> usize {
         self.painter.borrow().face(style).hit(text, x as f32)
     }

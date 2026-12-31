@@ -124,15 +124,29 @@ pub fn receive(s: &UnixStream, buf: &mut [u8], fds: &mut impl Extend<OwnedFd>) -
     Ok(n as usize)
 }
 
+/// Credentials recorded by the local socket service at connect time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub pid: i32,
+    pub uid: u32,
+}
+
+pub fn effective_uid() -> u32 {
+    // SAFETY: geteuid only answers.
+    unsafe { geteuid() }
+}
+
 /// The process at the other end, if it is our own user's or root's.
-pub fn trusted_peer(s: &UnixStream) -> io::Result<Option<c_int>> {
+pub fn trusted_peer(s: &UnixStream) -> io::Result<Option<Peer>> {
     let mut id = PeerId { pid: 0, uid: u32::MAX, gid: 0 };
     let mut len = size_of::<PeerId>() as c_uint;
-    // SAFETY: the option writes a struct of this size; geteuid only answers.
-    let us = unsafe {
+    // SAFETY: the option writes a struct of this size.
+    unsafe {
         let v = (&mut id as *mut PeerId).cast();
         check(getsockopt(s.as_raw_fd(), 0, LOCAL_PEEREID, v, &mut len))?;
-        geteuid()
-    };
-    Ok((id.uid == 0 || id.uid == us).then_some(id.pid))
+    }
+    if len as usize != size_of::<PeerId>() || id.pid <= 1 || id.uid == u32::MAX {
+        return Ok(None);
+    }
+    Ok((id.uid == 0 || id.uid == effective_uid()).then_some(Peer { pid: id.pid, uid: id.uid }))
 }

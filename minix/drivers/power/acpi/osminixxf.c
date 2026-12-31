@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/time.h>
+#include <sys/mman.h>
 
 #include "acpi.h"
 #include "accommon.h"
@@ -53,10 +54,15 @@
 #include "acdebug.h"
 
 #include <minix/driver.h>
+#ifdef __i386__
 #include <machine/pci_intel.h>
+#endif
+#include <minix/minlib.h>
+#include "service.h"
 
 extern struct machine machine;
 
+#ifdef __i386__
 
 static u32_t pci_inb(u16_t port) {
 	u32_t value;
@@ -99,6 +105,8 @@ static void pci_outl(u16_t port, u32_t value) {
 	if ((s=sys_outl(port, value)) !=OK)
 		printf("ACPI: warning, sys_outl failed: %d\n", s);
 }
+
+#endif /* __i386__ */
 
 /******************************************************************************
  *
@@ -289,9 +297,10 @@ AcpiOsPrintf (
 
 	va_start (Args, Fmt);
 
-#ifdef ACPI_BF_DEBUG
-	AcpiOsVprintf (Fmt, Args);
-#endif
+	/* The firmware's mistakes are many and nobody's business here: they
+	 * are told only to who asks (acpi_verbose=1). */
+	if (acpi_verbose)
+		vprintf(Fmt, Args);
 
 	va_end (Args);
 	return;
@@ -317,9 +326,8 @@ AcpiOsVprintf (
     va_list                 Args)
 {
 
-	printf("ACPI: ");
-	vprintf (Fmt, Args);
-	printf("\n");
+	if (acpi_verbose)
+		vprintf (Fmt, Args);
 }
 
 
@@ -367,7 +375,10 @@ AcpiOsMapMemory (
     ACPI_PHYSICAL_ADDRESS   where,  /* not page aligned */
     ACPI_SIZE               length) /* in bytes, not page-aligned */
 {
-	return vm_map_phys(SELF, (void *) where, length);
+	void *p = vm_map_phys(SELF, (void *)(vir_bytes) where, length);
+
+	/* ACPICA knows a failure by NULL. */
+	return p == MAP_FAILED ? NULL : p;
 }
 
 
@@ -390,7 +401,9 @@ AcpiOsUnmapMemory (
     void                    *where,
     ACPI_SIZE               length)
 {
-	vm_unmap_phys(SELF, where, length);
+	/* The region goes as a whole, and is known by its first page. */
+	vm_unmap_phys(SELF, (void *)((vir_bytes)where & ~(vir_bytes)0xfff),
+	    length);
 }
 
 
@@ -454,13 +467,35 @@ AcpiOsFree (
  *
  *****************************************************************************/
 
+/*
+ * This process is alone with ACPICA: there is no one to wake it out of a wait
+ * but the firmware, by an interrupt (the global lock's release).  So a wait
+ * for units that are not there looks at the interrupt itself until its time
+ * is over; a wait without an end gets one, or a firmware that never answers
+ * would take the service with it.
+ */
+#define FOREVER_MS	1000
+
+struct sem {
+	UINT32 units;
+	UINT32 max;
+};
+
 ACPI_STATUS
 AcpiOsCreateSemaphore (
     UINT32              MaxUnits,
     UINT32              InitialUnits,
     ACPI_HANDLE         *OutHandle)
 {
-	*OutHandle = NULL;
+	struct sem *s;
+
+	if (OutHandle == NULL)
+		return AE_BAD_PARAMETER;
+	if ((s = malloc(sizeof(*s))) == NULL)
+		return AE_NO_MEMORY;
+	s->units = InitialUnits;
+	s->max = MaxUnits;
+	*OutHandle = s;
 	return AE_OK;
 }
 
@@ -480,6 +515,7 @@ ACPI_STATUS
 AcpiOsDeleteSemaphore (
     ACPI_HANDLE         Handle)
 {
+	free(Handle);
 	return AE_OK;
 }
 
@@ -504,6 +540,19 @@ AcpiOsWaitSemaphore (
     UINT32              Units,
     UINT16              Timeout)
 {
+	struct sem *s = Handle;
+	UINT32 ms, limit;
+
+	if (s == NULL)
+		return AE_BAD_PARAMETER;
+	limit = Timeout == ACPI_WAIT_FOREVER ? FOREVER_MS : Timeout;
+	for (ms = 0; s->units < Units; ms++) {
+		if (ms >= limit)
+			return AE_TIME;
+		sci_look();
+		micro_delay(1000);
+	}
+	s->units -= Units;
 	return AE_OK;
 }
 
@@ -526,6 +575,13 @@ AcpiOsSignalSemaphore (
     ACPI_HANDLE         Handle,
     UINT32              Units)
 {
+	struct sem *s = Handle;
+
+	if (s == NULL)
+		return AE_BAD_PARAMETER;
+	if (s->max - s->units < Units)
+		return AE_LIMIT;
+	s->units += Units;
 	return AE_OK;
 }
 
@@ -576,16 +632,64 @@ AcpiOsReleaseLock (
  *
  *****************************************************************************/
 
+/*
+ * The SCI.  It is a level: the line stays asserted until the handler has
+ * cleared the cause, so the kernel leaves it masked (no IRQ_REENABLE) and
+ * sci_interrupt() opens it again once the handler has run.
+ */
+#define SCI_HOOK_ID	7
+
+static ACPI_OSD_HANDLER sci_handler;
+static void *sci_context;
+static int sci_hook;
+
 UINT32
 AcpiOsInstallInterruptHandler (
     UINT32                  InterruptNumber,
     ACPI_OSD_HANDLER        ServiceRoutine,
     void                    *Context)
 {
+#ifdef __i386__
 	printf("ACPI: no support for power interrupt yet\n");
+#else
+	int r, irq;
+
+	if (sci_handler != NULL)
+		return AE_ALREADY_EXISTS;
+	sci_handler = ServiceRoutine;
+	sci_context = Context;
+	/* Without the line the events are found by looking (sci_look()). */
+	sci_hook = SCI_HOOK_ID;
+	irq = InterruptNumber;
+	if ((r = sys_privctl(SELF, SYS_PRIV_ADD_IRQ, &irq)) != OK ||
+	    (r = sys_irqsetpolicy(InterruptNumber, 0, &sci_hook)) != OK ||
+	    (r = sys_irqenable(&sci_hook)) != OK) {
+		printf("acpi: no interrupt %u (%d), polling\n",
+		    InterruptNumber, r);
+		sci_hook = -1;
+	}
+#endif
 	return AE_OK;
 }
 
+/* Whether an interrupt of the notification's set was the SCI's; served. */
+int
+sci_interrupt(u64_t interrupts)
+{
+	if (sci_handler == NULL || sci_hook == -1 ||
+	    !(interrupts & (1ULL << SCI_HOOK_ID)))
+		return 0;
+	sci_look();
+	sys_irqenable(&sci_hook);
+	return 1;
+}
+
+void
+sci_look(void)
+{
+	if (sci_handler != NULL)
+		sci_handler(sci_context);
+}
 
 /******************************************************************************
  *
@@ -604,7 +708,11 @@ AcpiOsRemoveInterruptHandler (
     UINT32                  InterruptNumber,
     ACPI_OSD_HANDLER        ServiceRoutine)
 {
-	printf("ACPI: no support for power interrupt yet\n");
+#ifndef __i386__
+	if (sci_handler != NULL && sci_hook != -1)
+		sys_irqrmpolicy(&sci_hook);
+#endif
+	sci_handler = NULL;
 	return AE_OK;
 }
 
@@ -623,14 +731,57 @@ AcpiOsRemoveInterruptHandler (
  *
  *****************************************************************************/
 
+/*
+ * What the interrupt handler puts off - a GPE's method, a notification - is
+ * done by the main loop, in the order it came: methods do not run inside
+ * each other here.
+ */
+struct work {
+	struct work *next;
+	ACPI_OSD_EXEC_CALLBACK func;
+	void *context;
+};
+
+static struct work *work_first, **work_last = &work_first;
+
 ACPI_STATUS
 AcpiOsExecute (
     ACPI_EXECUTE_TYPE       Type,
     ACPI_OSD_EXEC_CALLBACK  Function,
     void                    *Context)
 {
-	panic("NOTIMPLEMENTED %s\n", __func__);
+	struct work *w;
+
+	if ((w = malloc(sizeof(*w))) == NULL)
+		return AE_NO_MEMORY;
+	w->next = NULL;
+	w->func = Function;
+	w->context = Context;
+	*work_last = w;
+	work_last = &w->next;
 	return AE_OK;
+}
+
+/* A bound: a device that raises its event anew each time it is served must
+ * not keep the service from its messages. */
+void
+work_run(void)
+{
+	struct work *w;
+	int n;
+
+	for (n = 0; n < 64 && (w = work_first) != NULL; n++) {
+		if ((work_first = w->next) == NULL)
+			work_last = &work_first;
+		w->func(w->context);
+		free(w);
+	}
+}
+
+int
+work_left(void)
+{
+	return work_first != NULL;
 }
 
 
@@ -672,9 +823,7 @@ AcpiOsStall (
     UINT32                  microseconds)
 {
 	if (microseconds > 0)
-		usleep (microseconds);
-
-	return;
+		micro_delay(microseconds);
 }
 
 
@@ -694,13 +843,16 @@ void
 AcpiOsSleep (
     ACPI_INTEGER            milliseconds)
 {
-	if ((milliseconds / 1000) > 0)
-		sleep (milliseconds / 1000);
+	clock_t ticks;
 
-	if ((milliseconds % 1000) > 0)
-		usleep ((milliseconds % 1000) * 1000);
-
-	return;
+	/* A firmware that wants to rest for a minute gets five seconds. */
+	if (milliseconds > 5000)
+		milliseconds = 5000;
+	ticks = (clock_t)(milliseconds * sys_hz() / 1000);
+	if (ticks < 1)
+		micro_delay((u32_t)milliseconds * 1000);
+	else
+		tickdelay(ticks + 1);
 }
 
 /******************************************************************************
@@ -718,11 +870,19 @@ AcpiOsSleep (
 UINT64
 AcpiOsGetTimer (void)
 {
+#ifdef __i386__
 	struct timeval	time;
 
 	gettimeofday (&time, NULL);
 	return (((UINT64) time.tv_sec * 10000000) +
 		((UINT64) time.tv_usec * 10));
+#else
+	u64_t tsc = 0;
+
+	/* The clock on the wall may be set back in the middle of a wait. */
+	read_tsc_64(&tsc);
+	return tsc / (tsc_get_khz() / 1000 + 1) * 10;
+#endif
 }
 
 
@@ -790,7 +950,7 @@ AcpiOsReadPort (
 			sys_inl(Address, Value);
 			break;
 		default:
-			panic("unsupported width: %d", Width);
+			return AE_BAD_PARAMETER;
 	}
 	return AE_OK;
 }
@@ -827,7 +987,7 @@ AcpiOsWritePort (
 			sys_outl(Address, Value);
 			break;
 		default:
-			panic("unsupported width: %d", Width);
+			return AE_BAD_PARAMETER;
 	}
 	return AE_OK;
 }
@@ -847,16 +1007,45 @@ AcpiOsWritePort (
  *
  *****************************************************************************/
 
+/* Registers that the FADT puts in memory.  Operation regions do not come
+ * here: ACPICA maps those itself. */
+static volatile void *
+reg_map(ACPI_PHYSICAL_ADDRESS pa, UINT32 width)
+{
+	static ACPI_PHYSICAL_ADDRESS page = 1;
+	static char *va;
+	ACPI_PHYSICAL_ADDRESS want = pa & ~(ACPI_PHYSICAL_ADDRESS)0xfff;
+
+	if ((pa & 0xfff) + width / 8 > 0x1000)
+		return NULL;
+	if (want != page) {
+		if (va != NULL)
+			AcpiOsUnmapMemory(va, 0x1000);
+		va = AcpiOsMapMemory(want, 0x1000);
+		page = va != NULL ? want : 1;
+	}
+	return va == NULL ? NULL : va + (pa & 0xfff);
+}
+
 ACPI_STATUS
 AcpiOsReadMemory (
     ACPI_PHYSICAL_ADDRESS   Address,
     UINT64                  *Value,
     UINT32                  Width)
 {
-	/* FIXME this operation is ignored */
-	*Value = 0;
+	volatile void *p = reg_map(Address, Width);
 
-	return (AE_OK);
+	*Value = 0;
+	if (p == NULL)
+		return AE_BAD_ADDRESS;
+	switch (Width) {
+	case 8:		*Value = *(volatile u8_t *)p; break;
+	case 16:	*Value = *(volatile u16_t *)p; break;
+	case 32:	*Value = *(volatile u32_t *)p; break;
+	case 64:	*Value = *(volatile u64_t *)p; break;
+	default:	return AE_BAD_PARAMETER;
+	}
+	return AE_OK;
 }
 
 
@@ -880,8 +1069,18 @@ AcpiOsWriteMemory (
     UINT64                  Value,
     UINT32                  Width)
 {
-	/* FIXME this operation is ignored */
-	return (AE_OK);
+	volatile void *p = reg_map(Address, Width);
+
+	if (p == NULL)
+		return AE_BAD_ADDRESS;
+	switch (Width) {
+	case 8:		*(volatile u8_t *)p = (u8_t)Value; break;
+	case 16:	*(volatile u16_t *)p = (u16_t)Value; break;
+	case 32:	*(volatile u32_t *)p = (u32_t)Value; break;
+	case 64:	*(volatile u64_t *)p = Value; break;
+	default:	return AE_BAD_PARAMETER;
+	}
+	return AE_OK;
 }
 
 
@@ -910,7 +1109,10 @@ AcpiOsSignal (
     UINT32                  Function,
     void                    *Info)
 {
-	panic("NOTIMPLEMENTED %s\n", __func__);
+	/* AML's own Fatal and Breakpoint: the firmware's trouble, not a
+	 * reason to die. */
+	printf("acpi: the firmware says %s\n",
+	    Function == ACPI_SIGNAL_FATAL ? "Fatal" : "Breakpoint");
 	return (AE_OK);
 }
 
@@ -947,6 +1149,7 @@ ACPI_PHYSICAL_ADDRESS AcpiOsGetRootPointer (
  *
  *****************************************************************************/
 
+#ifdef __i386__
 ACPI_STATUS
 AcpiOsReadPciConfiguration (
     ACPI_PCI_ID             *PciId,
@@ -1027,6 +1230,69 @@ AcpiOsWritePciConfiguration (
 	return AE_OK;
 }
 
+
+#else /* !__i386__ */
+
+/*
+ * By way of the PCI server: a configuration access is two port operations
+ * (address, then data), and with two processes doing them side by side each
+ * may get the other's register.
+ */
+static int
+pci_dev(const ACPI_PCI_ID *id, int *devind)
+{
+	static int ready;
+
+	if (!ready) {
+		pci_init();
+		ready = 1;
+	}
+	return id->Segment == 0 && pci_find_dev(id->Bus, id->Device,
+	    id->Function, devind) == 1;
+}
+
+ACPI_STATUS
+AcpiOsReadPciConfiguration (
+    ACPI_PCI_ID             *PciId,
+    UINT32                  Register,
+    UINT64                  *Value,
+    UINT32                  Width)
+{
+	int devind;
+
+	/* As the bus answers for a device that is not there. */
+	*Value = Width == 64 ? ~0ULL : (1ULL << Width) - 1;
+	if (Register > 0xff || !pci_dev(PciId, &devind))
+		return AE_OK;
+	switch (Width) {
+	case 8:		*Value = pci_attr_r8(devind, Register); break;
+	case 16:	*Value = pci_attr_r16(devind, Register); break;
+	case 32:	*Value = pci_attr_r32(devind, Register); break;
+	default:	return AE_BAD_PARAMETER;
+	}
+	return AE_OK;
+}
+
+ACPI_STATUS
+AcpiOsWritePciConfiguration (
+    ACPI_PCI_ID             *PciId,
+    UINT32                  Register,
+    ACPI_INTEGER            Value,
+    UINT32                  Width)
+{
+	int devind;
+
+	if (Register > 0xff || !pci_dev(PciId, &devind))
+		return AE_OK;
+	switch (Width) {
+	case 8:		pci_attr_w8(devind, Register, (u8_t)Value); break;
+	case 16:	pci_attr_w16(devind, Register, (u16_t)Value); break;
+	case 32:	pci_attr_w32(devind, Register, (u32_t)Value); break;
+	default:	return AE_BAD_PARAMETER;
+	}
+	return AE_OK;
+}
+#endif /* !__i386__ */
 
 /******************************************************************************
  *

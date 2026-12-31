@@ -1,5 +1,6 @@
 //! The panel along the lower edge of the screen: the start button, the
-//! windows, the keyboard's layout, the bell and the clock.
+//! windows, the keyboard's layout, the size of things, the network,
+//! the battery, the bell and the clock.
 
 use crate::{look, Open, Order, Shell};
 use meecho_display::{state, Action};
@@ -68,6 +69,32 @@ impl Shell {
         }
         if t.pressed.is_some() || b.pressed.is_some() {
             self.toggle(Open::Notes, ui.now());
+        }
+
+        if self.power.battery.is_some() {
+            let power = r.cut_right(crate::power::SIGN);
+            let on = if self.open == Some(Open::Power) { 1.0 } else { 0.0 };
+            let t = Self::key_face(ui, "power", power, on);
+            self.power_sign(ui, power);
+            if t.pressed.is_some() {
+                self.toggle(Open::Power, ui.now());
+            }
+        }
+
+        let net = r.cut_right(38);
+        let on = if self.open == Some(Open::Network) { 1.0 } else { 0.0 };
+        let t = Self::key_face(ui, "net", net, on);
+        self.net_sign(ui, net);
+        if t.pressed.is_some() {
+            self.toggle(Open::Network, ui.now());
+        }
+
+        let size = r.cut_right(38);
+        let on = if self.open == Some(Open::Size) { 1.0 } else { 0.0 };
+        let t = Self::key_face(ui, "size", size, on);
+        self.size_sign(ui, size);
+        if t.pressed.is_some() {
+            self.toggle(Open::Size, ui.now());
         }
 
         let layout = r.cut_right(38);

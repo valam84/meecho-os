@@ -5,8 +5,8 @@ use meecho_display_proto::{state, Request};
 use std::io;
 
 impl Display {
-    /// Become the shell.  Refused, by an error with the next event, if there
-    /// is one already.
+    /// Request the shell role. Only the keeper's shell can obtain it.
+    /// A refusal is an error with the next event.
     pub fn be_shell(&mut self) -> io::Result<()> {
         self.shell = true;
         match self.put(Request::Shell, None) {
@@ -31,6 +31,16 @@ impl Display {
 
     pub fn next_layout(&mut self) -> io::Result<()> {
         self.send(Request::NextLayout, None)
+    }
+
+    /// Everything in this scale from now on; `Event::Scale` says that it is.
+    pub fn set_scale(&mut self, percent: u32) -> io::Result<()> {
+        self.send(Request::SetScale { percent }, None)
+    }
+
+    /// Dark after so many seconds without input, 0: never.
+    pub fn set_rest(&mut self, seconds: u32) -> io::Result<()> {
+        self.send(Request::SetRest { seconds }, None)
     }
 
     /// The end of the display server, and of us.

@@ -5,7 +5,7 @@ use crate::desk::ClientId;
 use crate::motion::Spring;
 use crate::paint::{self, Frame, Label};
 use meecho_display_proto::Role;
-use meecho_raster::{Damage, Image, Rect};
+use meecho_raster::{Damage, Image, Rect, Scale};
 use std::rc::Rc;
 
 /// The memory of a buffer.  Somebody else may write to it at any moment.
@@ -50,8 +50,11 @@ pub(crate) struct Commit {
     pub frame: u64,
 }
 
-/// The least a window may be made.
-pub(crate) const MIN: (i32, i32) = (160, 24);
+/// The least a window may be made: its buttons have room, in any scale.
+pub(crate) fn least() -> (i32, i32) {
+    (paint::px(160), paint::px(24))
+}
+
 /// How far a new window rises while it appears, and one that is put away
 /// falls.
 const RISE: f32 = 18.0;
@@ -60,6 +63,8 @@ const FALL: f32 = 70.0;
 pub(crate) struct Window<M> {
     /// None: the client has gone, the picture is fading.
     pub client: Option<ClientId>,
+    /// Still charged to this process while the picture fades.
+    pub owner: i32,
     pub id: u32,
     /// The server's own name for it, never used again: the shell's.
     pub number: u32,
@@ -101,6 +106,10 @@ pub(crate) struct Window<M> {
     pub returns: Option<u32>,
     pub wants_focus: bool,
 
+    /// Where it was before another scale was chosen, in which, and where it
+    /// has been put for that: back in the old one it is there again.
+    pub before: Option<(Scale, Rect, Rect)>,
+
     pub min: (i32, i32),
     pub max: (i32, i32),
     /// The last size asked for with Resize, its serial, and the serial of the
@@ -111,9 +120,10 @@ pub(crate) struct Window<M> {
 }
 
 impl<M: Memory> Window<M> {
-    pub fn new(client: ClientId, id: u32, number: u32, place: Rect) -> Window<M> {
+    pub fn new(client: ClientId, owner: i32, id: u32, number: u32, place: Rect) -> Window<M> {
         Window {
             client: Some(client),
+            owner,
             id,
             number,
             role: None,
@@ -136,7 +146,8 @@ impl<M: Memory> Window<M> {
             opacity: 0,
             returns: None,
             wants_focus: false,
-            min: MIN,
+            before: None,
+            min: least(),
             max: (i32::MAX, i32::MAX),
             asked: (place.w, place.h),
             serial: 0,
@@ -271,7 +282,7 @@ impl<M: Memory> Window<M> {
                 let [x, y, w, h] = way.map(|s| s.at(now));
                 let (left, top) = (x.round() as i32, y.round() as i32);
                 let (right, bottom) = ((x + w).round() as i32, (y + h).round() as i32);
-                Rect::new(left, top, (right - left).max(MIN.0), (bottom - top).max(MIN.1))
+                Rect::new(left, top, (right - left).max(least().0), (bottom - top).max(least().1))
             }
         };
         self.opacity = if self.is_away() { 0 } else { 255 };

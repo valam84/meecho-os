@@ -6,6 +6,8 @@
 
 void partition(struct blockdriver *bdr, int device, int style, int
 	atapi);
+/* For hard disks: blocks of "lba" bytes, and GPT as well as the old table. */
+void partition_lba(struct blockdriver *bdr, int device, unsigned int lba);
 
 #define DEV_PER_DRIVE	(1 + NR_PARTITIONS)
 #define SUB_PER_DRIVE	(NR_PARTITIONS * NR_PARTITIONS)

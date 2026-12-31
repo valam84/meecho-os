@@ -3,8 +3,15 @@ PROG=	acpi
 
 SRCS= \
 	acpi.c \
-	pci.c \
 	osminixxf.c
+
+.if ${MACHINE_ARCH} == "i386"
+# The interrupt lines of the PCI slots, for the IOAPIC.
+SRCS+=	pci.c
+.else
+# The laptop: its controller, battery, temperature, lid.
+SRCS+=	ec.c machine.c power.c
+.endif
 
 ACPICA_SRCS= \
 	dsargs.c \
@@ -34,6 +41,7 @@ ACPICA_SRCS= \
 	evsci.c \
 	evxface.c \
 	evxfevnt.c \
+	evxfgpe.c \
 	evxfregn.c \
 	exconfig.c \
 	exconvrt.c \
@@ -166,6 +174,5 @@ LDADD+=	-lsys
 
 CPPFLAGS += -I${.CURDIR}/include
 CFLAGS += -DACPI_LIBRARY
-CFLAGS += -std=c99
 
 .include <minix.service.mk>

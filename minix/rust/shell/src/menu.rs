@@ -23,6 +23,8 @@ pub enum End {
 pub struct Menu {
     text: Field,
     marked: usize,
+    /// The first line that is seen, if not all are.
+    first: usize,
     pointer: Option<(i32, i32)>,
     sure: Option<End>,
 }
@@ -102,7 +104,9 @@ impl Shell {
 
         let mut chosen = None;
         let mut rows = list;
-        for i in 0..n {
+        let fit = (list.h / ROW).max(1) as usize;
+        m.first = m.first.min(n.saturating_sub(fit)).clamp((*marks.marked + 1).saturating_sub(fit), *marks.marked);
+        for i in m.first..n.min(m.first + fit) {
             let row = rows.cut_top(ROW);
             if marks.line(ui, i, row) {
                 chosen = Some(i);

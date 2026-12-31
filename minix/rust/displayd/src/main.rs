@@ -11,12 +11,13 @@
 mod keeper;
 
 use displayd::desk::{ClientId, Command, Desk, Memory};
+use displayd::paint;
 use displayd::pointer::Mouse;
 use meecho_display_proto::{self as proto, mods, Request, SIZE};
-use meecho_raster::Canvas;
+use meecho_raster::{Canvas, Scale};
 use meecho_sys::fb::{self, Screen};
 use meecho_sys::input::{self, Device, RawEvent};
-use meecho_sys::mem::Shared;
+use meecho_sys::mem::{Mapping, Shared};
 use keeper::Leash;
 use meecho_sys::{kill_process, now, socket, wait, warn, PollFd};
 use std::collections::VecDeque;
@@ -28,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: displayd [-d screen] [-s socket] [-t seconds] [-v]
+const USAGE: &str = "usage: displayd [--desktop] [-d screen] [-s socket] [-t seconds] [-v]
+	--desktop	start and supervise /usr/bin/shell
 	-d	the screen's device, /dev/fb0
 	-s	where to listen, /var/run/display
 	-t	stop after so many seconds
@@ -53,6 +55,7 @@ struct Options {
     socket: PathBuf,
     seconds: Option<u64>,
     verbose: bool,
+    desktop: bool,
     /// Started by the keeper, not by a person.
     kept: bool,
 }
@@ -64,6 +67,7 @@ fn options() -> Option<Options> {
         socket: socket.into(),
         seconds: None,
         verbose: false,
+        desktop: false,
         kept: false,
     };
     let mut args = std::env::args_os().skip(1);
@@ -73,6 +77,7 @@ fn options() -> Option<Options> {
             "-s" => o.socket = args.next()?.into(),
             "-t" => o.seconds = Some(args.next()?.to_str()?.parse().ok()?),
             "-v" => o.verbose = true,
+            "--desktop" => o.desktop = true,
             keeper::KEPT => o.kept = true,
             _ => return None,
         }
@@ -81,7 +86,7 @@ fn options() -> Option<Options> {
 }
 
 /// A client's buffer, mapped.
-struct Mapped(Shared);
+struct Mapped(Mapping);
 
 impl Memory for Mapped {
     fn pixels(&self) -> *const u32 {
@@ -93,10 +98,57 @@ impl Memory for Mapped {
 struct Peer {
     pid: i32,
     stream: UnixStream,
+    input: Incoming,
+}
+
+struct Incoming {
     buf: [u8; SIZE * 64],
     have: usize,
-    /// Descriptors that came and no request has used yet.
+    /// At most one descriptor can survive a read: a partial request's.
     fds: VecDeque<OwnedFd>,
+}
+
+impl Incoming {
+    fn new() -> Self {
+        Self { buf: [0; SIZE * 64], have: 0, fds: VecDeque::new() }
+    }
+
+    fn process<M: Memory>(
+        &mut self,
+        n: usize,
+        desk: &mut Desk<M>,
+        id: ClientId,
+        t: u64,
+        import: impl Fn(OwnedFd, usize, bool) -> Option<M>,
+    ) -> Result<(), proto::Fault> {
+        let mut refuse = |fault| {
+            if let Some(out) = desk.queue(id) {
+                out.push(proto::Event::Error { fault: fault as u32, object: 0 });
+            }
+            Err(fault)
+        };
+        if n == 0 {
+            return refuse(proto::Fault::Request);
+        }
+        self.have += n;
+        let (whole, rest) = self.buf[..self.have].as_chunks::<SIZE>();
+        // SCM_RIGHTS travels with the first byte. A read may group several
+        // messages, but no descriptor belongs to a later batch.
+        let needed = self.buf[..self.have].chunks(SIZE).filter(|w| Request::carries_fd(w)).count();
+        if self.fds.len() > needed {
+            return refuse(proto::Fault::Limit);
+        }
+        if self.fds.len() < needed {
+            return refuse(proto::Fault::Buffer);
+        }
+        for w in whole {
+            desk.request(id, Request::decode(w), t, |len, write| import(self.fds.pop_front()?, len, write))?;
+        }
+        let (rest, done) = (rest.len(), self.have - rest.len());
+        self.buf.copy_within(done.., 0);
+        self.have = rest;
+        Ok(())
+    }
 }
 
 /// An input device that may be busy, or go away and come back.
@@ -157,6 +209,7 @@ impl std::fmt::Display for Cost {
 
 struct Server {
     leash: Leash,
+    check_shell: Option<u64>,
     screen: Screen,
     listener: UnixListener,
     desk: Desk<Mapped>,
@@ -201,10 +254,17 @@ impl Server {
         let listener = UnixListener::bind(&o.socket).map_err(|e| named(&o.socket, e))?;
         std::fs::set_permissions(&o.socket, PermissionsExt::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
+        // Before the windows' places, which it is a part of.
+        if let Some(s) = Scale::from_percent(leash.scale()) {
+            paint::set_scale(s);
+        }
         let mut desk = Desk::new(screen.width as i32, screen.height as i32, screen.refresh);
         desk.expect(leash.windows(), now());
+        desk.expect_clip(leash.clip());
+        desk.set_rest(leash.rest(), now());
         Ok(Server {
             leash,
+            check_shell: o.desktop.then_some(0),
             screen,
             listener,
             desk,
@@ -239,6 +299,10 @@ impl Server {
             if until.is_some_and(|u| t >= u) {
                 return Ok(());
             }
+            if !self.desk.has_shell() && self.check_shell.is_some_and(|at| t >= at) {
+                self.desk.expect_shell(self.leash.shell()?);
+                self.check_shell = Some(t + RETRY);
+            }
             self.keyboard.look(t);
             self.mouse.look(t);
             self.desk.show_cursor(self.mouse.device.is_some());
@@ -246,6 +310,15 @@ impl Server {
             let frame_at = self.draw(t)?;
             if let Some(windows) = self.desk.layout() {
                 self.leash.save(&windows);
+            }
+            if let Some(s) = self.desk.new_scale() {
+                self.leash.save_scale(s.percent());
+            }
+            if self.desk.rest() != self.leash.rest() {
+                self.leash.save_rest(self.desk.rest());
+            }
+            if let Some(text) = self.desk.new_clip() {
+                self.leash.save_clip(text);
             }
             while let Some(id) = self.desk.take_doomed() {
                 self.kill(id);
@@ -280,6 +353,7 @@ impl Server {
                 frame_at,
                 self.shown.as_ref().map(|_| self.beat),
                 self.desk.deadline(),
+                self.check_shell.filter(|_| !self.desk.has_shell()),
                 lost(&self.keyboard),
                 lost(&self.mouse),
             ];
@@ -353,7 +427,8 @@ impl Server {
     }
 
     fn accept(&mut self) {
-        loop {
+        // Bound even a stream of rejected connections per turn.
+        for _ in 0..16 {
             let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
@@ -362,16 +437,16 @@ impl Server {
                     return;
                 }
             };
-            let Ok(Some(pid)) = socket::trusted_peer(&stream) else { continue };
+            let Ok(Some(peer)) = socket::trusted_peer(&stream) else { continue };
+            let pid = peer.pid;
             if stream.set_nonblocking(true).is_err() {
                 continue;
             }
-            let id = self.desk.connect(pid);
+            let Some(id) = self.desk.connect(peer) else { continue };
             if id >= self.peers.len() {
                 self.peers.resize_with(id + 1, || None);
             }
-            self.peers[id] =
-                Some(Peer { pid, stream, buf: [0; SIZE * 64], have: 0, fds: VecDeque::new() });
+            self.peers[id] = Some(Peer { pid, stream, input: Incoming::new() });
             if self.verbose {
                 warn!("displayd: client {id} has come, process {pid}");
             }
@@ -398,29 +473,21 @@ impl Server {
     /// One read's worth, so that no client keeps the others waiting.
     fn read_client(&mut self, id: ClientId) {
         let Some(p) = &mut self.peers[id] else { return };
-        match socket::receive(&p.stream, &mut p.buf[p.have..], &mut p.fds) {
-            Ok(0) => return self.hang_up(id, "closed"),
-            Ok(n) => p.have += n,
+        let input = &mut p.input;
+        let n = match socket::receive(&p.stream, &mut input.buf[input.have..], &mut input.fds) {
+            Ok(0) if input.have == 0 => return self.hang_up(id, "closed"),
+            Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
             Err(e) => return self.hang_up(id, &e.to_string()),
-        }
-        let (whole, rest) = p.buf[..p.have].as_chunks::<SIZE>();
-        let t = now();
-        for w in whole {
-            let r = Request::decode(w);
-            let fds = &mut p.fds;
-            let import = |len| Shared::import(fds.pop_front()?, len).ok().map(Mapped);
-            if let Err(fault) = self.desk.request(id, r, t, import) {
-                // The reason goes out if it can without waiting.
-                self.flush_client(id);
-                return self.hang_up(id, &format!("{fault:?} fault"));
-            }
-        }
-        let (rest, done) = (rest.len(), p.have - rest.len());
-        p.buf.copy_within(done.., 0);
-        p.have = rest;
-        if p.fds.len() > 64 {
-            self.hang_up(id, "descriptors without a use");
+        };
+        let import = |fd, len, write| {
+            let memory = if write { Shared::import_writable(fd, len) } else { Shared::import(fd, len) };
+            memory.ok().map(Mapped)
+        };
+        if let Err(fault) = input.process(n, &mut self.desk, id, now(), import) {
+            // The reason goes out if it can without waiting.
+            self.flush_client(id);
+            self.hang_up(id, &format!("{fault:?} fault"));
         }
     }
 
@@ -436,6 +503,7 @@ impl Server {
         let (Some(p), Some(q)) = (&self.peers[id], self.desk.queue(id)) else { return };
         while !q.is_empty() {
             match socket::send(&p.stream, q.bytes(), None) {
+                Ok(0) => break,
                 Ok(n) => q.advance(n),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // The read that follows tells of the end.
@@ -550,7 +618,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     if !o.kept {
-        return keeper::keep(o.verbose);
+        return keeper::keep(o.verbose, o.desktop.then_some(o.socket.as_path()));
     }
     let r = Leash::take().and_then(|leash| Server::new(&o, leash));
     let mut server = match r {
@@ -580,6 +648,107 @@ fn main() -> ExitCode {
         Err(e) => {
             warn!("displayd: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::{Event, Fault};
+    use std::io::Read;
+
+    struct Pixel(u32);
+
+    impl Memory for Pixel {
+        fn pixels(&self) -> *const u32 {
+            &self.0
+        }
+    }
+
+    fn greet(desk: &mut Desk<Pixel>, pid: i32) -> ClientId {
+        let id = desk.connect(socket::Peer { pid, uid: 100 }).unwrap();
+        let hello = Request::Hello { magic: proto::MAGIC, major: 1, minor: 3 };
+        desk.request(id, Some(hello), 0, |_, _| None).unwrap();
+        desk.queue(id).unwrap().advance(SIZE);
+        id
+    }
+
+    fn buffer() -> proto::Wire {
+        Request::CreateBuffer {
+            buffer: 1, width: 16, height: 16, stride: 64, format: proto::FORMAT_XRGB8888,
+        }.encode()
+    }
+
+    #[test]
+    fn surplus_descriptors_and_short_messages_die_with_their_sender() {
+        let mut desk = Desk::<Pixel>::new(320, 240, 0);
+        let good = greet(&mut desk, 10);
+        let mut frame = vec![0; 320 * 240];
+        let surface = Request::CreateSurface { surface: 1, width: 200, height: 100 };
+        desk.request(good, Some(surface), 0, |_, _| None).unwrap();
+        let pixel = Request::CreateBuffer {
+            buffer: 1, width: 1, height: 1, stride: 4, format: proto::FORMAT_XRGB8888,
+        };
+        desk.request(good, Some(pixel), 0, |_, _| Some(Pixel(0xff123456))).unwrap();
+        for (n, count, why) in [
+            (SIZE, 2, Fault::Limit),
+            (1, 16, Fault::Limit),
+            (SIZE, 0, Fault::Buffer),
+            (SIZE - 1, 1, Fault::Request),
+        ] {
+            let bad = greet(&mut desk, 20);
+            let (mut reader, writer) = UnixStream::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            let mut input = Incoming::new();
+            input.buf[..n].copy_from_slice(&buffer()[..n]);
+            input.fds.extend((0..count).map(|_| OwnedFd::from(writer.try_clone().unwrap())));
+            drop(writer);
+            let never = |_, _, _| panic!("must not import");
+            let mut result = input.process(n, &mut desk, bad, 0, never);
+            if result.is_ok() {
+                assert_eq!(input.have, SIZE - 1);
+                result = input.process(0, &mut desk, bad, 0, never);
+            }
+            assert_eq!(result, Err(why));
+            let event = Event::decode(desk.queue(bad).unwrap().bytes().try_into().unwrap());
+            assert_eq!(event, Some(Event::Error { fault: why as u32, object: 0 }));
+            desk.disconnect(bad, 0);
+            drop(input);
+            assert_eq!(reader.read(&mut [0]).unwrap(), 0, "all descriptors closed");
+            let seq = n as u64;
+            let commit = Request::Commit { surface: 1, buffer: 1, seq, resize: 0 };
+            desk.request(good, Some(commit), 0, |_, _| None).unwrap();
+            desk.compose(&mut Canvas::new(&mut frame, 320, 240, 320).unwrap(), seq);
+            desk.shown(seq, 0, 16_667);
+            let queue = desk.queue(good).unwrap();
+            let (all, _) = queue.bytes().as_chunks::<SIZE>();
+            assert!(all.iter().any(|w| matches!(Event::decode(w), Some(Event::Shown { seq: s, .. }) if seq == s)));
+            queue.advance(queue.bytes().len());
+        }
+    }
+
+    #[test]
+    fn a_split_buffer_request_uses_its_descriptor_only_when_complete() {
+        let mut desk = Desk::<Pixel>::new(320, 240, 0);
+        let c = greet(&mut desk, 10);
+        let mut input = Incoming::new();
+        let (_, writer) = UnixStream::pair().unwrap();
+        input.fds.push_back(writer.into());
+        let wire = buffer();
+        for (i, byte) in wire.into_iter().enumerate() {
+            input.buf[i] = byte;
+            let result = input.process(1, &mut desk, c, 0, |_, len, _| {
+                assert_eq!(len, 1024);
+                None // Simulate refusal of an unsealed or undersized mapping.
+            });
+            if i + 1 < SIZE {
+                assert_eq!(result, Ok(()));
+                assert_eq!(input.fds.len(), 1);
+            } else {
+                assert_eq!(result, Err(Fault::Buffer));
+                assert!(input.fds.is_empty());
+            }
         }
     }
 }

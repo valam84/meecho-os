@@ -1,6 +1,7 @@
 //! A program's side of the display protocol: the connection, and buffers to
 //! draw into.  What is drawn, and with what, is the program's own business.
 
+mod clip;
 mod shell;
 
 pub use meecho_display_proto::{button, mods, state, Action, Event, Fault, Role, NOTCH, SUBPIXEL};
@@ -24,6 +25,8 @@ pub struct Screen {
     pub height: u32,
     /// Thousandths of a hertz, 0 if nobody knows.
     pub refresh: u32,
+    /// Of the whole desktop, in percent; 0 if the server has none.
+    pub scale: u32,
 }
 
 /// How long a server that has fallen may take to come back.
@@ -62,6 +65,7 @@ pub struct Display {
     shell: bool,
     windows: Vec<u32>,
     next_buffer: u32,
+    clip: clip::Clip,
 }
 
 fn dial() -> io::Result<UnixStream> {
@@ -95,7 +99,7 @@ impl Display {
     pub fn connect() -> io::Result<Display> {
         let mut d = Display {
             stream: dial()?,
-            screen: Screen { width: 0, height: 0, refresh: 0 },
+            screen: Screen { width: 0, height: 0, refresh: 0, scale: 0 },
             minor: 0,
             buf: [0; SIZE * 64],
             at: 0,
@@ -106,6 +110,7 @@ impl Display {
             shell: false,
             windows: Vec::new(),
             next_buffer: 0,
+            clip: clip::Clip::default(),
         };
         d.greet()?;
         Ok(d)
@@ -115,8 +120,11 @@ impl Display {
         let (magic, major, minor) = (proto::MAGIC, proto::MAJOR, proto::MINOR);
         self.put(Request::Hello { magic, major, minor }, None)?;
         match self.take(None)? {
-            Some(Event::Welcome { width, height, refresh, minor, .. }) => {
-                self.screen = Screen { width, height, refresh };
+            Some(Event::Welcome { width, height, refresh, minor, scale, .. }) => {
+                if self.screen.width != 0 && scale != self.screen.scale {
+                    self.made.push_back(Event::Scale { percent: scale });
+                }
+                self.screen = Screen { width, height, refresh, scale };
                 self.minor = minor;
                 Ok(())
             }
@@ -139,6 +147,9 @@ impl Display {
             | Request::NextLayout
             | Request::Quit
             | Request::Tell { .. } => 2,
+            Request::Copy { .. } | Request::Paste { .. } => 4,
+            Request::SetScale { .. } => 5,
+            Request::SetRest { .. } => 6,
             _ => 0,
         };
         if self.minor < since {
@@ -192,6 +203,7 @@ impl Display {
     fn renew(&mut self) -> io::Result<()> {
         self.stream = dial()?;
         (self.at, self.have) = (0, 0);
+        self.clip.renew();
         self.greet()?;
         if self.shell {
             self.put(Request::Shell, None)?;
@@ -308,7 +320,7 @@ impl Display {
 
     /// Zeroed: black, or clear if it has alpha.
     pub fn new_buffer(&mut self, width: u32, height: u32, alpha: bool) -> io::Result<Buffer> {
-        self.next_buffer += 1;
+        self.next_buffer = self.next_buffer.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
         self.create_buffer(self.next_buffer, width, height, alpha)
     }
 
@@ -321,7 +333,11 @@ impl Display {
         alpha: bool,
     ) -> io::Result<Buffer> {
         let stride = width.checked_mul(4).ok_or(io::ErrorKind::InvalidInput)?;
-        let memory = Rc::new(Shared::new(stride as usize * height as usize)?);
+        let len = (stride as usize).checked_mul(height as usize).ok_or(io::ErrorKind::InvalidInput)?;
+        if len == 0 || id == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let memory = Rc::new(Shared::new(len)?);
         let format = if alpha { proto::FORMAT_ARGB8888 } else { proto::FORMAT_XRGB8888 };
         let r = Request::CreateBuffer { buffer: id, width, height, stride, format };
         self.buffers.push((r, memory.clone()));
@@ -330,7 +346,10 @@ impl Display {
     }
 
     pub fn destroy_buffer(&mut self, b: Buffer) -> io::Result<()> {
-        self.buffers.retain(|(_, m)| !Rc::ptr_eq(m, &b.memory));
+        let Some(i) = self.buffers.iter().position(|(_, m)| Rc::ptr_eq(m, &b.memory)) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        self.buffers.remove(i);
         self.send(Request::DestroyBuffer { buffer: b.id }, None)
     }
 
@@ -341,13 +360,15 @@ impl Display {
     /// Show the buffer on the surface.  It is the server's until `Released`
     /// names it, which is to be told to `Buffer::release`.
     pub fn commit(&mut self, surface: u32, b: &mut Buffer, seq: u64) -> io::Result<()> {
-        b.busy = true;
-        let mut resize = 0;
-        if let Some(s) = self.surface(surface) {
-            s.shown = Some((b.id, seq));
-            s.size = (b.width, b.height);
-            resize = s.resize;
+        // A program may have more than one Display with the same buffer ids.
+        if !self.buffers.iter().any(|(_, m)| Rc::ptr_eq(m, &b.memory)) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
+        let s = self.surface(surface).ok_or(io::ErrorKind::InvalidInput)?;
+        b.busy = true;
+        s.shown = Some((b.id, seq));
+        s.size = (b.width, b.height);
+        let resize = s.resize;
         self.send(Request::Commit { surface, buffer: b.id, seq, resize }, None)
     }
 
@@ -374,6 +395,10 @@ impl Display {
                     self.send(Request::Pong { serial }, None)?;
                     continue;
                 }
+                // Too late: nobody waits for it any more.
+                Event::Pasted { .. } => continue,
+                Event::Clip { version } => self.clip.news(version),
+                Event::Scale { percent } => self.screen.scale = percent,
                 Event::Resize { surface, serial, .. } => {
                     if let Some(s) = self.surface(surface) {
                         s.resize = serial;

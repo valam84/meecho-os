@@ -32,6 +32,11 @@ pub enum Icon {
     Bell,
     Power,
     Window,
+    Network,
+    Screen,
+    /// Empty: what is in it is drawn into it.
+    Battery,
+    Bolt,
 }
 
 /// Half of a line's width.
@@ -117,14 +122,32 @@ impl Icon {
             }
             Icon::Window => (round_rect(x, y, 8.0, 8.0, 6.0, 5.0, 1.2).abs() - PEN)
                 .min(lines(x, y, &[(2.4, 6.0), (13.6, 6.0)])),
+            Icon::Screen => (round_rect(x, y, 8.0, 6.8, 6.2, 4.4, 1.2).abs() - PEN)
+                .min(lines(x, y, &[(5.0, 13.6), (11.0, 13.6)]))
+                .min(lines(x, y, &[(8.0, 11.2), (8.0, 13.6)])),
+            Icon::Battery => (round_rect(x, y, 7.2, 8.0, 5.7, 3.6, 1.4).abs() - PEN)
+                .min(lines(x, y, &[(14.6, 6.9), (14.6, 9.1)])),
+            Icon::Bolt => polygon(x, y, &[
+                (9.6, 1.2), (3.4, 9.2), (7.4, 9.2), (6.2, 14.8), (12.6, 6.6), (8.6, 6.6),
+            ]),
+            Icon::Network => {
+                let node = |cx, cy| round_rect(x, y, cx, cy, 2.2, 1.8, 0.7).abs() - PEN;
+                node(8.0, 3.8)
+                    .min(node(3.8, 12.2))
+                    .min(node(12.2, 12.2))
+                    .min(lines(x, y, &[(8.0, 5.8), (8.0, 8.0)]))
+                    .min(lines(x, y, &[(3.8, 10.2), (3.8, 8.0), (12.2, 8.0), (12.2, 10.2)]))
+            }
         }
     }
 
-    pub(crate) fn coverage(self, size: i32) -> Vec<u8> {
-        let scale = 16.0 / size as f32;
+    /// Rasterise the outline directly on the device grid, with a one-pixel
+    /// antialiasing band regardless of the requested size.
+    pub(crate) fn coverage(self, pixels: i32) -> Vec<u8> {
+        let scale = 16.0 / pixels as f32;
         let at = |v: i32| (v as f32 + 0.5) * scale;
-        (0..size * size)
-            .map(|i| coverage(self.distance(at(i % size), at(i / size)) / scale) as u8)
+        (0..pixels * pixels)
+            .map(|i| coverage(self.distance(at(i % pixels), at(i / pixels)) / scale) as u8)
             .collect()
     }
 }

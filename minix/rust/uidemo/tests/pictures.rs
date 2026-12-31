@@ -34,6 +34,9 @@ impl Stage {
     fn pass(&mut self, i: Input) {
         let demo = &mut self.demo;
         self.ui.pass(i, self.size, |ui| demo.ui(ui));
+        if self.ui.clip_alone() {
+            self.ui.pass(self.state, self.size, |ui| demo.ui(ui));
+        }
     }
 
     /// The part of the window drawn anew; panics if that is not enough.

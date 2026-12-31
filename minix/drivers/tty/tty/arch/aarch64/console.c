@@ -80,10 +80,10 @@ screen_write(tty_t *tp, int try)
 	char buf[SCREEN_OUT_BYTES];
 	int count, ocount, r;
 
+	if (try)	/* select(2), with nothing to write yet */
+		return !tp->tty_inhibited;
 	if (tp->tty_outleft == 0 || tp->tty_inhibited)
 		return 0;
-	if (try)
-		return 1;
 
 	/* The diagnostic has already appeared on the kernel console. */
 	if (tp->tty_outcaller == KERNEL) {

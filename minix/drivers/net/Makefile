@@ -1,5 +1,19 @@
 .include <bsd.own.mk>
 
+# Experimental station driver. Never included in a default image.
+.if ${MACHINE_ARCH} == "x86_64" && ${MKRTL8723BE:Uno} == "yes"
+SUBDIR+=	rtl8723be
+.endif
+
+# A PC: what QEMU has (e1000, rtl8139, virtio) and what a laptop with a
+# Realtek port has (rtl8169, which also drives the 8101/8102/8136 family).
+.if ${MACHINE_ARCH} == "x86_64"
+SUBDIR+=	e1000
+SUBDIR+=	rtl8139
+SUBDIR+=	rtl8169
+SUBDIR+=	virtio_net
+.endif # ${MACHINE_ARCH} == "x86_64"
+
 .if ${MACHINE_ARCH} == "i386"
 SUBDIR+=	3c90x
 SUBDIR+=	atl2

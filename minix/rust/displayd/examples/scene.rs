@@ -24,7 +24,7 @@ fn main() {
     let n: u32 = std::env::args().nth(2).map_or(0, |n| n.parse().expect("a number"));
     let mut desk = Desk::<Plain>::new(W, H, 0);
     let mut frame = vec![0u32; (W * H) as usize];
-    let c = desk.connect(2);
+    let c = desk.connect(meecho_sys::socket::Peer { pid: 2, uid: 100 }).unwrap();
     let ask = |desk: &mut Desk<Plain>, r, color| {
         desk.request(c, Some(r), 0, |len| Some(Plain(vec![color; len / 4]))).expect("a good request")
     };

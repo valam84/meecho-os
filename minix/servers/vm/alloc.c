@@ -29,13 +29,26 @@
 #include "sanitycheck.h"
 #include "memlist.h"
 
-/* Number of physical pages in a 32-bit address space */
-#define NUMBER_PHYSICAL_PAGES (int)(0x100000000ULL/VM_PAGE_SIZE)
+/*
+ * Number of physical pages that can be counted: the 32-bit address space,
+ * or what the kernel of a 64-bit machine is told to hand over at most.
+ */
+#if defined(__LP64__)
+#include <machine/memory.h>
+#else
+#define VM_MAX_PHYS_MEM 0x100000000ULL
+#endif
+#define NUMBER_PHYSICAL_PAGES (int)(VM_MAX_PHYS_MEM/VM_PAGE_SIZE)
+/* The first page out of reach of a device with 32 bits of address. */
+#define PAGE_4GB (int)(0x100000000ULL/VM_PAGE_SIZE)
 #define PAGE_BITMAP_CHUNKS BITMAP_CHUNKS(NUMBER_PHYSICAL_PAGES)
 static bitchunk_t free_pages_bitmap[PAGE_BITMAP_CHUNKS];
 #define PAGE_CACHE_MAX 10000
 static int free_page_cache[PAGE_CACHE_MAX];
 static int free_page_cache_size = 0;
+
+/* One past the highest page there is, which is where searches begin. */
+static int end_page = 0;
 
 /*
  * How many pages are free right now, kept alongside the bitmap so that
@@ -54,6 +67,7 @@ static int free_page_cache_size = 0;
  */
 static phys_bytes free_pages_count = 0;
 static phys_bytes reserve_pages = 0;
+static phys_bytes free_high_pages = 0;	/* of those, above 4 GiB */
 #define RESERVE_MIN_PAGES	((2 * 1024 * 1024) / VM_PAGE_SIZE)
 #define RESERVE_MAX_PAGES	((32 * 1024 * 1024) / VM_PAGE_SIZE)
 
@@ -347,6 +361,9 @@ void mem_init(struct memory *chunks)
 			to = CLICK2ABS(chunks[i].base+chunks[i].size)-1;
 		if(first || from < mem_low) mem_low = from;
 		if(first || to > mem_high) mem_high = to;
+		if(chunks[i].base + chunks[i].size > (phys_clicks)end_page)
+			end_page = chunks[i].base + chunks[i].size;
+		assert(end_page <= NUMBER_PHYSICAL_PAGES);
 		free_mem(chunks[i].base, chunks[i].size);
 		total_pages += chunks[i].size;
 		first = 0;
@@ -450,7 +467,7 @@ void mem_sanitycheck(const char *file, int line)
  * The free runs of the bitmap: how many, how many pages, the longest.
  * Walked a chunk at a time - a chunk with no page free or every page free
  * is one step - and bit by bit only where the two meet.  The bitmap covers
- * the whole 32-bit physical space, a million pages, and the walk bit by bit
+ * at least the 32-bit physical space, a million pages, and the walk bit by bit
  * cost VM 7 to 10 ms a call on the Mi Pad 4's little cores; /proc/meminfo
  * asks for it on every read(2), and a shell's "read" reads a byte at a
  * time - the desktop's panel read it so every two seconds, and that was
@@ -460,15 +477,15 @@ void mem_sanitycheck(const char *file, int line)
  */
 void memstats(int *nodes, int *pages, int *largest)
 {
-	int c, b, run = 0;
+	int c, b, run = 0, chunks = BITMAP_CHUNKS(end_page);
 	bitchunk_t w;
 
 	*nodes = 0;
 	*pages = 0;
 	*largest = 0;
 
-	for (c = 0; c <= PAGE_BITMAP_CHUNKS; c++) {
-		w = c < PAGE_BITMAP_CHUNKS ? free_pages_bitmap[c] : 0;
+	for (c = 0; c <= chunks; c++) {
+		w = c < chunks ? free_pages_bitmap[c] : 0;
 		if (w == (bitchunk_t)~(bitchunk_t)0) {
 			run += BITCHUNK_BITS;
 			continue;
@@ -539,8 +556,8 @@ static phys_bytes alloc_pages(int pages, int memflags)
 	phys_bytes boundary16 = 16 * 1024 * 1024 / VM_PAGE_SIZE;
 	phys_bytes boundary1  =  1 * 1024 * 1024 / VM_PAGE_SIZE;
 	phys_bytes mem = NO_MEM, i;	/* page number */
-	int maxpage = NUMBER_PHYSICAL_PAGES - 1;
-	static int lastscan = -1;
+	int maxpage = end_page - 1;
+	static int lastscan = -1, lasthigh = -1;
 	int startscan, run_length;
 
 	/*
@@ -555,6 +572,17 @@ static phys_bytes alloc_pages(int pages, int memflags)
 		maxpage = boundary16 - 1;
 	else if(memflags & PAF_LOWER1MB)
 		maxpage = boundary1 - 1;
+	else if(memflags & PAF_LOWER4GB) {
+		maxpage = MIN(maxpage, PAGE_4GB - 1);
+		/*
+		 * The reserve holds for these pages on their own, or a user
+		 * asking for contiguous memory would leave the drivers none
+		 * while there is plenty they cannot use.
+		 */
+		if(!(memflags & PAF_RESERVE) && free_pages_count -
+		   free_high_pages < reserve_pages + (phys_bytes) pages)
+			return NO_MEM;
+	}
 	else {
 		/* no position restrictions: check page cache */
 		if(pages == 1) {
@@ -569,6 +597,19 @@ static phys_bytes alloc_pages(int pages, int memflags)
 				}
 				free_page_cache_size--;
 			}
+		}
+
+		/*
+		 * Then what is above 4 GiB, for as long as there is any: what
+		 * is below is all that some devices can reach.
+		 */
+		if(mem == NO_MEM && free_high_pages >= (phys_bytes) pages) {
+			if(lasthigh >= PAGE_4GB)
+				mem = findbit(PAGE_4GB, lasthigh, pages,
+				    memflags, &run_length);
+			if(mem == NO_MEM)
+				mem = findbit(PAGE_4GB, maxpage, pages,
+				    memflags, &run_length);
 		}
 	}
 
@@ -595,13 +636,18 @@ static phys_bytes alloc_pages(int pages, int memflags)
 	}
 
 	/* remember for next time */
-	lastscan = mem;
+	if(mem >= PAGE_4GB)
+		lasthigh = mem;
+	else
+		lastscan = mem;
 
 	for(i = mem; i < mem + pages; i++) {
 		UNSET_BIT(free_pages_bitmap, i);
 	}
 	assert(free_pages_count >= (phys_bytes) pages);
 	free_pages_count -= pages;
+	if(mem >= PAGE_4GB)
+		free_high_pages -= pages;
 
 	if(memflags & PAF_CLEAR) {
 		int s;
@@ -629,8 +675,11 @@ static void free_pages(phys_bytes pageno, int npages)
 	for(i = pageno; i <= lim; i++) {
 		/* Counted only if it was not free: a page freed twice must
 		 * not be counted twice, whatever else is wrong with it. */
-		if(!page_isfree(i))
+		if(!page_isfree(i)) {
 			free_pages_count++;
+			if(i >= PAGE_4GB)
+				free_high_pages++;
+		}
 		SET_BIT(free_pages_bitmap, i);
 		if(free_page_cache_size < PAGE_CACHE_MAX) {
 			free_page_cache[free_page_cache_size++] = i;

@@ -1,0 +1,23 @@
+# rarchive, RAR, ZIP and 7z; the source is in external/mit.
+[package]
+name = "rarchive"
+version = "0.1.2"
+license = "MIT"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "../../../../external/mit/rarchive/dist/src/lib.rs"
+
+[dependencies]
+bzip2 = "0.6"
+deflate64 = "0.1"
+ppmd-rust = "1"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "optimization"] }
+sha1 = "0.10"
+zstd = { version = "0.14", default-features = false }
+aes = "0.8"
+crc32fast = "1"
+hmac = "0.12"
+sha2 = "0.10"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }

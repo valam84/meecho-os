@@ -1,0 +1,1 @@
+secret.zip holds a text under the password "abc"; "files pack -p abc" made it.

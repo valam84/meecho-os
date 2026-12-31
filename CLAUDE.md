@@ -114,6 +114,9 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
 - **USB — тот же стек, что на платах; контроллер ищет `xhci_pci.c`** (класс
   c/3/30). На каждый контроллер свой `xhci` (`usbd`, `usbd1`…) и свои
   клиенты с `hcd=usbdN`; новый клиент обязан звать `usb_find_hcd()`.
+  **Драйвер контроллера может упасть или смениться, клиенты живут дальше**:
+  `libusb` подписана на его метку в DS; новый клиент на уведомление от DS
+  зовёт `usb_hcd_news()` и ждёт сообщений от `usb_hcd()`.
   `usb=0`, `usblog=N` — аргументы загрузки. BAR бывает выше 4 ГиБ —
   `pci_get_bar64()`. Стенд — `qemu-screen.py usb-bios usb-uefi`.
 - **`poweroff` — ACPI** (`kernel/arch/x86_64/acpi.c`): таблицы читаются на
@@ -141,9 +144,16 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   размеры — `theme.rs`. Раскладку (US/RU) держит `displayd`: Alt+Shift,
   Super+пробел. Стенд — `port/test/x86_64/qemu-toolkit.py`: те же действия
   делает `uidemo` на хосте (`examples/shot.rs`), окна сверяются по точкам.
+- **Проводник — `minix/rust/files`, `/usr/bin/files`** (окно без команды;
+  `files help` — команды). Свой workspace с крейтами crates.io; логика —
+  `external/mit/{rustyfiles,rarchive}`, правки помечены «MEECHO». Потоков в
+  `std` нет, поэтому долгую работу делает он же вторым процессом (`--worker`):
+  кто берёт `files::window`, обязан на это слово отвечать. Стенды —
+  `qemu-files.py`, `qemu-files-window.py`.
 - **Стол — команда `desktop` после входа**: `displayd` и `shell`
   (`minix/rust/shell`: панель, меню, список окон, уведомления) и терминал
-  `term`. Оболочка — отдельный процесс, протокол minor 2 (роли `Panel`,
+  `term`; редактор — `edit [ФАЙЛ]` (стенд `qemu-edit.py`). Оболочка —
+  отдельный процесс, протокол minor 2 (роли `Panel`,
   `Menu`, `Note`); кольцо Alt-Tab ведёт сервер. Новая программа в меню —
   строка в `shell/src/apps.rs`, каталог — в `port/build-rust.sh`, `Makefile`
   и `proto` ramdisk. Уведомление из шелла — `shell notify ТЕКСТ`. Журнал —
@@ -156,13 +166,36 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   в `context_stop()`, `sched`, сторож `lockwd=N` (теперь общий,
   `kernel/lockwd.c`) — как на AArch64. `no_smp=1` — одно ядро. Стенды берут
   `QEMU_SMP=4`.
-- Нет: контроллеров до USB 3, дисков USB, NVMe, сети, RAM выше 4 ГиБ, защиты от Meltdown/LazyFP.
+- **Память — до 64 ГиБ (`VM_MAX_PHYS_MEM`; на AArch64 по-прежнему 4).**
+  Обычные страницы VM берёт сверху, непрерывные (`alloc_contig`, то есть
+  буферы всех драйверов) — всегда ниже 4 ГиБ (`PAF_LOWER4GB`), и у нижних
+  страниц свой резерв. Драйвер, который отдаёт устройству **чужой** буфер
+  (`sys_vumap`: ahci, virtio), обязан писать адрес в 64 битах. `maxmem=N` —
+  не трогать память выше N МиБ. Стенды берут `QEMU_MEM=6G`.
+- **Проводная сеть поднимается сама: `netstart`** (`minix/drivers/net`,
+  зовут оба `rc`) сверяет `/proc/pci` со строками `pci device` в
+  `system.conf.d` и запускает `e1000`, `rtl8139`, `rtl8169`, `virtio_net`;
+  адрес — `dhcpcd` в фоне. `net=0`, `netdrv=`, `netaddr=` — аргументы
+  загрузки. Новый драйвер — имя в его списке и в `ramdisk` (`Makefile`,
+  `proto`). Стенд — `port/test/x86_64/qemu-net.py`. **Карты ноутбука
+  (RTL8136, `rtl8169`) в QEMU нет**: модель — `port/test/rtl8169/`
+  (`run.sh`, `mutate.sh`), на железе драйвер не запускался.
+- **Случайные числа, https, ssh:** `random` на ПК берёт RDRAND и время
+  обхода памяти (`cpu_rng.c`; у процессора ноутбука RDRAND, вероятно, нет) и
+  готова до первого читателя. На ramdisk — `ssh`, `ftp` (https), `sntp` и
+  корни Mozilla одним файлом `/etc/openssl/cert.pem`; остальной OpenSSH и
+  `openssl` — на корне диска, `sshd` там поднимается, если есть
+  `authorized_keys`. OpenSSL собирают строки `build-list-amd64.txt`; без них
+  образ собирается без ssh. Стенд — `port/test/x86_64/qemu-tls.py`
+  (`SSH_BIN=` — `ssh` хоста). **Драйвер без `cdr_select` даёт на `poll()`
+  `EBADF`.**
+- Нет: контроллеров до USB 3, дисков USB, NVMe, защиты от Meltdown/LazyFP.
 
 Разбор — `PORTING-LOG.md`, «x86_64: первый шаг», «x86_64: ядро, `login:`,
 UEFI и BIOS», «x86_64: экран и клавиатура», «x86_64: диск»,
 «x86_64: клавиатура USB и выключение питания», «x86_64: программы на Rust и
 экранный сервер», «x86_64: композитор `displayd`», «x86_64:
-тулкит» и «x86_64: оболочка и терминал».
+тулкит», «x86_64: проводник `files`» и «x86_64: оболочка и терминал», «x86_64: драйвер контроллера USB упал», «x86_64: проводная сеть», «x86_64: случайные числа, https и ssh».
 
 **Потоки ядра и futex есть на обеих архитектурах (2026-12-30, QEMU).** Поток
 — свой слот в ядре, VM, PM, VFS и SCHED на общем адресном пространстве. Что

@@ -34,6 +34,9 @@ d--755 0 0
 #endif
 #ifdef __x86_64__
 		gputest ---755 0 0 etc/gputest
+#if RAMDISK_WIFI == 1
+		wifitest ---755 0 0 etc/wifitest
+#endif
 		screen ---755 0 0 etc/screen
 #endif
 	$
@@ -96,6 +99,9 @@ d--755 0 0
 		pckbd ---755 0 0 pckbd
 		pci ---755 0 0 pci
 		radeon ---755 0 0 radeon
+#if RAMDISK_WIFI == 1
+		rtl8723be ---755 0 0 rtl8723be
+#endif
 		radeon_fb ---755 0 0 radeon_fb
 		uds ---755 0 0 uds
 #if RAMDISK_RUST == 1

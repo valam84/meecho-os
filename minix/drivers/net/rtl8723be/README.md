@@ -31,6 +31,12 @@ the opt-in is MKRTL8723BE=yes. No boot script or default image list includes
 this driver. On the test machine provide these files, the firmware below,
 the PCI server and lwIP. WPA2 needs a seeded /dev/random.
 
+* `wifitest [seconds]` does the first run: it starts the service listening,
+  prints every network heard once and stops it. A card that is refused says
+  at which step, with the value read there. On the ramdisk it is there, with
+  the service and the firmware, when the image is made with
+  `RAMDISK_WIFI=DIR bash releasetools/amd64_ramimage.sh -b`; DIR holds
+  rtl8723befw_36.bin and LICENCE.rtlwifi-firmware.txt.
 * Run `minix-service up /service/rtl8723be` for passive scanning only.
   Results go to the service console with channel, estimated RSSI, security
   and printable SSID. No profile is read. Stop with
@@ -73,6 +79,8 @@ baseband and antenna state and runs path A TX, reference TX and RX shots.
 Two complete results out of three must agree within five counts on each
 component. The calibration restores temporary settings before applying the
 correction matrix. A failed calibration or mailbox timeout stops startup.
+One exception: when the measurements do not agree and the service only
+listens (no `join=1`), it goes on with the factory defaults and says so.
 
 The eFuse BT option byte supplies the calibration path and antenna polarity.
 An erased byte prevents startup. The driver configures both TRx masks,

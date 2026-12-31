@@ -249,6 +249,8 @@ apply(struct rtl *d, const struct sample *s)
 	UPDATE32(0xca0, 0xf0000000, (rx_y & 0x3c0) << 22);
 }
 
+/* Zero when corrected, one when the measurements did not agree and the
+ * factory defaults stand, negative when the card stopped answering. */
 static int
 calibrate(struct rtl *d, unsigned path)
 {
@@ -294,8 +296,10 @@ calibrate(struct rtl *d, unsigned path)
 		valid++;
 	}
 	restore(d, &saved);
-	if (h2c(d, WLAN_CALIB, 0, 0, 0, 0) || !best || !(R32(0xc80) >> 22))
+	if (h2c(d, WLAN_CALIB, 0, 0, 0, 0))
 		return -1;
+	if (!best || !(R32(0xc80) >> 22))
+		return 1;
 	apply(d, best);
 	return 0;
 }
@@ -304,11 +308,18 @@ int
 rtl_radio_setup(struct rtl *d, uint8_t bt_opt)
 {
 	unsigned aux = !!(bt_opt & 0x40);
+	int r;
 
 	d->h2c_slot = 0;
 	d->coex_active = 1;
-	if (calibrate(d, (bt_opt & 1) ? 0x280 : 0))
+	d->step = "the radio's calibration";
+	r = calibrate(d, (bt_opt & 1) ? 0x280 : 0);
+	/* Without the correction the image rejection is worse, which costs a
+	 * listener range.  A transmitter would put it on the air: refuse. */
+	if (r < 0 || (r > 0 && d->ssid_len))
 		return -1;
+	d->uncalibrated = r > 0;
+	d->step = "Bluetooth coexistence";
 
 	W8(0x790, 5);
 	W8(0x778, 1);

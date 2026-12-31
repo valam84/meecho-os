@@ -384,6 +384,11 @@ ETCSRC.desktop=	${NETBSDSRCDIR}/minix/rust/desktop.sh
 ETC+=			desktest
 ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
 .endif
+.if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/rdp/rdp)
+RAMDISK_DEFINES+=	-DRAMDISK_RDP=1
+PROGRAMS+=		rdp
+dir.rdp:=	minix/rust/rdp
+.endif
 # The file manager, which is made of crates and may be missing.
 .if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/files/files)
 RAMDISK_DEFINES+=	-DRAMDISK_FILES=1

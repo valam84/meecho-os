@@ -14,7 +14,9 @@ pub mod usage {
     pub const DOWN: u16 = 0x51;
     pub const UP: u16 = 0x52;
     pub const SPACE: u16 = 0x2c;
+    pub const M: u16 = 0x10;
     pub const LEFT_CTRL: u16 = 0xe0;
+    pub const LEFT_GUI: u16 = 0xe3;
     pub const RIGHT_GUI: u16 = 0xe7;
 }
 
@@ -43,6 +45,10 @@ impl KeySet {
     }
 }
 
+fn is_super(key: u16) -> bool {
+    key == usage::LEFT_GUI || key == usage::RIGHT_GUI
+}
+
 #[derive(Default)]
 pub struct Keyboard {
     down: KeySet,
@@ -50,12 +56,17 @@ pub struct Keyboard {
     /// Alt and Shift are down together and nothing else has been pressed:
     /// letting go changes the layout.
     switching: bool,
+    /// Super is down and nothing else has been pressed since.
+    alone: bool,
+    tapped: bool,
 }
 
 impl Keyboard {
     /// False if this tells nothing new: a keyboard that repeats by itself.
     pub fn change(&mut self, key: u16, pressed: bool) -> bool {
+        self.tapped = false;
         if !pressed {
+            self.tapped = std::mem::take(&mut self.alone) && is_super(key);
             if std::mem::take(&mut self.switching) {
                 self.next_layout();
             }
@@ -64,6 +75,7 @@ impl Keyboard {
         if !self.down.insert(key) {
             return false;
         }
+        self.alone = is_super(key) && self.mods() & (mods::ALT | mods::SHIFT | mods::CTRL) == 0;
         self.switching = (usage::LEFT_CTRL..=usage::RIGHT_GUI).contains(&key)
             && self.mods() & (mods::ALT | mods::SHIFT | mods::CTRL | mods::SUPER) == mods::ALT | mods::SHIFT;
         match key {
@@ -72,6 +84,16 @@ impl Keyboard {
             _ => {}
         }
         true
+    }
+
+    /// The key that has just been let go was Super, by itself.
+    pub fn is_tap(&self) -> bool {
+        self.tapped
+    }
+
+    /// The mouse has been used while Super was down.
+    pub fn use_mods(&mut self) {
+        self.alone = false;
     }
 
     pub fn next_layout(&mut self) {
@@ -108,6 +130,24 @@ mod tests {
         k.change(0xe4, true);
         assert_eq!(k.mods(), mods::ALT | mods::CTRL);
         assert!(!k.change(300, true) && !k.change(4, false));
+    }
+
+    #[test]
+    fn super_alone() {
+        let mut k = Keyboard::default();
+        k.change(usage::LEFT_GUI, true);
+        k.change(usage::LEFT_GUI, false);
+        assert!(k.is_tap());
+        k.change(usage::LEFT_GUI, true);
+        k.change(4, true);
+        k.change(4, false);
+        assert!(!k.is_tap());
+        k.change(usage::LEFT_GUI, false);
+        assert!(!k.is_tap());
+        k.change(usage::RIGHT_GUI, true);
+        k.use_mods();
+        k.change(usage::RIGHT_GUI, false);
+        assert!(!k.is_tap());
     }
 
     #[test]

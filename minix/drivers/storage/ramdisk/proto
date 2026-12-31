@@ -93,6 +93,10 @@ d--755 0 0
 		radeon ---755 0 0 radeon
 		radeon_fb ---755 0 0 radeon_fb
 		uds ---755 0 0 uds
+#if RAMDISK_RUST == 1
+		pty ---755 0 0 pty
+		ptyfs ---755 0 0 ptyfs
+#endif
 		xhci ---755 0 0 xhci
 		usb_hub ---755 0 0 usb_hub
 		usb_kbd ---755 0 0 usb_kbd
@@ -127,6 +131,9 @@ d--755 0 0
 			displayd ---755 0 0 displayd
 			windemo ---755 0 0 windemo
 			uidemo ---755 0 0 uidemo
+			shell ---755 0 0 shell
+			term ---755 0 0 term
+			desktop ---755 0 0 etc/desktop
 			desktest ---755 0 0 etc/desktest
 #endif
 #if RAMDISK_FILES == 1

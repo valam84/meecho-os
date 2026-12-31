@@ -36,6 +36,11 @@ impl Queue {
         self.len == 0
     }
 
+    /// How many more events it can hold.
+    pub fn room(&self) -> usize {
+        SLOTS - self.len
+    }
+
     /// The client has not read for so long that an event had to be dropped.
     /// It no longer knows what happened: there is nothing left but to hang up.
     pub fn is_overrun(&self) -> bool {

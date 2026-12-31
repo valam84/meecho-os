@@ -318,6 +318,16 @@ PROGRAMS+=		windemo
 dir.windemo:=	minix/rust/windemo
 PROGRAMS+=		uidemo
 dir.uidemo:=	minix/rust/uidemo
+PROGRAMS+=		shell
+dir.shell:=	minix/rust/shell
+PROGRAMS+=		term
+dir.term:=	minix/rust/term
+PROGRAMS+=		pty
+dir.pty:=	minix/drivers/tty/pty
+PROGRAMS+=		ptyfs
+dir.ptyfs:=	minix/fs/ptyfs
+ETC+=			desktop
+ETCSRC.desktop=	${NETBSDSRCDIR}/minix/rust/desktop.sh
 ETC+=			desktest
 ETCSRC.desktest=	${NETBSDSRCDIR}/minix/rust/desktest.sh
 .endif

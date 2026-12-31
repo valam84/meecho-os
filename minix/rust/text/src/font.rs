@@ -2,6 +2,8 @@
 //! outline.  A file that is broken gives fewer glyphs, never a fault: every
 //! read is checked.
 
+use std::borrow::Cow;
+
 /// Compound glyphs refer to others; a file may do so in a circle.
 const MAX_DEPTH: u32 = 4;
 
@@ -48,7 +50,8 @@ struct Table {
 }
 
 pub struct Font {
-    data: Vec<u8>,
+    /// Borrowed if it is a part of the program.
+    data: Cow<'static, [u8]>,
     glyf: Table,
     loca: Table,
     hmtx: Table,
@@ -64,7 +67,8 @@ pub struct Font {
 
 impl Font {
     /// `None` if this is not a TrueType font with outlines.
-    pub fn parse(data: Vec<u8>) -> Option<Font> {
+    pub fn parse(data: impl Into<Cow<'static, [u8]>>) -> Option<Font> {
+        let data = data.into();
         let b = Bytes(&data);
         let table = |tag: &[u8; 4]| {
             let n = b.u16(4)? as usize;

@@ -56,7 +56,7 @@ static const struct { u32 win; const char *text; } texts[] = {
 	{ 206, "The filename or extension is too long." },
 };
 
-int crt_errno;
+__thread int crt_errno;
 
 u32
 win_error(int e)

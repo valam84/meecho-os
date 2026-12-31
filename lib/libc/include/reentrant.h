@@ -100,7 +100,7 @@
  * is.
  */
 
-#ifndef __minix
+#if !defined(__minix) || defined(_REENTRANT)
 
 #include <pthread.h>
 #include <signal.h>
@@ -133,14 +133,14 @@
 #define	once_t			pthread_once_t
 #define	ONCE_INITIALIZER	PTHREAD_ONCE_INIT
 
-#else /* __minix */
+#else /* __minix && !_REENTRANT */
 
 typedef struct {
 	int pto_done;
 } once_t;
 #define ONCE_INITIALIZER	{ .pto_done = 0 }
 
-#endif /* __minix */
+#endif /* __minix && !_REENTRANT */
 
 #ifdef _REENTRANT
 

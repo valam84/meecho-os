@@ -59,7 +59,7 @@ telldir(DIR *dirp)
 {
 	long rv;
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_lock((mutex_t *)dirp->dd_lock);
 		rv = _telldir_unlocked(dirp);
 		mutex_unlock((mutex_t *)dirp->dd_lock);

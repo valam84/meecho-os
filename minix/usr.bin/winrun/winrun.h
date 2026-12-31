@@ -250,6 +250,9 @@ extern char **win_env;		/* what the program sees, UTF-8 */
 pid_t	spawn(const char *, const char *, char *const *, const int[3],
 	    const char *, int);
 BOOL	reap(struct object *, int);
+W u32 GetFileAttributesW(const wc *);
+W BOOL CreateProcessW(const wc *, wc *, void *, void *, BOOL, u32, void *,
+    const wc *, u8 *, u8 *);
 int	processors(void);
 
 /* k32_con.c */

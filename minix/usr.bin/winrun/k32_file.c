@@ -396,7 +396,7 @@ GetFileAttributesA(const char *name)
 	return get_attributes(name, &st) ? attributes_of(&st) : 0xffffffff;
 }
 
-static W u32
+W u32
 GetFileAttributesW(const wc *name)
 {
 	NARROW(n, name);
@@ -1258,6 +1258,17 @@ find_data(struct finder *f, u32 *out, int wide)
 	return 1;
 }
 
+/* No volume exposes the Windows change journal or directory watches. */
+static W HANDLE
+FindFirstChangeNotificationW(const wc *dir, BOOL subtree, u32 filter)
+{
+	u32 attrs = GetFileAttributesW(dir);
+
+	if (attrs == ~0u)
+		return INVALID;
+	return fail((attrs & 16) ? ERROR_NOT_SUPPORTED : 267), INVALID;
+}
+
 static HANDLE
 find_first(const char *pattern, void *out, int wide)
 {
@@ -1488,7 +1499,7 @@ const struct export file_exports[] = {
 	F(PeekNamedPipe), F(DuplicateHandle), F(SetHandleInformation),
 	F(GetHandleInformation), F(CreateFileMappingA), F(CreateFileMappingW),
 	F(MapViewOfFile), F(MapViewOfFileEx), F(FlushViewOfFile), F(UnmapViewOfFile),
-	F(FindFirstFileA), F(FindFirstFileW), F(FindFirstFileExA),
+	F(FindFirstChangeNotificationW), F(FindFirstFileA), F(FindFirstFileW), F(FindFirstFileExA),
 	F(FindFirstFileExW), F(FindNextFileA), F(FindNextFileW), F(FindClose),
 	F(FindFirstStreamW), F(AreFileApisANSI), F(SetFileApisToOEM),
 	F(LockFile), F(LockFileEx), F(UnlockFileEx),

@@ -287,8 +287,15 @@ erase_now(struct window *w, struct dc *d)
 		w->nc = 0;
 		tell(w, 0x85, 1, 0);
 	}
-	if (w->erase)
+	if (w->erase) {
+		/* Registered dialog procedures may handle WM_ERASEBKGND
+		 * without a class brush or without calling DefDlgProc. */
+		if (w->class->window_extra >= 30 && w->control) {
+			RECT area = client(w);
+			fill_brush(d, &area, sys_brush(15));
+		}
 		w->erase = !tell(w, 0x14, (u64)d->t.h, 0);
+	}
 }
 
 W HANDLE
@@ -656,7 +663,7 @@ default_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		if ((w->style & WS_CHILD) && w->parent != desktop)
 			tell(w->parent, msg, wp, lp);
 		return 0;
-	case 0x55: return 2;				/* WM_NOTIFYFORMAT */
+	case 0x55: return w->wide ? 2 : 1;				/* WM_NOTIFYFORMAT */
 	case 0x132: case 0x133: case 0x134: case 0x135: case 0x136:
 	case 0x137: case 0x138: {			/* WM_CTLCOLOR... */
 		LOCKED;
@@ -876,7 +883,6 @@ tell_all(struct window *w, u32 msg)
 			tell_all(c, msg);
 }
 
-extern W u32 RevokeDragDrop(HANDLE);
 
 static void
 end_tree(struct window *w)
@@ -892,6 +898,8 @@ end_tree(struct window *w)
 	LOCKED;
 	if (w->menu_height)
 		DestroyMenu((HANDLE)w->id);
+	if (w->system_menu)
+		DestroyMenu(w->system_menu);
 	window_gone(w);
 	w->dying = 1;
 	close_surface(w);

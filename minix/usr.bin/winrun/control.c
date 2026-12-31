@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+void make_toolbar(void);
+void make_listview(void);
 
 #define ACCENT	0x0078d7
 #define LOWORD(v)	((int)(u16)(v))
@@ -1323,11 +1325,12 @@ edit_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 
 /* ---- LISTBOX and the non-editable COMBOBOX ---- */
 
-struct item { wc *text; i64 data; };
+struct item { wc *text; i64 data; int selected; };
 struct choices {
 	struct item *items;
 	int count, sel, top, row;
-	int combo, open, height, saved, vertical;
+	int combo, open, height, saved, vertical, multiple;
+	HANDLE edit, images;
 };
 
 static void
@@ -1383,7 +1386,7 @@ insert_item(struct choices *l, int i, const wc *s, int sort)
 	}
 	memcpy(p, s, size);
 	memmove(v + i + 1, v + i, (l->count - i) * sizeof(*v));
-	v[i] = (struct item){ p, 0 };
+	v[i] = (struct item){ p, 0, 0 };
 	l->items = v;
 	l->count++;
 	if (l->sel >= i)
@@ -1445,9 +1448,9 @@ paint_choices(struct window *w, HANDLE dc)
 	for (i = l->top; (!l->combo || l->open) && i < l->count &&
 	    y < r.bottom; i++, y += l->row) {
 		q = (RECT){ 0, y, r.right, y + l->row };
-		if (i == l->sel)
+		if (l->multiple ? l->items[i].selected : i == l->sel)
 			fill(c.d, &q, ACCENT);
-		c.d->s.text = i == l->sel ? 0xffffff : 0;
+		c.d->s.text = (l->multiple ? l->items[i].selected : i == l->sel) ? 0xffffff : 0;
 		q.left += 3;
 		draw_text(c.d, l->items[i].text, -1, &q,
 		    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
@@ -1516,11 +1519,10 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		l = w->control = calloc(1, sizeof(*l));
 		if (!l)
 			return -1;
-		l->combo = !cmpi16(w->class->name, u"ComboBox");
-		if (l->combo && (w->style & 3) != 3)
-			unsupported("CreateWindow: editable COMBOBOX");
-		if (w->style & (l->combo ? 0x30 : 0x2838))
-			unsupported("CreateWindow: owner-drawn or multiple choice list");
+		l->combo = cmpi16(w->class->name, u"ListBox") != 0;
+		l->multiple = !l->combo && (w->style & 0x808);
+		if (w->style & (l->combo ? 0x30 : 0x2030))
+			unsupported("CreateWindow: owner-drawn or virtual list");
 		l->sel = -1;
 		l->row = 18;
 		l->height = MAX(w->r.bottom - w->r.top, 42);
@@ -1528,12 +1530,84 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		if (l->combo) {
 			w->style &= ~(WS_VSCROLL | WS_HSCROLL);
 			w->r.bottom = w->r.top + l->row + 4;
+			if ((w->style & 3) != 3)
+				l->edit = create(0, u"Edit", w->text, WS_CHILD | WS_VISIBLE |
+				    128, 2, 2, MAX(client(w).right - 24, 1), l->row, h,
+				    (HANDLE)1001, NULL, NULL);
 		}
 		return 0;
 	}
 	if (!l)
 		return default_proc(h, msg, wp, lp);
 	combo = l->combo;
+	if (l->edit && (msg == 12 || msg == 13 || msg == 14 || msg == 0x102))
+		return send_to(l->edit, msg, wp, lp);
+	if (l->edit && msg == 5 && window_of(l->edit))
+		set_pos(window_of(l->edit), NULL, 2, 2, MAX(1, client(w).right - 24),
+		    l->row, 0x14);
+	if (l->edit && msg == 0x111 && (HANDLE)lp == l->edit) {
+		if ((wp >> 16) == 0x300)
+			NOTIFY(w, 5);
+		return 0;
+	}
+	if (combo && msg >= 0x401 && msg <= 0x40e) {
+		switch (msg) {
+		case 0x401: case 0x40b: {
+			int mask = FIELD(int, lp, 0);
+			const void *s = FIELD(void *, lp, 16);
+			wc *tmp = NULL;
+
+			if (!(mask & 1) || !s || s == INVALID)
+				s = u"";
+			else if (msg == 0x401)
+				s = tmp = dup16(s);
+			i = insert_item(l, FIELD(i64, lp, 8), s, 0);
+			free(tmp);
+			if (i >= 0 && (mask & 32))
+				l->items[i].data = FIELD(i64, lp, 48);
+			choices_changed(w, l, 0);
+			return i;
+		}
+		case 0x402: {
+			HANDLE old = l->images;
+			l->images = (HANDLE)lp;
+			return (i64)old;
+		}
+		case 0x403: return (i64)l->images;
+		case 0x40c:
+			if (FIELD(i64, lp, 8) == -1 && l->edit && (FIELD(int, lp, 0) & 1))
+				return send_to(l->edit, 12, 0, FIELD(i64, lp, 16));
+			return 0;
+		case 0x406: return (i64)h;
+		case 0x407: return (i64)l->edit;
+		}
+	}
+	if (l->multiple) {
+		switch (msg) {
+		case 0x185:
+			if ((int)lp < -1 || (int)lp >= l->count)
+				return -1;
+			for (n = 0; n < l->count; n++)
+				if ((int)lp < 0 || (int)lp == n)
+					l->items[n].selected = !!wp;
+			invalidate(w, NULL, 0, 0);
+			return 0;
+		case 0x187:
+			return i >= 0 && i < l->count ? l->items[i].selected : -1;
+		case 0x190: case 0x191:
+			result = 0;
+			for (n = 0; n < l->count; n++)
+				if (l->items[n].selected) {
+					if (msg == 0x191) {
+						if (result >= i)
+							break;
+						((int *)lp)[result] = n;
+					}
+					result++;
+				}
+			return result;
+		}
+	}
 	if (combo)
 		msg = list_message(msg);
 	switch (msg) {
@@ -1616,6 +1690,8 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		if (i < -1 || i >= l->count)
 			return -1;
 		result = l->sel = i;
+		if (l->edit)
+			send_to(l->edit, 12, 0, (i64)(i < 0 ? u"" : l->items[i].text));
 		break;
 	case 0x14f: dropdown(w, wp != 0, 0); return 1;
 	case 0x157: return l->open;
@@ -1665,7 +1741,11 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 			return 0;
 		i = MAX(0, MIN(i, l->count - 1));
 choose:
+		if (l->multiple)
+			l->items[i].selected ^= 1;
 		l->sel = i;
+		if (l->edit)
+			send_to(l->edit, 12, 0, (i64)l->items[i].text);
 		choices_changed(w, l, 1);
 		if (combo && !l->open)
 			NOTIFY(w, 9);
@@ -1918,13 +1998,17 @@ make_controls(void)
 	our_class(u"Button", 0x4008, button_proc, NULL, 0);
 	our_class(u"Static", 0x4008, static_proc, NULL, 0);
 	our_class(u"ListBox", 0x4008, choices_proc, NULL, 0);
+	our_class(u"ComboBoxEx32", 0x4008, choices_proc, NULL, 0);
 	our_class(u"ComboBox", 0x4008, choices_proc, NULL, 0);
 	our_class(u"Edit", 0x4008, edit_proc, NULL, 0);
 	our_class(u"#32770", 8, dialog_proc, (HANDLE)16, 32);
 	our_class(u"msctls_statusbar32", 0x4000, status_proc, NULL, 0);
 	our_class(u"msctls_progress32", 0x4000, progress_proc, NULL, 0);
+	our_class(u"SysTreeView32", 0x4008, tree_proc, NULL, 0);
 	our_class(u"ScrollBar", 0x4008, scroll_proc, NULL, 0);
 	make_menu_class();
+	make_toolbar();
+	make_listview();
 }
 
 /* ---- the message box ---- */

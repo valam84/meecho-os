@@ -42,11 +42,14 @@ static const struct export *const shell32_tables[] = { shell32_exports, shlwapi_
 static const struct export *const oleaut32_tables[] = { oleaut32_exports, NULL };
 static const struct export *const ws2_32_tables[] = { ws2_32_exports, NULL };
 static const struct export *const ole32_tables[] = { ole32_exports, NULL };
-static const struct export *const comctl32_tables[] = { comctl32_exports, NULL };
+extern const struct export image_exports[], toolbar_exports[];
+static const struct export *const comctl32_tables[] = { comctl32_exports, image_exports, toolbar_exports, NULL };
 extern const struct export version_exports[];
 extern const struct export comdlg_exports[];
 static const struct export *const comdlg_tables[] = { comdlg_exports, NULL };
 static const struct export *const version_tables[] = { version_exports, NULL };
+extern const struct export theme_exports[];
+static const struct export *const theme_tables[] = { theme_exports, NULL };
 static const struct export *const no_tables[] = { NULL };
 
 /* A name that ends in '*' stands for all that begin so. */
@@ -74,7 +77,7 @@ static const struct {
 	{ "mpr.dll", no_tables },		{ "netapi32.dll", no_tables },
 	{ "setupapi.dll", no_tables },		{ "winspool.drv", no_tables },
 	{ "imm32.dll", no_tables },
-	{ "uxtheme.dll", no_tables },
+	{ "uxtheme.dll", theme_tables },
 	{ "dwmapi.dll", no_tables },
 	{ "cryptui.dll", no_tables },
 	{ "ncrypt.dll", no_tables },

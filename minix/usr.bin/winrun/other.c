@@ -189,7 +189,24 @@ AllocateAndInitializeSid(const u8 *authority, u8 count, u32 a, u32 b,
 }
 static W void *FreeSid(void *sid) { free(sid); return NULL; }
 
+/* No Windows policy store or account privileges. LSA uses NTSTATUS. */
+static W u32
+LsaOpenPolicy(void *system, void *attrs, u32 access, HANDLE *out)
+{
+	if (out)
+		*out = NULL;
+	return 0xc0000022;
+}
+static W u32 LsaClose(HANDLE h) { return 0xc0000008; }
+static W u32 LsaAddAccountRights(HANDLE h, void *sid, void *rights, u32 count)
+{ return 0xc0000008; }
+static W BOOL
+LookupAccountNameW(const wc *sys, const wc *name, void *sid, u32 *n, wc *domain,
+    u32 *room, u32 *use)
+{ return fail(1332); }	/* ERROR_NONE_MAPPED */
+
 const struct export advapi32_exports[] = {
+	F(LsaOpenPolicy), F(LsaClose), F(LsaAddAccountRights), F(LookupAccountNameW),
 	F(AllocateAndInitializeSid), F(FreeSid),
 	F(GetUserNameA), F(GetUserNameW), { "OpenProcessToken", not_supported },
 	{ "AdjustTokenPrivileges", not_supported },
@@ -361,12 +378,13 @@ folder(int which)
 	static __thread char buf[1024];
 
 	switch (which & 0xff) {
-	case 0x05: case 0x28:			/* documents, the profile */
+	case 0: case 0x10: case 0x05: case 0x28:			/* documents, the profile */
 		return home;
 	case 0x1a: case 0x1c:			/* application data */
 		snprintf(buf, sizeof(buf), "%s\\.config",
 		    home != NULL ? home : "C:");
 		return buf;
+	case 0x11: return "C:\\";
 	case 0x24: return "C:\\Windows";
 	case 0x25: return "C:\\Windows\\System32";
 	default: return NULL;
@@ -405,7 +423,166 @@ DragAcceptFiles(HANDLE h, BOOL accept)
 		w->exstyle = (w->exstyle & ~0x10u) | (accept ? 0x10 : 0);
 }
 
+/* One ITEMID with a UTF-16 file-system path and a final zero cb. */
+static W u32
+SHGetSpecialFolderLocation(HANDLE h, int which, u16 **out)
+{
+	const char *path = folder(which);
+	size_t n;
+	u16 *p;
+
+	if (!out)
+		return 0x80070057;
+	*out = NULL;
+	if (!path)
+		return 0x80070002;
+	n = to16(path, strlen(path) + 1, NULL, 0);
+	if (n > 260)
+		return 0x800700ce;
+	if (!(p = w_alloc(2 * (n + 2), 0)))
+		return 0x8007000e;
+	p[0] = 2 * (n + 1);
+	to16(path, strlen(path) + 1, p + 1, n);
+	p[n + 1] = 0;
+	*out = p;
+	return 0;
+}
+
+static W BOOL
+SHGetPathFromIDListW(const u16 *pidl, wc *out)
+{
+	u16 cb;
+
+	if (!pidl || !out || (cb = *pidl) < 4 || cb > 522 || (cb & 1) ||
+	    pidl[cb / 2 - 1] || pidl[cb / 2])
+		return 0;
+	memcpy(out, pidl + 1, cb - 2);
+	return 1;
+}
+
+static W u32
+DragQueryFileW(HANDLE drop, u32 index, wc *out, u32 room)
+{
+	const u8 *data = drop;
+	const void *s;
+	int wide;
+	u32 i;
+	wc *str;
+	size_t n;
+
+	if (!drop)
+		return 0;
+	wide = FIELD(u32, data, 16);
+	s = data + FIELD(u32, data, 0);
+	for (i = 0; (n = wide ? len16(s) : strlen(s)) != 0; i++) {
+		if (i == index) {
+			str = wide ? __UNCONST(s) : dup16(s);
+			n = len16(str);
+			if (out && room) {
+				n = MIN(n, room - 1);
+				memcpy(out, str, 2 * n);
+				out[n] = 0;
+			}
+			if (!wide)
+				free(str);
+			return n;
+		}
+		s = (const u8 *)s + (n + 1) * (wide ? 2 : 1);
+	}
+	return index == ~0u ? i : 0;
+}
+
+static W void DragFinish(HANDLE drop) { w_free(drop); }
+
+static W HANDLE
+ShellExecuteW(HANDLE h, const wc *verb, const wc *file, const wc *args,
+    const wc *dir, int show)
+{
+	u8 si[104] = { 104 }, pi[24] = { 0 };
+	char *app, *params, *line;
+	wc *cmd;
+	BOOL ok;
+
+	if (!file || (verb && *verb && cmpi16(verb, u"open")))
+		return (HANDLE)31;
+	app = dup8(file);
+	params = dup8(args);
+	if (asprintf(&line, "\"%s\"%s%s", app, params ? " " : "", params ? params : "") < 0)
+		die("out of memory");
+	cmd = dup16(line);
+	free(app);
+	free(params);
+	free(line);
+	ok = CreateProcessW(file, cmd, NULL, NULL, 0, 0, NULL, dir, si, pi);
+	free(cmd);
+	if (!ok)
+		return (HANDLE)(u64)(last_error <= 32 ? last_error : 31);
+	close_handle(FIELD(HANDLE, pi, 0));
+	close_handle(FIELD(HANDLE, pi, 8));
+	return (HANDLE)33;
+}
+
+static W u64
+SHGetFileInfoW(const wc *file, u32 attrs, u8 *out, u32 size, u32 flags)
+{
+	static HANDLE lists[2];
+	wc path[260];
+	const wc *base, *s;
+	HANDLE icon, list;
+	int small = flags & 1;
+	int side = small ? 16 : 32;
+	size_t n;
+
+	if (!file || !out || size < 696 || (flags & 0x2000))
+		return 0;
+	if (flags & 8) {
+		if (!SHGetPathFromIDListW(file, path))
+			return 0;
+		file = path;
+	}
+	if (!(flags & 16) && (attrs = GetFileAttributesW(file)) == ~0u)
+		return 0;
+	base = file;
+	for (s = file; *s; s++)
+		if ((*s == '\\' || *s == '/') && s[1])
+			base = s + 1;
+	if (flags & 0x200) {
+		n = MIN(len16(base), 259);
+		memcpy(out + 16, base, n * 2);
+		FIELD(wc, out, 16 + n * 2) = 0;
+	}
+	if (flags & 0x400) {
+		const wc *type = attrs & 16 ? u"File folder" : u"File";
+		memcpy(out + 536, type, (len16(type) + 1) * 2);
+	}
+	if (flags & 0x800)
+		FIELD(u32, out, 12) = 0x40000000 | (attrs & 16 ? 0x20000000 : 0);
+	if (!(flags & 0x4100))
+		return 1;
+	icon = load_icon(NULL, (wc *)32512, side, side, 0x8000);
+	if (!icon)
+		return 0;
+	FIELD(int, out, 8) = 0;
+	if (flags & 0x100)
+		FIELD(HANDLE, out, 0) = CopyIcon(icon);
+	if (!(flags & 0x4000))
+		return 1;
+	{
+		LOCKED;
+		list = lists[small];
+		if (!list) {
+			list = ImageList_Create(side, side, 0x21, 1, 1);
+			if (ImageList_ReplaceIcon(list, -1, icon) < 0)
+				return 0;
+			lists[small] = list;
+		}
+	}
+	return (u64)list;
+}
+
 const struct export shell32_exports[] = {
+	F(SHGetSpecialFolderLocation), F(SHGetPathFromIDListW), F(SHGetFileInfoW),
+	F(DragQueryFileW), F(DragFinish), F(ShellExecuteW),
 	F(DragAcceptFiles),
 	F(CommandLineToArgvW), F(PathIsRelativeA), F(PathIsRelativeW),
 	F(GetUserProfileDirectoryW), F(SHGetFolderPathW), F(SHGetFolderPathA),
@@ -590,9 +767,35 @@ RevokeDragDrop(HANDLE h)
 	return 0;
 }
 
+/* There is no COM class server registered in winrun. */
+static W u32
+CoCreateInstance(const void *cls, HANDLE outer, u32 flags, const void *iid, void **out)
+{
+	if (!out)
+		return 0x80004003;
+	*out = NULL;
+	return 0x80040154;	/* REGDB_E_CLASSNOTREG */
+}
+
 const struct export ole32_exports[] = {
+	F(CoCreateInstance),
 	F(RegisterDragDrop), F(RevokeDragDrop),
 	{ "OleInitialize", CoInitialize }, { "OleUninitialize", CoUninitialize },
 	F(CoTaskMemAlloc), F(CoTaskMemFree),
 	F(CoInitialize), F(CoInitializeEx), F(CoUninitialize), END
+};
+
+/* The desktop has no Windows theme manager. */
+static W HANDLE OpenThemeData(HANDLE w, const wc *cls)
+{ return fail(ERROR_NOT_SUPPORTED), NULL; }
+static W BOOL IsThemeActive(void) { return 0; }
+static W BOOL IsAppThemed(void) { return 0; }
+static W u32 CloseThemeData(HANDLE h) { return 0x80070006; }
+static W u32 SetWindowTheme(HANDLE w, const wc *sub, const wc *id)
+{ return 0x80070490; }	/* HRESULT_FROM_WIN32(ERROR_NOT_FOUND) */
+const struct export theme_exports[] = {
+	F(OpenThemeData), F(IsThemeActive), F(IsAppThemed), F(CloseThemeData),
+	F(SetWindowTheme), { "DrawThemeBackground", CloseThemeData },
+	{ "DrawThemeText", CloseThemeData }, { "GetThemeColor", CloseThemeData },
+	{ "GetThemePartSize", CloseThemeData }, END
 };

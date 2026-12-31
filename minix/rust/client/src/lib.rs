@@ -1,6 +1,7 @@
 //! A program's side of the display protocol: the connection, and buffers to
 //! draw into.  What is drawn, and with what, is the program's own business.
 
+mod clip;
 mod shell;
 
 pub use meecho_display_proto::{button, mods, state, Action, Event, Fault, Role, NOTCH, SUBPIXEL};
@@ -62,6 +63,7 @@ pub struct Display {
     shell: bool,
     windows: Vec<u32>,
     next_buffer: u32,
+    clip: clip::Clip,
 }
 
 fn dial() -> io::Result<UnixStream> {
@@ -106,6 +108,7 @@ impl Display {
             shell: false,
             windows: Vec::new(),
             next_buffer: 0,
+            clip: clip::Clip::default(),
         };
         d.greet()?;
         Ok(d)
@@ -139,6 +142,7 @@ impl Display {
             | Request::NextLayout
             | Request::Quit
             | Request::Tell { .. } => 2,
+            Request::Copy { .. } | Request::Paste { .. } => 4,
             _ => 0,
         };
         if self.minor < since {
@@ -192,6 +196,7 @@ impl Display {
     fn renew(&mut self) -> io::Result<()> {
         self.stream = dial()?;
         (self.at, self.have) = (0, 0);
+        self.clip.renew();
         self.greet()?;
         if self.shell {
             self.put(Request::Shell, None)?;
@@ -383,6 +388,9 @@ impl Display {
                     self.send(Request::Pong { serial }, None)?;
                     continue;
                 }
+                // Too late: nobody waits for it any more.
+                Event::Pasted { .. } => continue,
+                Event::Clip { version } => self.clip.news(version),
                 Event::Resize { surface, serial, .. } => {
                     if let Some(s) = self.surface(surface) {
                         s.resize = serial;

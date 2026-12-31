@@ -98,12 +98,8 @@ fn is_gone(e: &io::Error) -> bool {
 
 impl Display {
     pub fn connect() -> io::Result<Display> {
-        Self::from_stream(dial()?)
-    }
-
-    fn from_stream(stream: UnixStream) -> io::Result<Display> {
         let mut d = Display {
-            stream,
+            stream: dial()?,
             screen: Screen { width: 0, height: 0, refresh: 0, scale: 0 },
             minor: 0,
             buf: [0; SIZE * 64],
@@ -141,8 +137,7 @@ impl Display {
         self.screen
     }
 
-    /// Send, to this server and no other.
-    fn put(&self, r: Request, fd: Option<BorrowedFd>) -> io::Result<()> {
+    fn wire_for(minor: u32, r: Request) -> Option<proto::Wire> {
         // A smaller server does not know what came later.
         let since = match r {
             Request::Title { .. } | Request::Limits { .. } | Request::Pong { .. } => 1,
@@ -158,10 +153,12 @@ impl Display {
             Request::SetCursor { .. } => 7,
             _ => 0,
         };
-        if self.minor < since {
-            return Ok(());
-        }
-        let w = r.encode();
+        (minor >= since).then(|| r.encode())
+    }
+
+    /// Send, to this server and no other.
+    fn put(&self, r: Request, fd: Option<BorrowedFd>) -> io::Result<()> {
+        let Some(w) = Self::wire_for(self.minor, r) else { return Ok(()) };
         let mut sent = socket::send(&self.stream, &w, fd)?;
         while sent < w.len() {
             sent += socket::send(&self.stream, &w[sent..], None)?;
@@ -556,31 +553,22 @@ impl Buffer {
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
-    use std::io::{Read, Write};
 
+    // The socket ABI is the guest's. Exercise the outgoing wire before sendmsg.
     #[test]
     fn no_cursor_request_to_an_older_display() {
-        for minor in [3, 6, 7] {
-            let (stream, mut server) = UnixStream::pair().unwrap();
-            let welcome = Event::Welcome {
-                major: 1, minor, width: 800, height: 600, refresh: 0, scale: 100,
-            };
-            server.write_all(&welcome.encode()).unwrap();
-            let mut d = Display::from_stream(stream).unwrap();
-            d.create_surface(1, 80, 60).unwrap();
-            d.set_cursor(1, Cursor::Text).unwrap();
-            d.destroy_surface(1).unwrap();
-            let mut next = || {
-                let mut buf = [0; SIZE];
-                server.read_exact(&mut buf).unwrap();
-                Request::decode(&buf).unwrap()
-            };
-            assert!(matches!(next(), Request::Hello { .. }));
-            assert!(matches!(next(), Request::CreateSurface { .. }));
+        let create = Request::CreateSurface { surface: 1, width: 80, height: 60 };
+        let cursor = Request::SetCursor { surface: 1, shape: Cursor::Text };
+        let destroy = Request::DestroySurface { surface: 1 };
+        for minor in [0, 3, 6, 7, 8] {
+            let sent: Vec<_> = [create, cursor, destroy].into_iter()
+                .filter_map(|r| Display::wire_for(minor, r))
+                .map(|wire| Request::decode(&wire).unwrap()).collect();
             if minor >= 7 {
-                assert_eq!(next(), Request::SetCursor { surface: 1, shape: Cursor::Text });
+                assert_eq!(sent, [create, cursor, destroy]);
+            } else {
+                assert_eq!(sent, [create, destroy]);
             }
-            assert_eq!(next(), Request::DestroySurface { surface: 1 });
         }
     }
 }

@@ -53,7 +53,9 @@ def steps(m):
 	m.shot("panel")
 	yield "the panel"
 
-	field = 210, h - 436
+	# The menu is a line taller where the remote desktop is installed.
+	more = 54 * os.path.exists(os.path.join(display.suite.OBJ, "minix/rust/rdp/rdp"))
+	field = 210, h - 436 - more
 	m.key("meta_l")
 	m.until("no menu", is_(*field))
 	time.sleep(.5)
@@ -68,7 +70,7 @@ def steps(m):
 
 	click(5, h - 3)
 	m.until("no menu", is_(*field))
-	click(60, h - 340)		# the first: the terminal
+	click(60, h - 340 - more)		# the first: the terminal
 	m.until("no terminal", is_(*button(1)))
 	m.type("ls -l /\n")
 	time.sleep(1.5)

@@ -249,31 +249,10 @@ static W char *CharPrevA(const char *start, const char *s)
 static W BOOL same_text(const char *from, char *to)
 { strcpy(to, from); return 1; }
 
-/* No windows yet: a message box is lines on the error output. */
-static W int
-MessageBoxA(HANDLE owner, const char *text, const char *title, u32 type)
-{
-	fprintf(stderr, "%s: %s\n", title != NULL ? title : "Error", text);
-	return 1;
-}
-
-static W int
-MessageBoxW(HANDLE owner, const wc *text, const wc *title, u32 type)
-{
-	char *x = dup8(text), *t = dup8(title);
-
-	MessageBoxA(owner, x, t, type);
-	free(x);
-	free(t);
-	return 1;
-}
-static W BOOL none(void) { return 0; }
 
 const struct export user32_exports[] = {
 	F(wsprintfA), F(CharUpperW), F(CharLowerW), F(CharNextA), F(CharPrevA),
 	F(CharPrevExA), { "CharToOemA", same_text }, { "OemToCharA", same_text },
-	F(MessageBoxA), F(MessageBoxW), { "PeekMessageA", none },
-	{ "PeekMessageW", none },
 	END
 };
 

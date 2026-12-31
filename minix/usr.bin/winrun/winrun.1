@@ -1,9 +1,9 @@
-.Dd December 30, 2026
+.Dd December 31, 2026
 .Dt WINRUN 1
 .Os
 .Sh NAME
 .Nm winrun
-.Nd run a Windows console program
+.Nd run a Windows console or graphical program
 .Sh SYNOPSIS
 .Nm
 .Op Fl t
@@ -26,10 +26,24 @@ The program sees the root directory as
 and finds files whatever the case of the letters in their names.
 Libraries of its own are looked for beside it.
 .Pp
+To run a program that shows windows, start
+.Cm desktop
+and run the program from its terminal.
+Each top-level window has its own surface on the display server.
+Buttons, labels and edit controls are drawn inside it.
+Without a display server, a message box writes to standard error.
+.Pp
 The options are as follows:
 .Bl -tag -width Ds
 .It Fl t
 Say on standard error what is loaded and what is asked of the system.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width MEECHO_DISPLAY
+.It Ev MEECHO_DISPLAY
+Path to the display server socket.
+The default is
+.Pa /var/run/display .
 .El
 .Sh EXIT STATUS
 The low eight bits of the program's own status, or 255 if they are zero and
@@ -38,5 +52,9 @@ the status is not.
 exits 126 if the file cannot be loaded, and 127 if the program calls a function
 that is not there; the message names it.
 .Sh BUGS
-There are no exceptions, no sockets and no windows.
+Structured exception handling and Windows sockets are unavailable.
+The clipboard is local to the process.
+Window sizes are in pixels and do not follow desktop scale changes.
+Resource dialogs, menus, list boxes, combo boxes, scroll bars and
+application icon drawing are not implemented.
 Set-user-ID bits of a Windows program have no effect.

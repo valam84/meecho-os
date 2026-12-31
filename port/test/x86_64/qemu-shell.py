@@ -144,6 +144,7 @@ def main():
 	a = a.parse_args()
 
 	if a.s:
+		a.s = os.path.abspath(a.s)  # make_image changes the current directory
 		os.makedirs(a.s, exist_ok=True)
 	if not a.k:
 		display.make_disk()

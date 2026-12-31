@@ -1,10 +1,10 @@
 /*
- * winrun: runs a 64-bit Windows console program as an ordinary process.
+ * winrun: runs a 64-bit Windows program as an ordinary process.
  *
  * VFS hands a file that starts with "MZ" to this program the way it hands a
  * script to its interpreter.  winrun puts the PE image and the DLLs that lie
  * beside it into its own memory and gives the program MEECHO's own versions
- * of the system DLLs: the tables of the k32_*.c, crt.c, stdio.c, math.c and other.c files.
+ * of the system DLLs listed in pe.c.
  * A thread of the program is one of the system's (thread.c).
  * The code runs on the processor directly; nothing is emulated, and the
  * kernel knows nothing of Windows but the GS register.
@@ -100,6 +100,7 @@ struct thread {
 	HANDLE closes_itself;	/* _beginthread(): at the end */
 	u8 *tls[MAX_TLS];	/* a block for each module that has one */
 	void *fls[64];
+	struct queue *queue;	/* msg.c: its messages */
 };
 extern struct thread *threads, the_first;
 extern __thread struct thread *me;
@@ -126,6 +127,9 @@ W void	LeaveCriticalSection(u8 *);
 #define FOREVER	0xffffffff
 
 /* k32_sync.c */
+HANDLE	make_event(void);
+void	ring_event(HANDLE, int);
+W u32	WaitForMultipleObjects(u32, const HANDLE *, BOOL, u32);
 void	wait_resumed(struct object *);
 void	thread_ended(struct object *, u32, u32);
 
@@ -231,6 +235,7 @@ void	find_close(struct finder *);
 
 /* k32_proc.c */
 extern char *command_line;	/* UTF-8 */
+extern wc *command_line16;
 void	set_command_line(int, char **);
 char	**split_command_line(const char *, int *);
 void	set_environment(char **);

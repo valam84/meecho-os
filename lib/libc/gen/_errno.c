@@ -52,7 +52,7 @@ extern int errno;
 int *
 __errno(void)
 {
-#ifdef _REENTRANT
+#if defined(_REENTRANT) && !defined(LWP_ERRNO)
 	if (__isthreaded == 0)
 		return &errno;
 

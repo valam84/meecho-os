@@ -71,7 +71,12 @@ fclose(FILE *fp)
 	FREELB(fp);
 	FUNLOCKFILE(fp);
 	fp->_file = -1;
-	fp->_flags = 0;		/* Release this FILE for reuse. */
 	fp->_r = fp->_w = 0;	/* Mess up if reaccessed. */
+#if defined(__minix) && defined(_REENTRANT)
+	/* Another thread's fopen() may have it from here on: nothing after. */
+	__atomic_store_n(&fp->_flags, 0, __ATOMIC_RELEASE);
+#else
+	fp->_flags = 0;		/* Release this FILE for reuse. */
+#endif
 	return r;
 }

@@ -511,7 +511,16 @@ arc4random_prng_addrandom(struct arc4random_prng *prng, const void *data,
 	prng->arc4_seeded = true;
 }
 
-#ifdef _REENTRANT
+/*
+ * MEECHO has no minherit(2), and so no memory that a fork empties: a state per
+ * thread would go on in the child where it was in the parent.  There is one
+ * state under a lock instead, which the fork handlers below forget.
+ */
+#if defined(_REENTRANT) && !defined(__minix)
+#define PRNG_PER_THREAD
+#endif
+
+#ifdef PRNG_PER_THREAD
 static struct arc4random_prng *
 arc4random_prng_create(void)
 {
@@ -531,7 +540,7 @@ fail0:	return NULL;
 }
 #endif
 
-#ifdef _REENTRANT
+#ifdef PRNG_PER_THREAD
 static void
 arc4random_prng_destroy(struct arc4random_prng *prng)
 {
@@ -547,6 +556,8 @@ arc4random_prng_destroy(struct arc4random_prng *prng)
 static struct arc4random_global {
 #ifdef _REENTRANT
 	mutex_t			lock;
+#endif
+#ifdef PRNG_PER_THREAD
 	thread_key_t		thread_key;
 #endif
 	struct arc4random_prng	prng;
@@ -581,7 +592,7 @@ arc4random_atfork_child(void)
 	mutex_unlock(&arc4random_global.lock);
 }
 
-#ifdef _REENTRANT
+#ifdef PRNG_PER_THREAD
 static void
 arc4random_tsd_destructor(void *p)
 {
@@ -599,13 +610,13 @@ arc4random_initialize(void)
 	if (!arc4random_global.initialized) {
 		if (crypto_core_selftest() != 0)
 			abort();
-#if !defined(__minix)
+#if !defined(__minix) || defined(_REENTRANT)
 		if (pthread_atfork(&arc4random_atfork_prepare,
 			&arc4random_atfork_parent, &arc4random_atfork_child)
 		    != 0)
 			abort();
-#endif /* !defined(__minix) */
-#ifdef _REENTRANT
+#endif /* !defined(__minix) || defined(_REENTRANT) */
+#ifdef PRNG_PER_THREAD
 		if (thr_keycreate(&arc4random_global.thread_key,
 			&arc4random_tsd_destructor) != 0)
 			abort();
@@ -624,7 +635,7 @@ arc4random_prng_get(void)
 	if (__predict_false(!arc4random_global.initialized))
 		arc4random_initialize();
 
-#ifdef _REENTRANT
+#ifdef PRNG_PER_THREAD
 	/* Get or create the per-thread PRNG state.  */
 	prng = thr_getspecific(arc4random_global.thread_key);
 	if (__predict_false(prng == NULL)) {

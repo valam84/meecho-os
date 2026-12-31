@@ -95,7 +95,7 @@ readdir(DIR *dirp)
 	struct dirent	*dp;
 
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_lock((mutex_t *)dirp->dd_lock);
 		dp = _readdir_unlocked(dirp, 1);
 		mutex_unlock((mutex_t *)dirp->dd_lock);
@@ -115,7 +115,7 @@ readdir_r(DIR *dirp, struct dirent *entry, struct dirent **result)
 	saved_errno = errno;
 	errno = 0;
 #ifdef _REENTRANT
-	if (__isthreaded) {
+	if (dirp->dd_lock != NULL) {
 		mutex_lock((mutex_t *)dirp->dd_lock);
 		if ((dp = _readdir_unlocked(dirp, 1)) != NULL)
 			memcpy(entry, dp, (size_t)_DIRENT_SIZE(dp));

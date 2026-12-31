@@ -210,6 +210,11 @@ impl Screen {
     }
 
     fn obey(&mut self) -> io::Result<()> {
+        if self.shell.orders.is_empty() {
+            return Ok(());
+        }
+        // The menu goes first: to start a program takes its time.
+        self.arrange()?;
         for o in std::mem::take(&mut self.shell.orders) {
             let (name, r) = match o {
                 Order::Act(window, action) => {

@@ -61,7 +61,11 @@ DefinitionBlock ("", "SSDT", 2, "MEECHO", "LAPTOP", 1)
 		Device (LID0)
 		{
 			Name (_HID, EisaId ("PNP0C0D"))
-			Method (_LID) { Return (LIDO) }
+			/* 2: a firmware that does not come back */
+			Method (_LID) {
+				While (LIDO == 2) { Sleep (1000) }
+				Return (LIDO)
+			}
 		}
 	}
 

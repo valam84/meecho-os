@@ -37,6 +37,15 @@ void arch_fb_release(int minor);
 void arch_fb_tick(int minor);
 
 /*
+ * An interrupt the arch part asked for (sys_irqsetpolicy); it enables the line
+ * again itself.
+ */
+void arch_fb_intr(int minor, unsigned int mask);
+
+/* The driver is told to go: hardware as whoever comes next expects it. */
+void arch_fb_exit(int minor);
+
+/*
  * After read(2) has copied bytes pos..pos+size-1 of the frame to the
  * reader: whatever the display controller lays over the frame by itself
  * (on AArch64, the cursor) is copied over them as well, so that a read

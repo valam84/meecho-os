@@ -10,6 +10,10 @@ report)	args="flip=0" ;;
 esac
 
 printf '\033[H\033[J'
+if [ -e /proc/service/radeon_fb ]
+then	echo "gputest: the card has the screen; first: screen fw"
+	exit 1
+fi
 [ -e /proc/service/pci ] || minix-service up /service/pci -dev /dev/pci
 minix-service -f up /service/radeon -args "$args" 2>/dev/null
 while [ -e /proc/service/radeon ]

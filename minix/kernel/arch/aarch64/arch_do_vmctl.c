@@ -30,6 +30,10 @@ set_ttbr(struct proc *p, phys_bytes ttbr, u64_t *v)
 {
 	unsigned asid = 0;
 
+	/* A new address space under running threads would leave them in the
+	 * old one; exec waits until there are none. */
+	assert(p->p_owner == NULL && p->p_nextthread == NULL);
+
 	if (pg_asids_usable()) {
 		/*
 		 * The tag is the process slot plus one. It needs no allocator

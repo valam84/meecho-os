@@ -29,7 +29,8 @@
 #include "mproc.h"
 
 /* A process that counts for job control: alive, and not exiting. */
-#define LIVE(rmp) (((rmp)->mp_flags & (IN_USE | EXITING)) == IN_USE)
+#define LIVE(rmp) \
+	(((rmp)->mp_flags & (IN_USE | EXITING | LWP_THREAD)) == IN_USE)
 
 /*===========================================================================*
  *				session_leader				     *
@@ -179,8 +180,8 @@ do_jobctl(void)
       op == JOBCTL_GETFG) {
 	if (pm_isokendpt(m_in.m_lsys_pm_jobctl.endpt, &slot) != OK)
 		return(ESRCH);
-	rmp = &mproc[slot];
-	if (!LIVE(rmp))
+	rmp = &mproc[slot];		/* a thread is as good as any */
+	if (LWP_GONE(rmp))
 		return(ESRCH);
   }
   lmp = session_leader(sid);

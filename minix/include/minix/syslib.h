@@ -33,6 +33,8 @@ int sys_exec(endpoint_t proc_ep, vir_bytes stack_ptr, vir_bytes progname,
 	vir_bytes pc, vir_bytes ps_str);
 int sys_fork(endpoint_t parent, endpoint_t child, endpoint_t *, 
 	u32_t vm, vir_bytes *);
+int sys_thread(endpoint_t ep, int slot, vir_bytes pc, vir_bytes sp,
+	vir_bytes arg, vir_bytes tls, endpoint_t *thread_ep);
 int sys_clear(endpoint_t proc_ep);
 int sys_exit(void);
 int sys_trace(int req, endpoint_t proc_ep, long addr, long *data_p);

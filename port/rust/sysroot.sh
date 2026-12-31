@@ -63,6 +63,7 @@ cat > "$OUT/build/Cargo.toml" <<-EOF
 EOF
 echo '#![no_std]' > "$OUT/build/src/lib.rs"
 cd "$OUT/build"
+unset CARGO_TARGET_DIR		# the caller's (build-rust.sh), not ours
 # Cargo's own way to say where the library's sources are.
 __CARGO_TESTS_ONLY_SRC_ROOT=$OUT/src/library \
     cargo build --release --offline -Z json-target-spec \

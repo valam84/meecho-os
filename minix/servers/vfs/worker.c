@@ -286,6 +286,9 @@ static void *worker_main(void *arg)
 	if (fp->fp_pid != PID_FREE)
 		sdev_finish_pending(fp);
 
+	/* Whatever descriptors the call picked are in use or free by now. */
+	memset(self->w_fds, 0, sizeof(self->w_fds));
+
 	/* Perform cleanup actions. */
 	thread_cleanup();
 
@@ -445,6 +448,51 @@ void worker_start(struct fproc *rfp, void (*func)(void), message *m_ptr,
    */
   if (!is_pending && !is_active)
 	worker_try_activate(rfp, use_spare);
+}
+
+/*===========================================================================*
+ *				worker_claim_fd				     *
+ *===========================================================================*/
+void worker_claim_fd(struct fpshare *sh, int fd)
+{
+/* The current call is going to use this free descriptor, once it has done what
+ * may take a while.  Have no other thread of the process given the same one in
+ * the meantime.  There is nothing to undo: a claim ends with the call.
+ */
+  int i;
+
+  if (self == NULL) return;
+
+  for (i = 0; i < WORKER_FDS; i++) {
+	if (self->w_fds[i].sh == NULL ||
+	    self->w_fds[i].sh->sh_filp[self->w_fds[i].fd] != NULL)
+		break;		/* unused, or filled in since */
+  }
+  if (i == WORKER_FDS) {
+	printf("VFS: call %x picks too many descriptors\n", job_call_nr);
+	i = 0;
+  }
+  self->w_fds[i].sh = sh;
+  self->w_fds[i].fd = fd;
+}
+
+/*===========================================================================*
+ *				worker_fd_claimed			     *
+ *===========================================================================*/
+int worker_fd_claimed(struct fpshare *sh, int fd)
+{
+/* Has a call that is still going on picked this descriptor? */
+  int i, j;
+
+  for (i = 0; i < NR_WTHREADS; i++) {
+	if (workers[i].w_fp == NULL) continue;
+	for (j = 0; j < WORKER_FDS; j++)
+		if (workers[i].w_fds[j].sh == sh &&
+		    workers[i].w_fds[j].fd == fd)
+			return TRUE;
+  }
+
+  return FALSE;
 }
 
 /*===========================================================================*

@@ -68,6 +68,11 @@ SANITYCHECK(SCL_FUNCTIONS);
 		printf("VM: bogus endpoint VM_EXIT %d\n", msg->VME_ENDPOINT);
 		return EINVAL;
 	}
+	if(vmproc[_ENDPOINT_P(msg->VME_ENDPOINT)].vm_flags & VMF_THREAD) {
+		/* A thread takes nothing with it but its slot. */
+		vmproc[_ENDPOINT_P(msg->VME_ENDPOINT)].vm_flags = 0;
+		return OK;
+	}
 	vmp = &vmproc[proc];
 
 	if(!(vmp->vm_flags & VMF_EXITING)) {
@@ -107,6 +112,8 @@ int do_willexit(message *msg)
 			msg->VMWE_ENDPOINT);
 		return EINVAL;
 	}
+	if(vmproc[_ENDPOINT_P(msg->VMWE_ENDPOINT)].vm_flags & VMF_THREAD)
+		return OK;
 	vmp = &vmproc[proc];
 
 	vmp->vm_flags |= VMF_EXITING;

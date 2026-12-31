@@ -644,14 +644,32 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
   fproc[childno] = fproc[parentno];
   fproc[childno].fp_lock = c_fp_lock;
 
-  /* Increase the counters in the 'filp' table. */
+  /* The child has files of its own, whichever thread of the parent forked. */
   cp = &fproc[childno];
+  cp->fp_own = *fproc[parentno].fp_sh;
+  cp->fp_sh = &cp->fp_own;
+  cp->fp_own.sh_refs = 1;
+  cp->fp_start = NULL;
+  cp->fp_held = NULL;
+
+  /* Increase the counters in the 'filp' table. */
 #if !defined(NDEBUG)
   pp = &fproc[parentno];
 #endif /* !defined(NDEBUG) */
 
-  for (i = 0; i < OPEN_MAX; i++)
-	if (cp->fp_filp[i] != NULL) cp->fp_filp[i]->filp_count++;
+  for (i = 0; i < OPEN_MAX; i++) {
+	if (cp->fp_filp[i] == NULL) continue;
+
+	/* Another thread of the parent is still opening this one.  It may yet
+	 * fail, and takes the filp back then without looking at the count.
+	 */
+	if (worker_fd_claimed(fproc[parentno].fp_sh, i)) {
+		cp->fp_filp[i] = NULL;
+		FD_CLR(i, &cp->fp_cloexec_set);
+		continue;
+	}
+	cp->fp_filp[i]->filp_count++;
+  }
 
   /* Fill in new process and endpoint id. */
   cp->fp_pid = cpid;
@@ -664,10 +682,49 @@ void pm_fork(endpoint_t pproc, endpoint_t cproc, pid_t cpid)
 
   /* A child is not a process leader, not being revived, etc. */
   cp->fp_flags = FP_NOFLAGS;
+  cp->fp_sesldr = FALSE;
 
   /* Record the fact that both root and working dir have another user. */
   if (cp->fp_rd) dup_vnode(cp->fp_rd);
   if (cp->fp_wd) dup_vnode(cp->fp_wd);
+}
+
+/*===========================================================================*
+ *				pm_thread				     *
+ *===========================================================================*/
+void pm_thread(endpoint_t creator, endpoint_t thread)
+{
+/* A process gets another thread.  It is given a slot of its own and shares all
+ * that is in 'fpshare' with the thread that made it.
+ */
+  struct fproc *cp, *tp;
+  int slot, tslot;
+
+  okendpt(creator, &slot);
+  cp = &fproc[slot];
+
+  tslot = _ENDPOINT_P(thread);
+  if (tslot < 0 || tslot >= NR_PROCS)
+	panic("VFS: bogus endpoint for thread: %d", thread);
+  tp = &fproc[tslot];
+  if (tp->fp_pid != PID_FREE)
+	panic("VFS: thread on top of in-use slot: %d", tslot);
+
+  assert(tp->fp_worker == NULL);
+  assert(tp->fp_func == NULL);
+
+  memset(&tp->fp_own, 0, sizeof(tp->fp_own));
+  tp->fp_sh = cp->fp_sh;
+  tp->fp_sh->sh_refs++;
+  tp->fp_start = NULL;
+  tp->fp_held = NULL;
+
+  /* The process ID is that of the process: record locks go by it. */
+  tp->fp_pid = cp->fp_pid;
+  tp->fp_endpoint = thread;
+  tp->fp_flags = FP_NOFLAGS;
+  tp->fp_blocked_on = FP_BLOCKED_ON_NONE;
+  strlcpy(tp->fp_name, cp->fp_name, sizeof(tp->fp_name));
 }
 
 /*===========================================================================*
@@ -687,14 +744,17 @@ static void free_proc(int flags)
   if (fp_is_blocked(fp))
 	unpause();
 
-  /* Loop on file descriptors, closing any that are open. */
-  for (i = 0; i < OPEN_MAX; i++) {
-	(void) close_fd(fp, i, FALSE /*may_suspend*/);
-  }
+  /* The files are those of the process, and go with its main thread. */
+  if (!fp_is_thread(fp)) {
+	/* Loop on file descriptors, closing any that are open. */
+	for (i = 0; i < OPEN_MAX; i++) {
+		(void) close_fd(fp, i, FALSE /*may_suspend*/);
+	}
 
-  /* Release root and working directories. */
-  if (fp->fp_rd) { put_vnode(fp->fp_rd); fp->fp_rd = NULL; }
-  if (fp->fp_wd) { put_vnode(fp->fp_wd); fp->fp_wd = NULL; }
+	/* Release root and working directories. */
+	if (fp->fp_rd) { put_vnode(fp->fp_rd); fp->fp_rd = NULL; }
+	if (fp->fp_wd) { put_vnode(fp->fp_wd); fp->fp_wd = NULL; }
+  }
 
   /* The rest of these actions is only done when processes actually exit. */
   if (!(flags & FP_EXITING)) return;
@@ -717,10 +777,10 @@ static void free_proc(int flags)
   /* If a session leader exits and it has a controlling tty, then revoke
    * access to its controlling tty from all other processes using it.
    */
-  if ((fp->fp_flags & FP_SESLDR) && fp->fp_tty != 0) {
+  if (!fp_is_thread(fp) && fp->fp_sesldr && fp->fp_tty != 0) {
       dev = fp->fp_tty;
       for (rfp = &fproc[0]; rfp < &fproc[NR_PROCS]; rfp++) {
-	  if(rfp->fp_pid == PID_FREE) continue;
+	  if(rfp->fp_pid == PID_FREE || fp_is_thread(rfp)) continue;
           if (rfp->fp_tty == dev) rfp->fp_tty = 0;
 
           for (i = 0; i < OPEN_MAX; i++) {
@@ -758,6 +818,19 @@ static void free_proc(int flags)
           }
       }
   }
+
+  /* A thread leaves its process here.  PM has the main thread go last. */
+  if (!fp_is_thread(fp) && fp->fp_own.sh_refs != 1)
+	panic("VFS: process %d exits with %d threads left", fp->fp_pid,
+	    fp->fp_own.sh_refs - 1);
+  fp->fp_sh->sh_refs--;
+  fp->fp_sh = &fp->fp_own;
+
+  /* A process that another thread of it ended may have sent us a request just
+   * before, which is only received now, while its worker is busy with the exit.
+   * Nobody waits for the answer, and the next user of the slot must not find it.
+   */
+  fp->fp_func = NULL;
 
   /* Exit done. Mark slot as free. */
   fp->fp_endpoint = NONE;
@@ -845,7 +918,7 @@ void pm_setsid(endpoint_t proc_e)
   /* Make the process a session leader with no controlling tty. */
   okendpt(proc_e, &slot);
   rfp = &fproc[slot];
-  rfp->fp_flags |= FP_SESLDR;
+  rfp->fp_sesldr = TRUE;
   rfp->fp_tty = 0;
 }
 

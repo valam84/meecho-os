@@ -49,6 +49,8 @@ pub enum Order {
     Act(u32, Action),
     Layout,
     Scale(Scale),
+    /// Seconds.
+    Rest(u32),
     Start(apps::App),
     /// A command, in a terminal.
     Run(String),
@@ -77,6 +79,8 @@ pub struct Shell {
     /// The screen in pixels, and what it is drawn in.
     pub screen: (i32, i32),
     pub scale: Scale,
+    /// Dark after so many seconds, 0: never.
+    pub rest: u32,
     pub switch: Option<switcher::Switch>,
     pub orders: Vec<Order>,
     /// All pictures may be out of date.
@@ -337,8 +341,10 @@ mod tests {
     fn the_size_is_chosen_with_the_mouse_and_with_keys() {
         let (mut s, mut ui, part) = (shell(), Ui::default(), Part::Popup(Open::Size));
         s.toggle(Open::Size, NOW);
-        click(&mut s, part, &mut ui, 210, 80, 1);
-        assert_eq!(s.orders, [Order::Scale(Scale::Larger)]);
+        click(&mut s, part, &mut ui, 210, 88, 1);
+        click(&mut s, part, &mut ui, 60, 216, 1);
+        click(&mut s, part, &mut ui, 300, 216, 1);  // as it is
+        assert_eq!(s.orders, [Order::Scale(Scale::Larger), Order::Rest(300)]);
         // It stays open: the user looks and may choose again.
         assert_eq!(s.open, Some(Open::Size));
         s.orders.clear();
@@ -355,7 +361,7 @@ mod tests {
         // Nor what the screen has no room for.
         (s.screen, s.scale) = ((1024, 768), Scale::Larger);
         s.step_size(true);
-        click(&mut s, part, &mut ui, 300, 80, 1);
+        click(&mut s, part, &mut ui, 300, 88, 1);
         assert_eq!(s.orders, []);
     }
 

@@ -20,6 +20,7 @@ spec.loader.exec_module(shell)
 edit, click = tray.edit, tray.click
 
 SIZES = 100, 125, 150, 200
+ROW = 191			# of the sizes, from the bottom, in points
 
 
 def steps(m):
@@ -39,11 +40,11 @@ def steps(m):
 
 	def chosen(percent):		# its place in the list is marked
 		i = SIZES.index(percent)
-		return m.color(*at(percent, 348 - 16 - 77 * i - 8, 135)) == edit.ACCENT
+		return m.color(*at(percent, 348 - 16 - 77 * i - 8, ROW)) == edit.ACCENT
 
 	def choose(old, new):
 		i = SIZES.index(new)
-		click(m, at(old, 348 - 16 - 77 * i - 38, 135), (w, h))
+		click(m, at(old, 348 - 16 - 77 * i - 38, ROW), (w, h))
 		m.until("not %d %%" % new, lambda: panel(new) and chosen(new))
 		time.sleep(1)
 		m.shot("choice-%d" % new)

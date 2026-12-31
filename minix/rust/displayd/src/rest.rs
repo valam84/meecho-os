@@ -5,6 +5,32 @@
 /// touch the mouse.
 const FADE: u64 = 1_500_000;
 
+/// Behind a closed lid the clock goes on and no program does.  A look at the
+/// clock that comes so much later than it was meant to had that in between.
+const NAP: u64 = 5_000_000;
+
+/// Finds out that the machine has slept.
+pub struct Nap {
+    /// When the next look was to be at the latest.
+    due: Option<u64>,
+}
+
+impl Nap {
+    pub const fn new() -> Nap {
+        Nap { due: None }
+    }
+
+    /// The clock will be looked at again by `due`, or whenever.
+    pub fn expect(&mut self, now: u64, due: Option<u64>) {
+        self.due = due.map(|d| d.max(now));
+    }
+
+    /// The machine has slept since `expect`.
+    pub fn is_over(&mut self, now: u64) -> bool {
+        self.due.take().is_some_and(|d| now >= d + NAP)
+    }
+}
+
 #[derive(Default)]
 pub struct Rest {
     /// After so long without input, in microseconds; 0: never.
@@ -71,5 +97,28 @@ impl Rest {
 
     pub fn has_drawn(&mut self) {
         self.drawn = self.is_dark();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nap_is_what_nobody_asked_for() {
+        let mut nap = Nap::new();
+        assert!(!nap.is_over(1 << 40));
+        nap.expect(1_000, Some(60_000_000));
+        assert!(!nap.is_over(64_999_999));
+        nap.expect(1_000, Some(60_000_000));
+        assert!(nap.is_over(65_000_000));
+        // Told once.
+        assert!(!nap.is_over(99_000_000));
+        // What was due long ago is due now.
+        nap.expect(50_000_000, Some(1));
+        assert!(!nap.is_over(50_000_100));
+        // Whoever waits for nothing in particular may wait long.
+        nap.expect(1_000, None);
+        assert!(!nap.is_over(1 << 40));
     }
 }

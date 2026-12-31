@@ -83,16 +83,19 @@ int radeon_flip_wait(struct radeon *rd, uint32_t timeout);
 void radeon_flip_test(struct radeon *rd, unsigned seconds);
 
 /* radeon_mode.c: the firmware's registers, kept to be put back. */
-#define RADEON_KEPT	32
+#define RADEON_KEPT	40
 struct radeon_home {
 	uint32_t magic;
 	uint32_t off;			/* of the display controller */
+	uint32_t crtc;			/* and which one that is */
 	uint32_t r[RADEON_KEPT];
 };
 void radeon_keep(const struct radeon *rd, struct radeon_home *h);
 int radeon_restore(struct radeon *rd, const struct radeon_home *h);
 void radeon_want_native(struct radeon *rd);
 void radeon_native(struct radeon *rd, uint64_t vram_off);
+void radeon_native_buffers(struct radeon *rd);
+void radeon_say_scaler(const struct radeon *rd, const char *when);
 
 /* radeon_show.c: frames drawn in ordinary memory, shown without a tear. */
 #define RADEON_RECTS	32

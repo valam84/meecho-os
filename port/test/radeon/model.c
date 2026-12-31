@@ -60,12 +60,16 @@ static const uint16_t view[] = {
 	GRPH_SURFACE_OFFSET_X, GRPH_SURFACE_OFFSET_Y, DESKTOP_HEIGHT,
 	VIEWPORT_START, VIEWPORT_SIZE, SCL_SCALER_ENABLE,
 	EXT_OVERSCAN_LEFT_RIGHT, EXT_OVERSCAN_TOP_BOTTOM, PRIORITY_A_CNT,
-	PRIORITY_B_CNT
+	PRIORITY_B_CNT, SCL_TAP_CONTROL, SCL_AUTOMATIC_MODE_CONTROL,
+	SCL_F_SHARP_CONTROL, SCL_BYPASS_CONTROL, DC_LB_MEMORY_SPLIT
 };
 #define NVIEW	(sizeof(view) / sizeof(view[0]))
-static const uint32_t native[NVIEW] = {
+/* Без растяжения фильтр обязан быть снят весь: с одним SCL_SCALER_ENABLE = 0
+ * панель ноутбука показала нечёткую и двойную картинку. */
+static uint32_t native[NVIEW] = {
 	0, 0, NW, NH, NW, 0, 0, NH, 0, NW << 16 | NH, 0, 0, 0,
-	0x11 | PRIORITY_ALWAYS_ON, 0x22 | PRIORITY_ALWAYS_ON
+	0x11 | PRIORITY_ALWAYS_ON, 0x22 | PRIORITY_ALWAYS_ON,
+	0, 0, 0, 0, 0
 };
 static uint32_t used[NVIEW];		/* с чем идёт этот кадр */
 static int panel, is_native, natives, guard;
@@ -328,7 +332,7 @@ wr32(struct radeon *rd, uint32_t r, uint32_t v)
 		DMA_RB_CNTL, DMA_RB_BASE, DMA_RB_RPTR, DMA_RB_WPTR,
 		DMA_RB_RPTR_ADDR_HI, DMA_RB_RPTR_ADDR_LO, DMA_IB_CNTL,
 		DMA_CNTL, DMA_SEM_INCOMPLETE_TIMER_CNTL,
-		DMA_SEM_WAIT_FAIL_TIMER_CNTL
+		DMA_SEM_WAIT_FAIL_TIMER_CNTL, DMIF_BUFFER_CONTROL(CRTC / 0xc00)
 	};
 	unsigned i, ok = r == GRPH_UPDATE + CRTC || r == SCL_UPDATE + CRTC;
 
@@ -544,6 +548,11 @@ stretched(void)
 	R(CRTC_H_BLANK_START_END + CRTC) = 20 << 16 | (20 + NW);
 	R(CRTC_V_BLANK_START_END + CRTC) = 10 << 16 | (10 + NH);
 	R(SCL_SCALER_ENABLE + CRTC) = 1;
+	R(SCL_TAP_CONTROL + CRTC) = 0x303;
+	R(SCL_AUTOMATIC_MODE_CONTROL + CRTC) = 0x11;
+	R(SCL_F_SHARP_CONTROL + CRTC) = 0x1212;
+	R(SCL_BYPASS_CONTROL + CRTC) = 1;
+	R(DMIF_BUFFER_CONTROL(CRTC / 0xc00)) = 1 | DMIF_BUFFERS_COMPLETED;
 	R(DESKTOP_HEIGHT + CRTC) = H;
 	R(EXT_OVERSCAN_LEFT_RIGHT + CRTC) = 4 << 16 | 4;
 	R(EXT_OVERSCAN_TOP_BOTTOM + CRTC) = 2 << 16 | 2;
@@ -761,6 +770,29 @@ native_tests(void)
 	radeon_restore(&rd, &home);
 	no_latch = 0;
 	at_home("родной кадр не принят");
+
+	/* Весь буфер строк, по просьбе, и назад. */
+	begun(0);
+	native[NVIEW - 1] = DC_LB_MEMORY_WHOLE;
+	/* Кадр между двумя замками - родной, но ещё с прежним буфером. */
+	no_latch = 1;
+	radeon_native_buffers(&rd);
+	no_latch = 0;
+	frames(2);
+	check(is_native, "буфер строк отдан весь");
+	check((R(DMIF_BUFFER_CONTROL(CRTC / 0xc00)) & 0xf) == 2,
+	    "буферов чтения два");
+	radeon_restore(&rd, &home);
+	at_home("буфер строк возвращён");
+	native[NVIEW - 1] = 0;
+	check((R(DMIF_BUFFER_CONTROL(CRTC / 0xc00)) & 0xf) == 1,
+	    "и буферы чтения");
+	begun(0);
+	R(CRTC_CONTROL) |= CRTC_MASTER_EN;
+	radeon_look(&rd);
+	i = R(DC_LB_MEMORY_SPLIT + CRTC);
+	radeon_native_buffers(&rd);
+	check(R(DC_LB_MEMORY_SPLIT + CRTC) == i, "чужая половина не тронута");
 
 	/* Панель уже показывает кадр прошивки без растяжения. */
 	rd = fresh();

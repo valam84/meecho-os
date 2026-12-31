@@ -99,6 +99,10 @@
  */
 #define DC_HPD1_INT_STATUS		0x601c
 #define   DC_HPDx_SENSE			(1 << 1)
+/* Of display controller n: how many buffers its reads from memory have. */
+#define DMIF_BUFFER_CONTROL(n)		(0x0ca0 + 0x20 * (n))
+#define   DMIF_BUFFERS_ALLOCATED	0xf
+#define   DMIF_BUFFERS_COMPLETED	(1 << 4)
 #define GRPH_ENABLE			0x6800
 #define GRPH_CONTROL			0x6804
 #define   GRPH_DEPTH(v)			((v) & 3)
@@ -123,6 +127,8 @@
 #define GRPH_FLIP_CONTROL		0x6848
 #define DESKTOP_HEIGHT			0x6b04
 #define DC_LB_MEMORY_SPLIT		0x6b0c
+#define DC_LB_MEM_SIZE			0x6b10
+#define   DC_LB_MEMORY_WHOLE		(2 << 20)	/* of the split */
 #define PRIORITY_A_CNT			0x6b18
 #define PRIORITY_B_CNT			0x6b1c
 #define   PRIORITY_OFF			(1 << 16)
@@ -133,8 +139,14 @@
 #define   VBLANK_OCCURRED		(1 << 0)
 #define   VBLANK_ACK			(1 << 4)
 #define SCL_SCALER_ENABLE		0x6d08
+#define SCL_TAP_CONTROL			0x6d0c
+#define SCL_BYPASS_CONTROL		0x6d14
+#define SCL_AUTOMATIC_MODE_CONTROL	0x6d1c
+#define SCL_HORZ_FILTER_SCALE_RATIO	0x6d2c
+#define SCL_VERT_FILTER_SCALE_RATIO	0x6d3c
 #define SCL_UPDATE			0x6d44
 #define   SCL_UPDATE_LOCK		(1 << 16)
+#define SCL_F_SHARP_CONTROL		0x6d4c
 #define VIEWPORT_START			0x6d70
 #define VIEWPORT_SIZE			0x6d74	/* width << 16 | height */
 #define EXT_OVERSCAN_LEFT_RIGHT		0x6d78

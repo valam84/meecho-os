@@ -208,6 +208,14 @@ ETC+=			firmware/${f}
 ETCSRC.firmware/${f}=	${RAMDISK_WIFI}/${f}
 .endfor
 .endif
+# And the driver that has the screen in place of fb, when screen(sh) says so.
+PROGRAMS+=		radeon_fb
+dir.radeon_fb:=	minix/drivers/video/radeon_fb
+ETC+=			system.conf.d/radeon_fb
+ETCSRC.system.conf.d/radeon_fb= \
+	${NETBSDSRCDIR}/minix/drivers/video/radeon_fb/radeon_fb.conf
+ETC+=			screen
+ETCSRC.screen=	${NETBSDSRCDIR}/minix/drivers/video/radeon_fb/screen.sh
 .endif # ${MACHINE_ARCH} == "x86_64"
 # The screen, when there is one the fb driver can draw on.  On a ramdisk root
 # this is the only console a machine without a serial line has - the Mi Pad

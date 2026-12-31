@@ -37,6 +37,7 @@ d--755 0 0
 #if RAMDISK_WIFI == 1
 		wifitest ---755 0 0 etc/wifitest
 #endif
+		screen ---755 0 0 etc/screen
 #endif
 	$
 	sbin d--755 0 0
@@ -96,6 +97,7 @@ d--755 0 0
 #if RAMDISK_WIFI == 1
 		rtl8723be ---755 0 0 rtl8723be
 #endif
+		radeon_fb ---755 0 0 radeon_fb
 		uds ---755 0 0 uds
 		xhci ---755 0 0 xhci
 		usb_hub ---755 0 0 usb_hub

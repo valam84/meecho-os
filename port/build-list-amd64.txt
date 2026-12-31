@@ -48,6 +48,7 @@ minix/drivers/tty/tty
 minix/drivers/tty/pty
 minix/drivers/video/fb
 minix/drivers/video/radeon
+minix/drivers/video/radeon_fb
 minix/drivers/usb/xhci
 minix/drivers/usb/usb_hub
 minix/drivers/usb/usb_kbd

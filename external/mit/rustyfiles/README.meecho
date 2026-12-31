@@ -1,0 +1,18 @@
+rustyfiles: the parts of a file manager's logic that MEECHO's own uses.
+
+Upstream:  https://github.com/gelenmedya/rustyfiles  (MIT, dist/LICENSE)
+Commit:    3f4ed80f45d303b341c4d9e1b9eedf34163ee5bc  (1.3.6-beta.2)
+
+Taken: from rf-core the modules named in minix/rust/files/rf-core/src/lib.rs,
+rf-archive whole, from rf-linux only ops.rs (copy, move, delete).  Not taken:
+the window (GPUI), everything for Windows, macOS and freedesktop desktops.
+
+The crates are built by minix/rust/files; the Cargo.toml files that count are
+there.  The import is a commit of its own and MEECHO's changes come after it,
+so "git log -p dist" shows them; each is marked with "MEECHO".  Next import:
+
+	port/files-import.sh /path/to/rustyfiles /path/to/rarchive
+
+On a Linux host "cargo test -p rf-archive" fails in 5 tests: four want archives
+that are not here, one must not be root.  With RARCHIVE_NO_THREADS=1 two more:
+an archive lists a folder more, and an error has other words.

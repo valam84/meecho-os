@@ -89,7 +89,7 @@ class Machine:
 	def __init__(self, case, shots):
 		self.case, self.shots, self.nshot = case, shots, 0
 		mon = WORK + case + ".mon"
-		cmd = ["qemu-system-x86_64", "-cpu", "max", "-m", "1024",
+		cmd = ["qemu-system-x86_64", "-cpu", "max", "-m", os.environ.get("QEMU_MEM", "1024"),
 		    "-smp", os.environ.get("QEMU_SMP", "1"),
 		    "-net", "none", "-no-reboot", "-display", "none",
 		    "-serial", "none", "-parallel", "none",

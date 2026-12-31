@@ -3,21 +3,23 @@
 #
 #	meecho-install [-y disk]	-y: no questions, all of the disk
 #
-# Takes the whole disk.  What it installs is a file system the boot loader
-# brought along (/dev/boot; releasetools/amd64_diskimage.sh makes it, and the
-# menu entry "Install MEECHO on this computer" loads it): all of an installed
-# system, with /boot beside it holding the kernel, the boot archive and GRUB.
+# Takes the whole disk, or puts a newer version on one that has MEECHO, where
+# the user's files stay (meecho-update).  What it installs is a file system the
+# boot loader brought along (/dev/boot; releasetools/amd64_diskimage.sh makes it,
+# and the menu entry "Install MEECHO on this computer" loads it): one version of
+# the system, laid out as releasetools/amd64_systemproto.py says, and GRUB.
 #
 # The disk, by parttab(8):
 #	p0	GRUB's second stage, for a BIOS
 #	p1	the EFI system partition: GRUB for UEFI, and nothing else
-#	p2	/boot: the kernel, the boot archive, GRUB's menu.  The old MFS,
+#	p2	/boot: every version's kernel, boot archive; GRUB's menu.  The old MFS,
 #		V3, for GRUB reads that; and so can the running system.
 #	p3	the root, MFS V4
 #
 # The boot loader goes on last, so that a disk whose installation was cut
 # short does not start half a system.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
+export PATH
 T=/tmp/install
 disk=
 mounted=
@@ -81,7 +83,11 @@ then
 fi
 mnt /dev/boot new -r
 new=$T/new
-[ -f $new/boot/meecho/kernel ] || die "the USB stick is damaged"
+v=`ls $new/system`
+[ -f $new/system/$v/boot/kernel ] || die "the USB stick is damaged"
+# This system is small; what else it takes, the new one has.
+PATH=$PATH:$new/system/$v/bin:$new/system/$v/sbin
+PATH=$PATH:$new/system/$v/usr/bin:$new/system/$v/usr/sbin
 
 disks=`parttab list` || {
 	diskstart >/dev/null
@@ -122,6 +128,51 @@ then
 fi
 why=`parttab check $disk 2>&1` || die "${why#parttab: }" "Nothing was changed."
 
+# A disk that has MEECHO can keep what is the user's.
+old=
+[ -n "$yes" ] || case "`parttab show $disk`" in
+*"MEECHO, system"*)	old=1 ;;
+esac
+while [ -n "$old" ]
+do
+	echo
+	echo "This disk has MEECHO already:"
+	echo
+	echo " u)  update it; your files and settings stay"
+	echo " e)  erase everything on the disk and install MEECHO anew"
+	echo
+	printf "Update or erase? u or e, or q to leave: "
+	read answer || leave 1
+	case "$answer" in
+	u|U)	break ;;
+	e|E)	old= ;;
+	q|Q)	echo "Nothing was changed."
+		leave 1 ;;
+	esac
+done
+if [ -n "$old" ]
+then
+	echo
+	fsck_mfs -p ${disk}p3 >/dev/null ||
+		die "the system on this disk is damaged"
+	mnt ${disk}p3 root
+	[ -h $T/root/system/now ] ||
+		die "the MEECHO on this disk is too old to be updated" \
+		    "It can only be erased and installed anew."
+	meecho-update install $new/system $T/root ${disk}p2 ||
+		die "the system on the disk is as it was"
+	unmnt root
+	diskctl $disk flush >/dev/null 2>&1
+	echo
+	echo "MEECHO is updated.  If the new version does not come up, the start"
+	echo "after that is the old one again."
+	echo "Take the USB stick out and press Enter to restart."
+	read answer
+	unmnt new
+	reboot
+	sleep 60
+fi
+
 if [ -z "$yes" ]
 then
 	echo
@@ -153,21 +204,21 @@ mkfs.mfs -4 -B 4096 -i `parttab inodes $root` $root ||
 echo "[3/5] Copying the system"
 mnt $root root
 mnt ${disk}p2 boot
-for f in $new/* $new/.[!.]*
+skel=$new/system/$v/skel
+for f in $skel/* $skel/.[!.]*
 do
-	case "$f" in
-	$new/boot)	continue ;;
-	esac
 	[ -e "$f" ] || [ -h "$f" ] || continue
-	cp -RpP "$f" $T/root/ || die "copying ${f#$new} failed"
+	cp -RpP "$f" $T/root/ || die "copying ${f#$skel} failed"
 done
+cp -RpP $new/system $T/root/ && ln -s $v $T/root/system/now ||
+	die "copying the system failed"
 # mkfs.mfs leaves the top open to everybody.
-$new/bin/chmod 755 $T/root $T/boot
-mkdir -p $T/root/boot
-cp -Rp $new/boot/meecho $T/boot/ || die "copying the kernel failed"
-mkdir -p $T/boot/grub
-sed "s/@ROOTID@/$id/" $new/boot/grub/grub.cfg >$T/boot/grub/grub.cfg ||
-	die "writing the boot menu failed"
+chmod 755 $T/root $T/boot
+mkdir -p $T/boot/meecho $T/boot/grub
+cp -Rp $new/system/$v/boot $T/boot/meecho/$v ||
+	die "copying the kernel failed"
+sed "s/@ROOTID@/$id/" $new/loader/grub.cfg >$T/boot/grub/grub.cfg &&
+	meecho-update state $T/boot $v || die "writing the boot menu failed"
 sync
 unmnt root
 unmnt boot
@@ -176,8 +227,8 @@ echo "[4/5] Reading it back"
 # Unmounting has emptied the caches: this comes from the disk.
 mnt $root root -r
 mnt ${disk}p2 boot -r
-bad=`treecmp -x boot $new $T/root;
-	treecmp $new/boot/meecho $T/boot/meecho` || :
+bad=`treecmp $new/system $T/root/system; treecmp $skel $T/root
+	treecmp $new/system/$v/boot $T/boot/meecho/$v` || :
 [ -z "$bad" ] || {
 	echo "$bad"
 	die "these files are not what was written" "The disk may be failing."
@@ -186,7 +237,7 @@ unmnt root
 unmnt boot
 
 echo "[5/5] Making the disk start"
-loader=$new/boot/loader
+loader=$new/loader
 dd if=$loader/esp.img of=${disk}p1 bs=64k 2>/dev/null &&
     dd if=$loader/core.img of=${disk}p0 bs=64k 2>/dev/null &&
     sync &&

@@ -20,11 +20,14 @@ set -e
 # With INSTALL=1 the image can also put the system on a PC's own disk: the menu
 # gets "Install MEECHO on this computer", which starts the system in memory with
 # /sbin/meecho-install on the screen.  What that installs is loaded with it, as a
-# second module: a file system with an installed system's root and, in /boot,
-# the kernel, the boot archive and the boot loader for the disk.  The root is
-# the one "amd64_ramimage.sh -d -n" describes in ${WORK_DIR}/proto.root.
+# second module: a file system with this version of the system and the boot loader
+# for the disk (amd64_systemproto.py says how it is laid out).  The system is the
+# root that "amd64_ramimage.sh -d -n" describes in ${WORK_DIR}/proto.root.  Beside
+# the image comes the same version as a file for meecho-update(8), named like
+# the image and ending in "-update.tgz".
 #
-# Environment: OBJ, WORK_DIR, BOOTARGS, ROOT_IMG, INSTALL, GRUB_TIMEOUT, GRUB_DEFAULT
+# Environment: OBJ, WORK_DIR, BOOTARGS, ROOT_IMG, INSTALL, VERSION (of the
+# system, for INSTALL; the time by default), GRUB_TIMEOUT, GRUB_DEFAULT
 # (which entry, from 0), KERNEL_ELF, STRIP; GRUB_BIN and
 # GRUB_LIB when GRUB is not installed in the usual places.  Needs GRUB 2
 # (modules for x86_64-efi and i386-pc), mtools and python3; no root.
@@ -35,6 +38,7 @@ set -e
 : ${STRIP=${EXTERNAL_TOOLCHAIN:-$HOME/xtools-x86_64}/bin/x86_64-elf64-minix-strip}
 : ${ROOT_IMG=}
 : ${INSTALL=}
+: ${VERSION=$(date -u +%Y.%m.%d-%H%M)}
 : ${CROSS_TOOLS=$HOME/tools-amd64/bin}
 if [ -n "${ROOT_IMG}" ]
 then	: ${BOOTARGS=rootdevname=c0d0p1 console=tty00}
@@ -126,13 +130,20 @@ END_PY
 # lies in /boot is taken apart by meecho-install.
 if [ -n "${INSTALL}" ]
 then
+	case "${VERSION}" in
+	*[!A-Za-z0-9._-]*|.*|now|'')
+		echo "$0: VERSION is letters, digits, dots and dashes" >&2
+		exit 1 ;;
+	esac
+	# GRUB's own test and what writes down that a version was tried.
+	DISKMODS="${MODS} minix3 loadenv test sleep"
 	mkdir "$T/loader"
 	# The partition is a number and the disk is not named: GRUB takes the
 	# one it was started from, whatever else is plugged in.
 	${GRUB_BIN}/grub-mkimage -d "${GRUB_LIB}/x86_64-efi" -O x86_64-efi \
-		-p '(,gpt3)/grub' -o "$T/disk.efi" ${MODS} minix3 efi_gop efi_uga
+		-p '(,gpt3)/grub' -o "$T/disk.efi" ${DISKMODS} efi_gop efi_uga
 	${GRUB_BIN}/grub-mkimage -d "${GRUB_LIB}/i386-pc" -O i386-pc \
-		-p '(,gpt3)/grub' -o "$T/disk.core" ${MODS} minix3 biosdisk vbe vga
+		-p '(,gpt3)/grub' -o "$T/disk.core" ${DISKMODS} biosdisk vbe vga
 	bios_loader "$T/disk.core" 2048 2048 "$T/loader/boot.img" \
 		"$T/loader/core.img"
 
@@ -147,46 +158,78 @@ then
 	mcopy -i "${ESP}" "$T/disk.efi" ::/EFI/BOOT/BOOTX64.EFI
 	mcopy -i "${ESP}" "$T/disk.efi" ::/EFI/Microsoft/Boot/bootmgfw.efi
 
-	cat > "$T/disk.cfg" <<END_CFG
+	# The menu of an installed system.  It is written once, by meecho-install;
+	# an update only changes the file "state" (minix/commands/meecho-update):
+	#	versions	what is there, the newest first
+	#	good		what starts by itself
+	#	try		a new version that has not shown yet that it works
+	#	tried		the version that GRUB has started to see whether it does
+	# A new version is started by itself once.  When it comes up it makes itself
+	# the good one; when it does not, the next start is the good one's again.
+	# The entries' names begin with a letter, for GRUB takes 1.0 for a number.
+	# How a version is started, the version says: start.cfg, with $v, $rootid
+	# and $how from here.  It sets $loaded if all went well: "source" itself
+	# never fails, and after a failure GRUB would sit in its menu.
+	cat > "$T/loader/grub.cfg" <<END_CFG
 set gfxmode=auto
 set gfxpayload=auto
 terminal_output console
 set timeout=${GRUB_TIMEOUT:-3}
-menuentry "MEECHO" {
-	multiboot2 /meecho/kernel rootid=@ROOTID@ console=tty00
-	module2 /meecho/boot.mba
-}
+set rootid=@ROOTID@
+load_env -f \$prefix/state versions good try tried
+set default=v\$good
+if [ -n "\$try" -a "\$try" != "\$tried" ]; then
+	set default=v\$try
+fi
+for v in \$versions; do
+	menuentry "MEECHO \$v" --id v\$v \$v {
+		set v=\$2
+		set how=
+		if [ "\$v" = "\$try" -a "\$v" != "\$tried" ]; then
+			set tried=\$v
+			if save_env -f \$prefix/state tried; then
+				set how="trial=1 bootwd=300"
+			else
+				echo "The new version was not started: this could not be written down."
+				sleep 5
+				set v=\$good
+			fi
+		elif [ "\$v" = "\$good" -a -n "\$try" -a "\$try" = "\$tried" ]; then
+			set how="failed=\$try"
+		fi
+		set loaded=
+		source /meecho/\$v/start.cfg
+		if [ -z "\$loaded" -a "\$v" = "\$tried" ]; then
+			echo "This version cannot be started. Restarting with \$good."
+			sleep 5
+			reboot
+		fi
+	}
+done
 menuentry "MEECHO in memory only, disks left alone" {
-	multiboot2 /meecho/kernel ${PLAIN}
-	module2 /meecho/boot.mba
+	multiboot2 /meecho/\$good/kernel ${PLAIN}
+	module2 /meecho/\$good/boot.mba
 }
 END_CFG
-	python3 - "$T" "${WORK_DIR}" <<'END_PY'
+	mkdir "$T/boot"
+	cp "$T/kernel" "${WORK_DIR}/boot.mba" "$T/boot"
+	cat > "$T/boot/start.cfg" <<END_CFG
+if multiboot2 /meecho/\$v/kernel rootid=\$rootid system=\$v console=tty00 \$how; then
+	if module2 /meecho/\$v/boot.mba; then set loaded=yes; fi
+fi
+END_CFG
+	# The empty end of the EFI file system need not be loaded, or written.
+	python3 - "${ESP}" <<'END_PY'
 import sys
-t, work = sys.argv[1:]
-# The empty end of the EFI file system need not be loaded, or written.
-esp = open(t + "/loader/esp.img", "rb").read().rstrip(b"\0")
-open(t + "/loader/esp.img", "wb").write(esp + bytes(-len(esp) % 512))
-# The root with a /boot of ours; the hierarchy has an empty one.
-lines = open(work + "/proto.root").read().rstrip("\n").split("\n")
-for i, line in enumerate(lines):
-	if line.startswith("\tboot d"):
-		end = next(k for k in range(i, len(lines)) if lines[k] == "\t$")
-		del lines[i:end + 1]
-		break
-lines[-1:] = ["\tboot d--755 0 0",
-    "\t\tmeecho d--755 0 0",
-    "\t\t\tkernel ---644 0 0 " + t + "/kernel",
-    "\t\t\tboot.mba ---644 0 0 " + work + "/boot.mba", "\t\t$",
-    "\t\tgrub d--755 0 0", "\t\t\tgrub.cfg ---644 0 0 " + t + "/disk.cfg",
-    "\t\t$", "\t\tloader d--755 0 0"] + [
-    "\t\t\t%s ---644 0 0 %s/loader/%s" % (f, t, f)
-    for f in ("boot.img", "core.img", "esp.img")] + ["\t\t$", "\t$", "$"]
-lines[1] = "0 0"
-open(t + "/proto.install", "w").write("\n".join(lines) + "\n")
+esp = open(sys.argv[1], "rb").read().rstrip(b"\0")
+open(sys.argv[1], "wb").write(esp + bytes(-len(esp) % 512))
 END_PY
+	UPDATE=${OUT%.img}-update.tgz
+	python3 "$(dirname "$0")/amd64_systemproto.py" "${VERSION}" \
+		"${WORK_DIR}/proto.root" "$T" "${UPDATE}" > "$T/proto.install"
 	${CROSS_TOOLS}/nbmkfs.mfs -4 -B 4096 -J 0 "$T/install.img" \
 		"$T/proto.install"
+	ls -l "${UPDATE}"
 fi
 
 # Sectors: 2048 before the partition, which is where GRUB's core goes.

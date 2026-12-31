@@ -475,6 +475,9 @@
 					 * len 0 - a driver has taken the
 					 * screen, stop drawing; 1 - draw
 					 * again.  System processes only. */
+#define DIAGCTL_CODE_BOOTWD	6	/* The boot watchdog (bootwd=): in len
+					 * seconds from now, 0 - never.  System
+					 * processes only. */
 #define DIAG_BUFSIZE	(80*25)
 
 /* Field names for SYS_VTIMER. */

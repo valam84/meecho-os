@@ -62,6 +62,7 @@ d--755 0 0
 		parttab ---755 0 0 parttab
 		treecmp ---755 0 0 treecmp
 		meecho-install ---755 0 0 etc/meecho-install
+		meecho-update ---755 0 0 etc/meecho-update
 		dhcpcd ---755 0 0 dhcpcd
 		route ---755 0 0 route
 #endif

@@ -64,6 +64,12 @@
 //! keyboard whether there is a text and that it is another one, not what it
 //! says.
 //!
+//! **The scale.**  How many points a pixel is, for the whole desktop: 100, 125,
+//! 150 or 200 percent.  `Welcome` tells it and `Scale` that the user has
+//! chosen another one, which only the shell can ask for (`SetScale`).  A client
+//! that has heard `Scale` draws in the new one from then on; the size that goes
+//! with it follows as a `Resize`, also for a surface whose size is fixed.
+//!
 //! **Input.**  Events are for the surface they name and carry the time at
 //! which the device gave them.  The keyboard belongs to the surface that was
 //! clicked or shown last, the wheel to the one under the pointer.  When `Focus` is
@@ -76,8 +82,8 @@ pub const MAJOR: u32 = 1;
 /// 1 has titles, limits, serials of sizes, `Ping`, `Close` and `Bye`.
 /// 2 adds the shell. 3 authenticates it and limits resources per process.
 /// Neither changes the size of messages. Object names are connection-local.
-/// 4 adds the clipboard.
-pub const MINOR: u32 = 4;
+/// 4 adds the clipboard. 5 adds the scale.
+pub const MINOR: u32 = 5;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -232,6 +238,8 @@ pub enum Request {
     /// The user wants the text here: `size` bytes that the server may write to
     /// come with this.  Always answered with `Pasted`.
     Paste { surface: u32, serial: u32, size: u32 },
+    /// The shell's: everything in this scale from now on.
+    SetScale { percent: u32 },
 }
 
 /// The most bytes that the clipboard holds.
@@ -244,8 +252,9 @@ pub const TITLE_MAX: usize = 256;
 /// From the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// `refresh` is in thousandths of a hertz, 0 if nobody knows.
-    Welcome { major: u32, minor: u32, width: u32, height: u32, refresh: u32 },
+    /// `refresh` is in thousandths of a hertz, 0 if nobody knows.  `scale` is
+    /// in percent, 0 from a server that has none.
+    Welcome { major: u32, minor: u32, width: u32, height: u32, refresh: u32, scale: u32 },
     /// The last thing a client hears.
     Error { fault: u32, object: u32 },
     /// The size the surface should have; it has it when the client commits it.
@@ -291,6 +300,8 @@ pub enum Event {
     /// So many bytes have been written for the `Paste` of this number: the
     /// text `version`.  None if there is no text or it is not to be had now.
     Pasted { serial: u32, len: u32, version: u32 },
+    /// The user has chosen another scale.
+    Scale { percent: u32 },
 }
 
 struct Raw {
@@ -341,6 +352,7 @@ const QUIT: u16 = 0x0f;
 const TELL: u16 = 0x10;
 const COPY: u16 = 0x11;
 const PASTE: u16 = 0x12;
+const SET_SCALE: u16 = 0x13;
 
 const WELCOME: u16 = 0x81;
 const ERROR: u16 = 0x82;
@@ -366,6 +378,7 @@ const SWITCH: u16 = 0xa5;
 const TOLD: u16 = 0xa6;
 const CLIP: u16 = 0xb0;
 const PASTED: u16 = 0xb1;
+const SCALE: u16 = 0xb2;
 
 /// A piece of text, and where it belongs.
 fn piece(kind: u16, id: u32, at: u32, len: u32, text: [u8; TITLE_PIECE]) -> Wire {
@@ -429,6 +442,7 @@ impl Request {
             Request::Paste { surface, serial, size } => {
                 raw(PASTE, surface, 0, [serial as i32, size as i32, 0, 0])
             }
+            Request::SetScale { percent } => raw(SET_SCALE, 0, 0, [percent as i32, 0, 0, 0]),
         }
     }
 
@@ -466,6 +480,7 @@ impl Request {
             TELL => Request::Tell { at: time as u32, len: (time >> 32) as u32, text: text_of(w) },
             COPY => Request::Copy { surface: id, len: a0 },
             PASTE => Request::Paste { surface: id, serial: a0, size: a1 },
+            SET_SCALE => Request::SetScale { percent: a0 },
             _ => return None,
         })
     }
@@ -475,10 +490,10 @@ impl Event {
     pub fn encode(&self) -> Wire {
         let raw = |kind, id, time, a| Raw { kind, id, time, a }.put();
         match *self {
-            Event::Welcome { major, minor, width, height, refresh } => raw(
+            Event::Welcome { major, minor, width, height, refresh, scale } => raw(
                 WELCOME,
                 0,
-                refresh as u64,
+                refresh as u64 | (scale as u64) << 32,
                 [major as i32, minor as i32, width as i32, height as i32],
             ),
             Event::Error { fault, object } => raw(ERROR, object, 0, [fault as i32, 0, 0, 0]),
@@ -519,6 +534,7 @@ impl Event {
             Event::Pasted { serial, len, version } => {
                 raw(PASTED, version, 0, [serial as i32, len as i32, 0, 0])
             }
+            Event::Scale { percent } => raw(SCALE, 0, 0, [percent as i32, 0, 0, 0]),
         }
     }
 
@@ -543,9 +559,14 @@ impl Event {
         let Raw { kind, id, time, a } = Raw::get(w);
         let [a0, a1, a2, a3] = a.map(|v| v as u32);
         Some(match kind {
-            WELCOME => {
-                Event::Welcome { major: a0, minor: a1, width: a2, height: a3, refresh: time as u32 }
-            }
+            WELCOME => Event::Welcome {
+                major: a0,
+                minor: a1,
+                width: a2,
+                height: a3,
+                refresh: time as u32,
+                scale: (time >> 32) as u32,
+            },
             ERROR => Event::Error { fault: a0, object: id },
             RESIZE => Event::Resize { surface: id, width: a0, height: a1, serial: a2 },
             RELEASED => Event::Released { buffer: id },
@@ -585,6 +606,7 @@ impl Event {
             }
             CLIP => Event::Clip { version: id },
             PASTED => Event::Pasted { serial: a0, len: a1, version: id },
+            SCALE => Event::Scale { percent: a0 },
             _ => return None,
         })
     }
@@ -621,6 +643,7 @@ mod tests {
             Request::Tell { at: 32, len: 40, text: *b"0123456789abcdef" },
             Request::Copy { surface: 3, len: 77 },
             Request::Paste { surface: 3, serial: 9, size: CLIP_MAX as u32 },
+            Request::SetScale { percent: 125 },
         ];
         for r in all {
             assert_eq!(Request::decode(&r.encode()), Some(r));
@@ -635,7 +658,7 @@ mod tests {
     fn every_event_survives_the_wire() {
         let (surface, time) = (7, 0x0123_4567_89ab_cdef);
         let all = [
-            Event::Welcome { major: 1, minor: 0, width: 1920, height: 1080, refresh: 59_940 },
+            Event::Welcome { major: 1, minor: 0, width: 1920, height: 1080, refresh: 59_940, scale: 150 },
             Event::Error { fault: 3, object: 12 },
             Event::Resize { surface, width: 5, height: 6, serial: 8 },
             Event::Released { buffer: 2 },
@@ -658,6 +681,7 @@ mod tests {
             Event::Told { pid: 5, at: 0, len: 3, text: *b"abc\0\0\0\0\0\0\0\0\0\0\0\0\0" },
             Event::Clip { version: 6 },
             Event::Pasted { serial: 4, len: 1000, version: 6 },
+            Event::Scale { percent: 200 },
         ];
         for e in all {
             assert_eq!(Event::decode(&e.encode()), Some(e));

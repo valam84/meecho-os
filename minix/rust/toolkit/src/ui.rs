@@ -177,6 +177,11 @@ impl Ui {
 
 /// A pass and what is made of it.
 impl Ui {
+    /// From the next pass on.  What is on the surface is out of date then.
+    pub(crate) fn set_scale(&mut self, scale: Scale) {
+        (self.scale, self.painter) = (scale, Painter::shared(scale));
+    }
+
     /// Size and pointer arrive in surface pixels. The application sees
     /// points throughout, including the distance scrolled per wheel notch.
     pub fn pass(&mut self, mut input: Input, size: (i32, i32), f: impl FnOnce(&mut Ui)) {

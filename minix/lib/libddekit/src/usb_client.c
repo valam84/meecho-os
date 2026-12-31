@@ -12,6 +12,8 @@ struct ddekit_usb_dev {
 	struct ddekit_usb_dev *prev;
 };
 
+#define GONE	(-1)		/* the id of a device that is no more */
+
 struct ddekit_usb_dev dev_list_head = {
 	.next = &dev_list_head,
 	.prev = &dev_list_head,
@@ -125,9 +127,11 @@ void _ddekit_usb_disconnect(unsigned dev_id)
 
 	/*
 	 * Off the list, so that the device is not found by its id again;
-	 * not freed, because the driver may still hold it - a request of its
-	 * own in flight names it, and will come back with ENODEV.
+	 * not freed, because the driver may still hold it.  It has no id any
+	 * more, either: a host controller driver that was restarted gives the
+	 * same ones out again, to other devices.
 	 */
+	d_dev->id = GONE;
 	d_dev->prev->next = d_dev->next;
 	d_dev->next->prev = d_dev->prev;
 	d_dev->next = d_dev->prev = d_dev;
@@ -159,6 +163,10 @@ int ddekit_usb_submit_urb(struct ddekit_usb_urb *d_urb)
 {
 	int res;
 	unsigned urb_size = USB_URBSIZE(d_urb->size, d_urb->number_of_packets);
+
+	if (d_urb->dev->id == GONE)
+		return ENODEV;
+
 	/* create mx urb out of d_urb */
 	struct usb_urb *mx_urb = (struct usb_urb*) 
 	    ddekit_simple_malloc(urb_size);
@@ -189,6 +197,10 @@ int ddekit_usb_submit_urb(struct ddekit_usb_urb *d_urb)
 
 	/* submit mx_urb */
 	res = usb_send_urb(mx_urb);
+	if (res != 0) {
+		d_urb->ddekit_priv = NULL;
+		ddekit_simple_free(mx_urb);
+	}
 	return res;
 }
 
@@ -218,6 +230,8 @@ ddekit_usb_info(struct ddekit_usb_dev * dev, long type, long value)
 	 * Which device the news is about goes with it: a hub driver holding
 	 * more than one hub cannot be told apart by who is talking.
 	 */
+	if (dev != NULL && dev->id == GONE)
+		return ENODEV;
 	return usb_send_dev_info(dev != NULL ? dev->id : 0, type, value);
 }
 
@@ -231,7 +245,10 @@ static void _ddekit_usb_thread()
 
 	while (1) {
 		ddekit_minix_rcv(mq, &m, &ipc_status);
-		usb_handle_msg(&mx_usb_driver, &m);
+		if (m.m_type == DDEKIT_DS_NEWS)
+			usb_hcd_news(&mx_usb_driver);
+		else
+			usb_handle_msg(&mx_usb_driver, &m);
 	}
 
 }

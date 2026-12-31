@@ -353,6 +353,11 @@ associate(struct auth *a)
 	}
 	if (!d.ssid_len || d.secure != !!a) {
 		assert(d.state == SCAN && !kicks);
+		if (!d.ssid_len) {	/* the next round: no repeat */
+			assert(d.channel == 1);
+			inject(f, n, 0);
+			assert(reports == 1 && d.frames >= 2);
+		}
 		return;
 	}
 	assert(d.state == AUTH && kicks == 1);
@@ -510,6 +515,14 @@ vectors_ccmp(void)
 int
 main(int argc, char **argv)
 {
+	static const char *const steps[] = {
+		[POWER] = "power on",
+		[FUSE] = "reading the card's memory",
+		[LLT] = "the packet buffer",
+		[CHECKSUM] = "the firmware",
+		[READY] = "the firmware",
+		[MAILBOX] = "the radio's calibration"
+	};
 	unsigned i;
 
 	if (argc == 2) {
@@ -538,15 +551,30 @@ main(int argc, char **argv)
 	for (i = POWER; i <= MAILBOX; i++) {
 		reset(i);
 		assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
+		assert(d.step && !strcmp(d.step, steps[i]));
 		assert(!rd(0xb0, 4) && regfile[0x301] == 255);
 	}
 	for (i = RF_GONE; i <= UNSTABLE; i++) {
 		reset(i);
+		d.ssid_len = 3;	/* a station; a listener is below */
 		assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
 		assert(!calibrating && !d.coex_active && !kicks);
 		assert(ncmd == 3 && commands[1] == 0x6d && commands[2] == 0x16e);
 		assert(rd(0x764, 4) == 0x1800 && !rd(0x100, 2));
 		assert(!memcmp(saved_bb + 0xc80, regfile + 0xc80, 4));
+	}
+	/* A listener lives with the factory defaults, and stays silent. A
+	 * card whose radio does not answer at all is refused all the same. */
+	reset(RF_GONE);
+	assert(rtl_start(&d, fw, sizeof(fw)) && !d.running);
+	for (i = TX_FAIL; i <= UNSTABLE; i++) {
+		reset(i);
+		assert(!rtl_start(&d, fw, sizeof(fw)) && d.running);
+		assert(d.uncalibrated && !d.step && !calibrating);
+		assert(!memcmp(saved_bb + 0xc80, regfile + 0xc80, 4));
+		associate(NULL);
+		assert(!kicks && !d.transmitting);
+		rtl_stop(&d);
 	}
 	for (i = 1; i <= 9; i++) {
 		reset(GOOD);
@@ -567,9 +595,15 @@ main(int argc, char **argv)
 	reset(GOOD);
 	fuse[BT_OPT] = 0xff;
 	assert(rtl_start(&d, fw, sizeof(fw)) && !written && !shots && !ncmd);
+	assert(!strcmp(d.step, "the antenna option in the card's memory"));
 	reset(GOOD);
 	fuse[4] = 0xff;
 	assert(rtl_start(&d, fw, sizeof(fw)) && !written);
+	assert(!strcmp(d.step, "the antenna option in the card's memory"));
+	reset(GOOD);
+	fuse[5] = 0x7f;	/* a plan nobody has written down */
+	assert(rtl_start(&d, fw, sizeof(fw)) && !written);
+	assert(!strcmp(d.step, "the card's channel plan") && d.detail == 0x7f);
 	reset(GOOD);
 	d.pa = 0xfffff000;
 	assert(rtl_start(&d, fw, sizeof(fw)) && !written);
@@ -578,6 +612,7 @@ main(int argc, char **argv)
 	associate(NULL);
 	memcpy(d.ssid, "lab", 3);
 	d.ssid_len = 3;
+	rtl_leave(&d);	/* a station starts with an empty table */
 	associate(NULL);
 	for (i = 0; i < 26; i++)
 		rtl_tick(&d);

@@ -23,7 +23,7 @@ set -e
 # Environment: OBJ (the build's object directory), CROSS_TOOLS (its nbmake
 # and nbmkbootarchive), DESTDIR, OBJCOPY, WORK_DIR, BOOTARGS, KERNEL_ELF,
 # QEMU, QEMU_CPU, QEMU_MEM, QEMU_TIMEOUT, QEMU_EXTRA; for -d also DISK_MB,
-# DISK_FRESH and DISK_IF, the controller: ahci or virtio.
+# DISK_FRESH and DISK_IF, the controller: ahci, nvme or virtio.
 #
 
 : ${OBJ=$HOME/obj-amd64}
@@ -148,8 +148,9 @@ then
 	case "${DISK_IF}" in
 	ahci)	drive="${drive} -device ahci,id=ahci0"
 		drive="${drive} -device ide-hd,bus=ahci0.0,drive=hd0" ;;
+	nvme)	drive="${drive} -device nvme,serial=meecho,drive=hd0" ;;
 	virtio)	drive="${drive} -device virtio-blk-pci,disable-modern=on,drive=hd0" ;;
-	*)	echo "$0: DISK_IF is ahci or virtio" >&2; exit 1 ;;
+	*)	echo "$0: DISK_IF is ahci, nvme or virtio" >&2; exit 1 ;;
 	esac
 	QEMU_EXTRA="${drive} ${QEMU_EXTRA}"
 fi

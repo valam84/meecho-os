@@ -429,8 +429,14 @@ mouse_alarm(clock_t stamp)
 static void
 mouse_other(message *m, int ipc_status)
 {
-	if (is_ipc_notify(ipc_status))
+	if (is_ipc_notify(ipc_status)) {
+		/* The controller's driver was restarted. */
+		if (m->m_source == DS_PROC_NR) {
+			usb_hcd_news(&mouse_usb);
+			usbd_ep = usb_hcd();
+		}
 		return;
+	}
 
 	if (usbd_ep != NONE && m->m_source == usbd_ep &&
 	    (m->m_type == USB_COMPLETE_URB || m->m_type == USB_ANNOUCE_DEV ||

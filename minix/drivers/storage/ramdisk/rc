@@ -243,24 +243,42 @@ then
 		n=$((i + 1))
 	done
 
-	# The disk, when the root is on it or blkdrv= names a driver; without
+	# The disks, when the root is on one or blkdrv= names a driver; without
 	# either, a system started from a USB stick leaves the machine's own
-	# disks alone.  With no blkdrv= a SATA controller is tried first and
-	# virtio after it.  A driver that finds no device of its own says so
-	# and leaves.  -c: see above.
+	# disks alone.  With no blkdrv= SATA is tried first, then NVMe, then
+	# virtio.  The first controller that has a disk is /dev/c0d0 and on,
+	# the second /dev/c1d0 and on; one with nothing on it - a PC with an
+	# NVMe disk often has an idle SATA controller - does not count.  A
+	# driver that finds no device of its own says so and leaves.
+	# -c: see above.
 	if [ -z "$ramroot" ] || sysenv blkdrv >/dev/null
 	then
-		blkdrv="`sysenv blkdrv`" || blkdrv="ahci virtio_blk"
+		blkdrv="`sysenv blkdrv`" || blkdrv="ahci nvme virtio_blk"
 		disk=
+		c=0
 		for drv in $blkdrv
 		do
-			[ -z "$disk" ] && [ -x /service/$drv ] || continue
-			minix-service -c up /service/$drv -dev /dev/c0d0 \
-			    -label ${drv}_0 -args instance=0 2>/dev/null &&
-			    disk=$drv || :
+			[ $c -lt 2 ] && [ -x /service/$drv ] || continue
+			minix-service -c up /service/$drv -dev /dev/c${c}d0 \
+			    -label ${drv}_0 -args instance=0 2>/dev/null ||
+			    continue
+			found=
+			for d in 0 1 2 3 4 5 6 7
+			do
+				dd if=/dev/c${c}d$d of=/dev/null bs=4096 \
+				    count=1 2>/dev/null || continue
+				found="$found /dev/c${c}d$d"
+			done
+			if [ -z "$found" ]
+			then	minix-service down ${drv}_0 || :
+				continue
+			fi
+			echo "Disks, by $drv:$found"
+			disk=$drv
+			c=$((c + 1))
 		done
 		if [ -n "$disk" ]
-		then	echo "The disk is /dev/c0d0, by $disk"
+		then	:
 		elif [ -z "$ramroot" ]
 		then	no_disk_root "no disk: none of $blkdrv found one"
 		else	echo "WARNING: no disk from $blkdrv"
@@ -390,6 +408,15 @@ fi
 # Mount the ProcFS instance that was loaded from the ramdisk, on the root FS.
 mount -e -n -t procfs none /proc || echo "WARNING: couldn't mount procfs"
 
+# The battery, the temperature, the lid and the power button, as the firmware
+# tells them: /proc/power.  Behind the boot's back, for a laptop's embedded
+# controller can take its time; a machine without ACPI has no such service.
+# acpi=0 leaves the firmware's methods alone.
+if [ X`sysenv arch` = Xx86_64 ] && [ X"`sysenv acpi`" != X0 ]
+then
+	minix-service up $ACPI &
+fi
+
 # Pseudo terminals for the terminal windows of the desktop (minix/rust/term).
 # On a disk root its own rc starts them (releasetools/rc.disk), with the same
 # label, by which pty finds the file system; gid is that of group tty.
@@ -398,6 +425,19 @@ then
 	minix-service up /service/pty -dev /dev/ptyp0 -args "gid=4" || :
 	mount -t ptyfs -o rslabel=ptyfs none /dev/pts >/dev/null ||
 		echo "WARNING: no pseudo terminals"
+
+	minix-service up /service/random -dev /dev/random ||
+		echo "WARNING: no random device"
+
+	# The network cards, by what /proc/pci says is there.
+	netstart || :
+
+	# The secret behind TCP's initial sequence numbers (releasetools/
+	# rc.disk): without one they can be guessed from off the machine.
+	isn=`sysctl -n net.inet.tcp.isn_secret 2>/dev/null`
+	[ -z "$isn" ] || sysctl -qw net.inet.tcp.isn_secret=\
+`dd if=/dev/random bs=$((${#isn} / 2)) count=1 2>/dev/null |
+	    hexdump -v -e '/1 "%02x"'`
 fi
 
 # Start the NetBSD rc infrastructure

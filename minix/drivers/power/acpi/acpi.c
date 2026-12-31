@@ -4,8 +4,10 @@
 #include <minix/acpi.h>
 
 #include "pci.h"
+#include "service.h"
 
 int acpi_enabled;
+int acpi_verbose;
 struct machine machine;
 
 /* don't know where ACPI tables are, we may need to access any memory */
@@ -14,7 +16,12 @@ static int init_mem_priv(void)
 	struct minix_mem_range mr;
 
 	mr.mr_base = 0;
+#ifdef __LP64__
+	/* Tables and registers may be anywhere the processor can reach. */
+	mr.mr_limit = 0xffffffffffffULL;
+#else
 	mr.mr_limit = 0xffffffff;
+#endif
 
 	return sys_privctl(SELF, SYS_PRIV_ADD_MEM, &mr);
 }
@@ -60,13 +67,25 @@ static ACPI_STATUS init_acpica(void)
 	if (ACPI_FAILURE(status))
 		return status;
 
+#ifndef __i386__
+	ec_early();
+#endif
+
 	status = AcpiInitializeObjects(0);
 	if (ACPI_FAILURE(status))
 		return status;
 
 	set_machine_mode();
-	
+
+#ifdef __i386__
 	pci_scan_devices();
+#else
+	/* The kernel's interrupts are the 8259s' and MSI: no device needs its
+	 * line looked up here.  What is wanted is the power (power.c). */
+	ec_find();
+	AcpiUpdateAllGpes();
+	power_init(1);
+#endif
 
 	return AE_OK;
 }
@@ -101,8 +120,22 @@ void init_acpi(void)
 static int sef_cb_init_fresh(int type, sef_init_info_t *info)
 {
 	int r;
+#ifndef __i386__
+	long v = 0;
+
+	/* What was in the queue of whoever was here before is not for us. */
+	if (type == SEF_INIT_RESTART)
+		sys_statectl(SYS_STATE_CLEAR_IPC_REFS, 0, 0);
+	env_parse("acpi_verbose", "d", 0, &v, 0, 1);
+	acpi_verbose = (int)v;
+#endif
 
 	init_acpi();
+#ifndef __i386__
+	if (!acpi_enabled)
+		return ENXIO;
+	sys_setalarm(POWER_TICK_MS * sys_hz() / 1000, 0);
+#endif
 
 	/* Let SEF know about ACPI special cache word. */
 	r = sef_llvm_add_special_mem_region((void*)0xCACACACA, 1,
@@ -144,6 +177,27 @@ int main(void)
 			printf("ACPI: driver_receive failed: %d\n", err);
 			continue;
 		}
+
+#ifndef __i386__
+		if (is_ipc_notify(ipc_status)) {
+			if (m.m_source == HARDWARE)
+				sci_interrupt(m.m_notify.interrupts);
+			else if (m.m_source == CLOCK) {
+				power_tick();
+				sys_setalarm(POWER_TICK_MS * sys_hz() / 1000,
+				    0);
+			}
+			work_run();
+			power_news();
+			continue;
+		}
+		/* Nobody has anything to ask here. */
+		if (IPC_STATUS_CALL(ipc_status) == SENDREC) {
+			m.m_type = ENOSYS;
+			ipc_sendnb(m.m_source, &m);
+		}
+		continue;
+#endif
 
 		switch (((struct acpi_request_hdr *)&m)->request) {
 		case ACPI_REQ_GET_IRQ:

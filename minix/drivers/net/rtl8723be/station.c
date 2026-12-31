@@ -47,10 +47,16 @@ join(struct rtl *d)
 	unsigned mask;
 	int n;
 
+	/* Listening only: go round again and keep the table, so that every
+	 * network is reported once and not once a round. */
+	if (!d->ssid_len) {
+		rtl_tune(d, 1, NULL);
+		return;
+	}
 	mask = d->secure ? WCN_BIT(WCN_SEC_WPA2_PSK) |
 	    WCN_BIT(WCN_SEC_WPA2_WPA3) : WCN_BIT(WCN_SEC_OPEN);
 	b = wcn_bss_best(&d->seen, d->ssid, d->ssid_len, mask);
-	if (!d->ssid_len || !b)
+	if (!b)
 		goto restart;
 	d->ap = *b;
 	d->ap.wmm = 0;	/* non-QoS, one shared management/data sequence */

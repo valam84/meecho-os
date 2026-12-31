@@ -76,6 +76,20 @@ def steps(m):
 	m.shot("text")
 	yield "a file selected and looked at"
 
+	click(400, line(3), 2)		# the editor, over the window
+	time.sleep(3)
+	m.shot("editor")
+	m.type("edited\n")
+	m.key("ctrl-s")
+	time.sleep(1)
+	m.shot("edited")
+	m.key("ctrl-q")
+	m.until("the editor stays", lambda: m.color(x0 + 460, y0 + line(16))
+	    == LIST and m.color(x0 + 600, y0 + 24) == FIELD)
+	time.sleep(1)
+	m.shot("back")
+	yield "the editor opens it"
+
 	m.key("ctrl-c")
 	click(400, line(1), 2)
 	time.sleep(.5)
@@ -124,7 +138,8 @@ def steps(m):
 	t = m.wait(r"^# ?$", 20)
 	m.shot("disk")
 	for want in [r"^all\.zip note\.txt renamed\.txt sub$",
-	    r"^sub/note \(2\)\.txt sub/note\.txt$", r"^one line$",
+	    r"^sub/note \(2\)\.txt sub/note\.txt$", r"^edited$",
+	    r"^one line$",
 	    r"/tmp/d/box$", r"note \(2\)\.txt$"]:
 		if not re.search(want, t, re.M):
 			raise RuntimeError("no %s in:\n%s" % (want, t))

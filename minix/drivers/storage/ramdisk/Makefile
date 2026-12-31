@@ -163,12 +163,14 @@ dir.readclock.drv:= minix/drivers/clock/readclock
 # The keyboard and mouse of a PC: PS/2, or USB ones the firmware makes look so.
 PROGRAMS+=		pckbd
 dir.pckbd:=	minix/drivers/hid/pckbd
-# The disks: SATA behind an AHCI controller, or virtio in a virtual machine,
-# both found through the PCI server.
+# The disks: SATA behind an AHCI controller, NVMe, or virtio in a virtual
+# machine, all found through the PCI server.
 PROGRAMS+=		pci
 dir.pci:=	minix/drivers/bus/pci
 PROGRAMS+=		ahci
 dir.ahci:=	minix/drivers/storage/ahci
+PROGRAMS+=		nvme
+dir.nvme:=	minix/drivers/storage/nvme
 PROGRAMS+=		virtio_blk
 dir.virtio_blk:= minix/drivers/storage/virtio_blk
 # USB keyboards and mice, for a machine with no PS/2 or whose firmware does
@@ -180,8 +182,42 @@ ETC+=			system.conf.d/${usbdrv}
 ETCSRC.system.conf.d/${usbdrv}= \
 	${NETBSDSRCDIR}/minix/drivers/usb/${usbdrv}/${usbdrv}.conf
 .endfor
+# Randomness: DHCP's transaction numbers, TCP's first ones, keys.
+PROGRAMS+=		random
+PROGRAMS+=		hexdump
+dir.hexdump:=	usr.bin/hexdump
+dir.random:=	minix/drivers/system/random
+ETC+=			system.conf.d/random
+ETCSRC.system.conf.d/random= \
+	${NETBSDSRCDIR}/minix/drivers/system/random/random.conf
+# The wired network: the cards QEMU has and Realtek's PCI Express ones, and
+# netstart, which picks the drivers this machine needs and asks DHCP for an
+# address.  dhcpcd hands what it learns to a shell script and its hooks,
+# which write /etc/resolv.conf with sed.
+.for netdrv in e1000 rtl8139 rtl8169 virtio_net
+PROGRAMS+=		${netdrv}
+dir.${netdrv}:=	minix/drivers/net/${netdrv}
+ETC+=			system.conf.d/${netdrv}
+ETCSRC.system.conf.d/${netdrv}= \
+	${NETBSDSRCDIR}/minix/drivers/net/${netdrv}/${netdrv}.conf
+.endfor
+ETC+=			netstart
+ETCSRC.netstart=	${NETBSDSRCDIR}/minix/drivers/net/netstart.sh
+PROGRAMS+=		dhcpcd
+dir.dhcpcd:=	external/bsd/dhcpcd/sbin/dhcpcd
+ETC+=			dhcpcd-run-hooks
+ETCSRC.dhcpcd-run-hooks= ${PROGROOT}/external/bsd/dhcpcd/sbin/dhcpcd/dhcpcd-run-hooks
+ETC+=			dhcpcd-hooks/20-resolv.conf
+ETCSRC.dhcpcd-hooks/20-resolv.conf= \
+	${NETBSDSRCDIR}/external/bsd/dhcpcd/dist/dhcpcd-hooks/20-resolv.conf
+PROGRAMS+=		route
+dir.route:=	sbin/route
+PROGRAMS+=		sed
+dir.sed:=	usr.bin/sed
 # The graphics of AMD's Trinity and Richland, and gputest, which runs it.
 # Nothing starts it by itself.
+PROGRAMS+=		acpi
+dir.acpi:=	minix/drivers/power/acpi
 PROGRAMS+=		radeon
 dir.radeon:=	minix/drivers/video/radeon
 ETC+=			system.conf.d/radeon
@@ -189,6 +225,25 @@ ETCSRC.system.conf.d/radeon= \
 	${NETBSDSRCDIR}/minix/drivers/video/radeon/radeon.conf
 ETC+=			gputest
 ETCSRC.gputest=	${NETBSDSRCDIR}/minix/drivers/video/radeon/gputest.sh
+# The RTL8723BE Wi-Fi card and wifitest, which lists the networks it hears.
+# Only when asked for: RAMDISK_WIFI names a directory outside the tree with
+# the card's firmware, rtl8723befw_36.bin, and the licence that must go
+# wherever it goes, LICENCE.rtlwifi-firmware.txt.  Nothing starts it by
+# itself.
+.if !empty(RAMDISK_WIFI)
+RAMDISK_DEFINES+=	-DRAMDISK_WIFI=1
+PROGRAMS+=		rtl8723be
+dir.rtl8723be:=	minix/drivers/net/rtl8723be
+ETC+=			system.conf.d/rtl8723be
+ETCSRC.system.conf.d/rtl8723be= \
+	${NETBSDSRCDIR}/minix/drivers/net/rtl8723be/rtl8723be.conf
+ETC+=			wifitest
+ETCSRC.wifitest=	${NETBSDSRCDIR}/minix/drivers/net/rtl8723be/wifitest.sh
+.for f in rtl8723befw_36.bin LICENCE.rtlwifi-firmware.txt
+ETC+=			firmware/${f}
+ETCSRC.firmware/${f}=	${RAMDISK_WIFI}/${f}
+.endfor
+.endif
 # And the driver that has the screen in place of fb, when screen(sh) says so.
 PROGRAMS+=		radeon_fb
 dir.radeon_fb:=	minix/drivers/video/radeon_fb
@@ -308,6 +363,25 @@ PROGRAMS+=		uds
 dir.uds:=	minix/net/uds
 ETC+=			system.conf.d/uds
 ETCSRC.system.conf.d/uds=	${NETBSDSRCDIR}/minix/net/uds/uds.conf
+# The two clients that need OpenSSL, a clock to believe certificates by, and
+# the certificates: one file, made here, because sorting them out on every
+# boot of a ramdisk (certctl) would cost seconds each time.
+.if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/crypto/external/bsd/openssh/bin/ssh/ssh)
+RAMDISK_DEFINES+=	-DRAMDISK_SSL=1
+PROGRAMS+=		ssh
+dir.ssh:=	crypto/external/bsd/openssh/bin/ssh
+PROGRAMS+=		ftp
+dir.ftp:=	usr.bin/ftp
+PROGRAMS+=		sntp
+dir.sntp:=	minix/usr.sbin/sntp
+CERTDATA=		${NETBSDSRCDIR}/external/mpl/mozilla-certdata/share
+EXTRA_SSL=		cert.pem
+CLEANFILES+=		cert.pem
+cert.pem: ${CERTDATA}/server.trust
+	while read c; do cat "${CERTDATA}/certs/$$c.pem" || exit 1; done \
+	    < ${CERTDATA}/server.trust > ${.TARGET}.tmp
+	mv ${.TARGET}.tmp ${.TARGET}
+.endif
 # The display server and a window to try it with (minix/rust), where the
 # "rust" stage of port/build-amd64.sh has made them.
 .if exists(${.OBJDIR:S,/minix/drivers/storage/ramdisk,,}/minix/rust/displayd/displayd)
@@ -322,6 +396,8 @@ PROGRAMS+=		shell
 dir.shell:=	minix/rust/shell
 PROGRAMS+=		term
 dir.term:=	minix/rust/term
+PROGRAMS+=		edit
+dir.edit:=	minix/rust/edit
 PROGRAMS+=		pty
 dir.pty:=	minix/drivers/tty/pty
 PROGRAMS+=		ptyfs
@@ -426,7 +502,7 @@ ${prog}: ${PROGROOT}/${dir.${prog}}/${prog}
 #	${MAKE} -C ${NETBSDSRCDIR}/${dir.${prog}} all
 .endfor # prog
 
-realall image:	proto.gen ${ETC:C/^/etc\//} ${EXTRA} \
+realall image:	proto.gen ${ETC:C/^/etc\//} ${EXTRA} ${EXTRA_SSL} \
 		etc/master.passwd etc/pwd.db etc/spwd.db etc/passwd etc/group
 	${_MKMSG_CREATE} "Generating ramdisk image"
 	${TOOL_MKFSMFS} ${MKFSMFS_FLAGS} image proto.gen || { rm -f image; false; }

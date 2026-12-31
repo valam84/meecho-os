@@ -6,7 +6,7 @@
 use crate::keymap::{char_of, plain};
 use crate::ui::{Input, Key, Ui};
 use meecho_display::{now, Buffer, Display, Event, NOTCH, SUBPIXEL};
-use meecho_raster::{Canvas, Damage, Rect};
+use meecho_raster::{Canvas, Damage, Rect, Scale};
 use std::io;
 
 /// How long a key is held before it repeats, and between two repeats.
@@ -15,7 +15,7 @@ const REPEAT: u64 = 33_000;
 /// Two clicks this near in time and place are a double one.
 const DOUBLE: u64 = 450_000;
 const NEAR: i32 = 4;
-/// A notch of the wheel moves by so many pixels.
+/// A notch of the wheel moves by so many points.
 const WHEEL: i32 = 84;
 /// Without news of a frame's showing, go on after this.
 const LOST: u64 = 200_000;
@@ -44,6 +44,7 @@ pub struct Pane {
     wheel: i32,
     /// The last press: button, count, time and place.
     click: (u32, u32, u64, (i32, i32)),
+    near: i32,
     /// The key that is held and when it repeats.
     held: Option<(u32, u64)>,
 
@@ -51,6 +52,8 @@ pub struct Pane {
     dirty: bool,
     /// A frame is on its way, sent then.
     sent: Option<u64>,
+    /// The server has not said when that was shown, nor anything since.
+    silent: bool,
     seq: u64,
     /// All pages are with the server: the next that is free is waited for.
     blocked: bool,
@@ -62,9 +65,14 @@ impl Pane {
     /// For the surface of this name, which is made already.  With `alpha` it
     /// can be seen through: see `Ui::set_ground`.
     pub fn new(surface: u32, size: (i32, i32), alpha: bool) -> Pane {
+        // Points are pixels.
+        Self::at_scale(surface, size, alpha, Scale::Normal)
+    }
+
+    pub fn at_scale(surface: u32, size: (i32, i32), alpha: bool, scale: Scale) -> Pane {
         Pane {
             surface,
-            ui: Ui::default(),
+            ui: Ui::at_scale(scale),
             size,
             alpha,
             pages: Vec::new(),
@@ -73,9 +81,11 @@ impl Pane {
             mods: 0,
             wheel: 0,
             click: (0, 0, 0, (0, 0)),
+            near: scale.px(NEAR),
             held: None,
             dirty: true,
             sent: None,
+            silent: false,
             seq: 0,
             blocked: false,
             last: 0,
@@ -95,6 +105,16 @@ impl Pane {
         self.size = size;
     }
 
+    /// The desktop has another scale: draw all of it anew.  The size that goes
+    /// with it comes by itself.
+    pub fn set_scale(&mut self, scale: Scale) {
+        self.ui.set_scale(scale);
+        self.near = scale.px(NEAR);
+        let (w, h) = self.size;
+        self.pages.iter_mut().for_each(|p| p.stale.add(Rect::new(0, 0, w, h)));
+        self.dirty = true;
+    }
+
     /// The pointer is on it.
     pub fn is_hot(&self) -> bool {
         self.pointer.is_some()
@@ -112,7 +132,13 @@ impl Pane {
             None if self.dirty => Some(0),
             None => self.wake(),
         };
-        self.held.map(|h| h.1).into_iter().chain(frame).min()
+        self.held.filter(|_| self.heard()).map(|h| h.1).into_iter().chain(frame).min()
+    }
+
+    /// A key repeats only while the server answers: of one that hangs or is
+    /// falling we would not learn that the key is up.
+    fn heard(&self) -> bool {
+        self.sent.is_none() && !self.silent
     }
 
     /// When the interface itself wants a pass.
@@ -123,17 +149,35 @@ impl Pane {
     /// Do what is due: keys that repeat, and the picture if it has changed.
     pub fn turn(&mut self, d: &mut Display, say: Say) -> io::Result<()> {
         let t = now();
-        if let Some((key, due)) = self.held.filter(|h| t >= h.1) {
+        if let Some((key, due)) = self.held.filter(|h| t >= h.1 && self.heard()) {
             // One at a time: what cannot be drawn is not to be piled up.
             self.held = Some((key, (due + REPEAT).max(t)));
             self.press(key, say);
+            self.exchange(d, say)?;
         }
         if self.sent.is_some_and(|s| t > s + LOST) {
-            self.sent = None;
+            (self.sent, self.silent) = (None, true);
         }
         let due = self.wake().is_some_and(|w| t >= w);
         if (self.dirty || due) && self.sent.is_none() {
+            self.ui.can_paste = d.can_paste();
             self.show(d, say)?;
+        }
+        Ok(())
+    }
+
+    /// Give to the clipboard and take from it what the last passes have asked
+    /// for.  The text comes before the next event: letters typed after Ctrl-V
+    /// stay after it.
+    fn exchange(&mut self, d: &mut Display, say: Say) -> io::Result<()> {
+        if let Some(text) = self.ui.copied.take() {
+            d.copy(self.surface, &text)?;
+        }
+        if let Some(id) = self.ui.asks.take() {
+            if let Some(text) = d.paste(self.surface)? {
+                self.ui.pasted = Some((id, text));
+                self.pass(self.input(), say);
+            }
         }
         Ok(())
     }
@@ -160,7 +204,17 @@ impl Pane {
     }
 
     /// Take in an event, if it is for this surface.
-    pub fn take(&mut self, e: Event, say: Say) {
+    pub fn take(&mut self, d: &mut Display, e: Event, say: Say) -> io::Result<()> {
+        if let Event::Clip { .. } = e {
+            // A menu may be open that offers to paste.
+            self.dirty = true;
+        }
+        self.ui.can_paste = d.can_paste();
+        self.hear(e, say);
+        self.exchange(d, say)
+    }
+
+    fn hear(&mut self, e: Event, say: Say) {
         if let Event::Released { buffer } = e {
             let mine = self.pages.iter_mut().filter(|p| p.buffer.id() == buffer);
             if mine.map(|p| p.buffer.release(buffer)).count() > 0 && std::mem::take(&mut self.blocked) {
@@ -171,6 +225,7 @@ impl Pane {
         if e.surface() != Some(self.surface) {
             return;
         }
+        self.silent = false;
         let at = |x: i32, y: i32| Some((x.div_euclid(SUBPIXEL), y.div_euclid(SUBPIXEL)));
         match e {
             Event::Resize { width, height, .. } => {
@@ -201,8 +256,8 @@ impl Pane {
                     let (b, n, t, q) = self.click;
                     let again = b == button
                         && time < t + DOUBLE
-                        && (p.0 - q.0).abs() <= NEAR
-                        && (p.1 - q.1).abs() <= NEAR;
+                        && (p.0 - q.0).abs() <= self.near
+                        && (p.1 - q.1).abs() <= self.near;
                     let n = if again { n + 1 } else { 1 };
                     self.click = (button, n, time, p);
                     self.pass(Input { pressed: Some((button, n)), ..self.input() }, say);

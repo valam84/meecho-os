@@ -25,7 +25,15 @@
 			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
 #endif
 #if defined(__x86_64__)
+			random ---644 0 0 etc/system.conf.d/random
+			e1000 ---644 0 0 etc/system.conf.d/e1000
+			rtl8139 ---644 0 0 etc/system.conf.d/rtl8139
+			rtl8169 ---644 0 0 etc/system.conf.d/rtl8169
+			virtio_net ---644 0 0 etc/system.conf.d/virtio_net
 			radeon ---644 0 0 etc/system.conf.d/radeon
+#if RAMDISK_WIFI == 1
+			rtl8723be ---644 0 0 etc/system.conf.d/rtl8723be
+#endif
 			radeon_fb ---644 0 0 etc/system.conf.d/radeon_fb
 			uds ---644 0 0 etc/system.conf.d/uds
 			xhci ---644 0 0 etc/system.conf.d/xhci
@@ -34,11 +42,20 @@
 			usb_mouse ---644 0 0 etc/system.conf.d/usb_mouse
 #endif
 		$
+#if RAMDISK_WIFI == 1
+		firmware d--755 0 0
+			rtl8723befw_36.bin ---644 0 0 etc/firmware/rtl8723befw_36.bin
+			LICENCE.rtlwifi-firmware.txt ---644 0 0 etc/firmware/LICENCE.rtlwifi-firmware.txt
+		$
+#endif
 		ssh d--755 0 0
 			sshd_config ---644 0 0 etc/sshd_config
 		$
 		openssl d--755 0 0
 			certs.conf ---644 0 0 etc/openssl/certs.conf
+#if RAMDISK_SSL == 1
+			cert.pem ---644 0 0 cert.pem
+#endif
 			certs d--755 0 0
 			$
 		$

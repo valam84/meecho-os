@@ -13,10 +13,14 @@ umask 022
 
 echo "Root is on `sysenv rootdevname`."
 
+# On a PC the ramdisk is a system of its own and has started some of these
+# services; the rest of the machines start all of them here.
+running() { [ -e "/proc/service/$1" ]; }
+
 # The source of randomness.  Nothing before this point needs one, and
 # several things after it do - the first being the secret behind TCP
 # initial sequence numbers, further along ssh.
-minix-service up /service/random -dev /dev/random ||
+running random || minix-service up /service/random -dev /dev/random ||
     echo "WARNING: no random device"
 
 # Локальные сокеты (AF_UNIX). Их даёт отдельная служба, и без неё
@@ -25,13 +29,13 @@ minix-service up /service/random -dev /dev/random ||
 # своим sshd-session, и без него соединение рвётся сразу после установки
 # TCP - "reexec socketpair: No such file or directory" в его отладке и
 # "kex_exchange_identification: Connection reset" у клиента.
-minix-service up /service/uds ||
+running uds || minix-service up /service/uds ||
     echo "WARNING: no local (AF_UNIX) sockets"
 
 # Псевдотерминалы. Интерактивной сессии по ssh без них не будет: шеллу
 # нужен управляющий терминал, а openpty(3) берёт его у этого драйвера.
 # gid - группа tty, её получают узлы /dev/pts/N (как в etc/usr/rc).
-minix-service up /service/pty -dev /dev/ptyp0 \
+running pty || minix-service up /service/pty -dev /dev/ptyp0 \
     -args "gid=$(stat -f %g /dev/ptmx)" ||
     echo "WARNING: no pseudo terminals"
 
@@ -69,7 +73,11 @@ then	netdrv="`sysenv netdrv`"
 else	netdrv=virtio_net
 fi
 
-if [ -x "/service/$netdrv" ]
+# A PC says what cards it has, and netstart starts what they need.
+if [ -x /sbin/netstart ]
+then
+	/sbin/netstart
+elif [ -x "/service/$netdrv" ]
 then
 	minix-service up "/service/$netdrv" -label "${netdrv}_0" -args instance=0 || echo "WARNING: no network driver"
 	minix-service up /service/lwip -dev /dev/bpf || echo "WARNING: no network stack"
@@ -113,24 +121,24 @@ then
 			echo "Leased on $netif:"
 			ifconfig "$netif" | grep 'inet '
 		fi
-
-		# The secret behind TCP initial sequence numbers.  Without
-		# one the stack numbers its connections from a known start,
-		# which is what makes them guessable from off the machine.
-		# An attempt, not a requirement: the only entropy source on
-		# this port is interrupt timing, a machine this quiet has
-		# almost none, and /dev/random is usually still unseeded
-		# here.  Waiting for it would hold up every boot.
-		isnlen=`sysctl -n net.inet.tcp.isn_secret |
-		    awk '{print length/2}'`
-		isn=`dd if=/dev/random bs=$isnlen count=1 2>/dev/null |
-		    hexdump -v -e '/1 "%02x"'`
-		if [ -n "$isn" ]
-		then	sysctl -qw net.inet.tcp.isn_secret=$isn
-		fi
 	else
 		echo "WARNING: no network interface"
 	fi
+fi
+
+# The secret behind TCP initial sequence numbers.  Without
+# one the stack numbers its connections from a known start,
+# which is what makes them guessable from off the machine.
+# An attempt, not a requirement: the only entropy source on
+# this port is interrupt timing, a machine this quiet has
+# almost none, and /dev/random is usually still unseeded
+# here.  Waiting for it would hold up every boot.
+isnlen=`sysctl -n net.inet.tcp.isn_secret 2>/dev/null |
+    awk '{print length/2}'`
+isn=`dd if=/dev/random bs=$isnlen count=1 2>/dev/null |
+    hexdump -v -e '/1 "%02x"'`
+if [ -n "$isnlen" ] && [ -n "$isn" ]
+then	sysctl -qw net.inet.tcp.isn_secret=$isn
 fi
 
 # The CA store for TLS clients (libfetch, and so pkg_add and ftp).  The
@@ -138,10 +146,21 @@ fi
 # holds are hash links into it plus one concatenated file, and certctl(8)
 # makes those from certs.conf.  Once, on the first boot: it takes a few
 # seconds of openssl(1) per certificate and nothing changes afterwards.
-if [ -x /usr/sbin/certctl ] && [ ! -f /etc/openssl/certs/ca-certificates.crt ]
+# A PC's root has them in one file already, made with the ramdisk.
+if [ ! -f /etc/openssl/cert.pem ] && [ -x /usr/sbin/certctl ] && [ ! -f /etc/openssl/certs/ca-certificates.crt ]
 then
 	echo "Building the CA certificate store"
 	/usr/sbin/certctl rehash || echo "WARNING: certctl failed"
+fi
+
+# ssh, for whoever's key is there; without one nobody could enter (no
+# passwords: etc/sshd_config), and there is nothing to make a host key for.
+if [ -x /usr/sbin/sshd ] &&
+   [ -f /etc/ssh/authorized_keys -o -f /root/.ssh/authorized_keys ]
+then
+	[ -f /etc/ssh/ssh_host_ed25519_key ] ||
+	    ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+	/usr/sbin/sshd || echo "WARNING: sshd did not start"
 fi
 
 exit 0

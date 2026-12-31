@@ -67,6 +67,8 @@ struct usb_driver {
 
 int usb_send_urb(struct usb_urb *urb);
 int usb_init(char *name);
+void usb_hcd_news(struct usb_driver *ud);
+endpoint_t usb_hcd(void);
 int usb_handle_msg(struct usb_driver *ubd, message *msg);
 
 #endif

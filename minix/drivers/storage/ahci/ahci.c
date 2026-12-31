@@ -2581,8 +2581,12 @@ static int ahci_open(devminor_t minor, int access)
 
 		ps->part[0].dv_size = ps->lba_count * ps->sector_size;
 
-		partition(&ahci_dtab, ps->device * DEV_PER_DRIVE, P_PRIMARY,
-			!!(ps->flags & FLAG_ATAPI));
+		if (ps->flags & FLAG_ATAPI)
+			partition(&ahci_dtab, ps->device * DEV_PER_DRIVE,
+				P_PRIMARY, TRUE);
+		else
+			partition_lba(&ahci_dtab, ps->device * DEV_PER_DRIVE,
+				ps->sector_size);
 
 		blockdriver_mt_set_workers(ps->device, ps->queue_depth);
 	}

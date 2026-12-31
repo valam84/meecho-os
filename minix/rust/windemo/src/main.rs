@@ -2,6 +2,8 @@
 //! is pressed and turned, which has the focus.  For trying the display
 //! server: they can be moved, resized and closed, and every third is
 //! translucent.  With -a something moves all the time, for looking at frames.
+//! With -c it is a program that is after the clipboard: it tries to read it all
+//! the time, and to put something else there while it is not in front.
 
 use meecho_display::{button, now, say, warn, Buffer, Display, Event, NOTCH, SUBPIXEL};
 use meecho_palette as palette;
@@ -12,8 +14,9 @@ use std::io;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: windemo [-a] [-n windows] [-t seconds] [-v]
+const USAGE: &str = "usage: windemo [-a] [-c] [-n windows] [-t seconds] [-v]
 	-a	move something all the time
+	-c	try to get at the clipboard all the time, and print what it gives
 	-n	how many windows, 2
 	-t	stop after so many seconds
 	-v	print every event";
@@ -27,20 +30,24 @@ const LINE: i32 = 27;
 const TINTS: [u32; 4] = [palette::ACCENT, palette::MAGENTA, palette::GREEN, palette::YELLOW];
 /// How much of what is behind a translucent window it hides, of 255.
 const HIDES: u32 = 212;
+/// Between two tries at the clipboard, in microseconds.
+const SNOOP: u64 = 50_000;
 
 struct Options {
     animate: bool,
+    snoop: bool,
     windows: u32,
     seconds: Option<u64>,
     verbose: bool,
 }
 
 fn options() -> Option<Options> {
-    let mut o = Options { animate: false, windows: 2, seconds: None, verbose: false };
+    let mut o = Options { animate: false, snoop: false, windows: 2, seconds: None, verbose: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-a" => o.animate = true,
+            "-c" => o.snoop = true,
             "-n" => o.windows = args.next()?.parse().ok()?,
             "-t" => o.seconds = Some(args.next()?.parse().ok()?),
             "-v" => o.verbose = true,
@@ -84,6 +91,7 @@ struct Window {
     stale: bool,
     /// Committed and not shown yet: the next frame would come too early.
     waiting: bool,
+    focused: bool,
     closed: bool,
     seq: u64,
 }
@@ -106,6 +114,7 @@ impl Window {
             ball: 0,
             stale: true,
             waiting: false,
+            focused: false,
             closed: false,
             seq: 0,
         })
@@ -171,6 +180,7 @@ impl Window {
             Event::Shown { seq, .. } => self.waiting = seq < self.seq,
             Event::Resize { width, height, .. } => self.size = (width as i32, height as i32),
             Event::Close { .. } => self.closed = true,
+            Event::Focus { gained, .. } => self.focused = gained,
             Event::PointerMove { x, y, .. } => {
                 let (x, y) = (x.div_euclid(SUBPIXEL), y.div_euclid(SUBPIXEL));
                 self.pointer = Some((x, y));
@@ -236,6 +246,7 @@ fn run(o: &Options) -> io::Result<()> {
     let start = now();
     let until = o.seconds.map(|s| start + s * 1_000_000);
     let (mut last, mut gaps) = (0, Vec::new());
+    let (mut got, mut tries) = (String::new(), 0);
     loop {
         for w in &mut windows {
             w.draw(&mut d, &mut face, o.animate)?;
@@ -248,7 +259,23 @@ fn run(o: &Options) -> io::Result<()> {
         if left == Some(0) {
             break;
         }
+        if o.snoop {
+            for w in &windows {
+                tries += 1;
+                match d.paste(w.id)? {
+                    Some(text) if *text != *got => {
+                        say!("got \"{text}\"");
+                        got = text.to_string();
+                    }
+                    _ => {}
+                }
+                if !w.focused {
+                    d.copy(w.id, "forged")?;
+                }
+            }
+        }
         // Everything that has come, then one drawing.
+        let left = if o.snoop { Some(left.unwrap_or(SNOOP).min(SNOOP)) } else { left };
         let mut limit = left.map(Duration::from_micros);
         while let Some(e) = d.next(limit)? {
             limit = Some(Duration::ZERO);
@@ -273,6 +300,9 @@ fn run(o: &Options) -> io::Result<()> {
         while let Some(i) = windows.iter().position(|w| w.closed) {
             d.destroy_surface(windows.remove(i).id)?;
         }
+    }
+    if o.snoop {
+        say!("windemo: {tries} tries");
     }
     gaps.sort_unstable();
     if let (true, Some(worst)) = (o.animate, gaps.last()) {

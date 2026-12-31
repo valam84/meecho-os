@@ -1,6 +1,6 @@
 //! The demo as a picture, made on this machine, after a script of a user's
 //! doings: `shot FILE DIRECTORY WORD...`, a PPM.  Words: `at:X,Y` moves the
-//! pointer, `press:B` and `release:B` a button, `key:K,MODS` a key by its
+//! pointer in pixels, `wheel:N` scrolls N points, `press:B` and `release:B` a button, `key:K,MODS` a key by its
 //! usage on the keyboard's page, `away` takes the pointer out, `time` says
 //! what a pass and a picture cost here.
 //!
@@ -15,8 +15,16 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let file = args.next().expect("a file");
     let mut demo = uidemo::Demo::new(args.next().unwrap_or("/".into()).as_ref());
-    let (w, h) = (1000, 620);
-    let mut ui = Ui::default();
+    // The guest may have received Resize to leave room for the frame.
+    let scale = theme::scale();
+    let (w, h) = match std::env::var("SHOT_SIZE") {
+        Ok(size) => {
+            let (w, h) = size.split_once('x').expect("SHOT_SIZE=WIDTHxHEIGHT");
+            (w.parse().unwrap(), h.parse().unwrap())
+        }
+        Err(_) => (scale.px(1000), scale.px(620)),
+    };
+    let mut ui = Ui::at_scale(scale);
     let mut i = Input { now: 1_000_000, focused: true, ..Input::default() };
     let mut px = vec![0u32; (w * h) as usize];
     let mut timed = false;
@@ -28,6 +36,7 @@ fn main() {
         match (what, &n[..]) {
             ("at", [x, y]) => i.pointer = Some((*x, *y)),
             ("away", _) => i.pointer = None,
+            ("wheel", [wheel]) => pass(Input { wheel: *wheel, ..i }),
             ("press", [b]) => pass(Input { pressed: Some((*b as u32, 1)), ..i }),
             ("release", [b]) => pass(Input { released: Some(*b as u32), ..i }),
             ("key", [k, m]) => {

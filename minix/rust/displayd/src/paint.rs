@@ -5,11 +5,42 @@
 use crate::picture::{glass, Picture};
 use meecho_palette as palette;
 use meecho_raster::shape::{coverage, round_rect, segment};
-use meecho_raster::{fade, premultiply, Canvas, Image, Rect, Stencil};
+use meecho_raster::{fade, premultiply, Canvas, Image, Rect, Scale, Stencil};
 use meecho_text::{Face, Font};
+use std::cell::Cell;
 
-/// The height of a title bar.
+thread_local! {
+    /// The server is one thread, and a test has a desktop of its own.
+    static SCALE: Cell<Scale> = Cell::new(Scale::parse(&std::env::var("MEECHO_SCALE").unwrap_or_default()));
+}
+
+/// What the desktop is drawn in, MEECHO_SCALE until the user chooses.  All
+/// frame geometry, including the compositor's hit tests, uses this grid.
+pub fn scale() -> Scale {
+    SCALE.get()
+}
+
+/// What has been made for the scale before is wrong then: `Decor::rescale`.
+pub fn set_scale(scale: Scale) {
+    SCALE.set(scale);
+}
+
+pub fn px(points: i32) -> i32 {
+    scale().px(points)
+}
+
+/// Height of a title bar in points.
 pub const BAR: i32 = 34;
+
+pub fn bar_height() -> i32 {
+    px(BAR)
+}
+
+/// Space for a scaled window's content, leaving its edges on screen.
+pub fn room(work: Rect) -> (i32, i32) {
+    (work.w - 2 * EDGE, work.h - bar_height() - EDGE)
+}
+
 /// The edge, a line around bar and content.
 pub const EDGE: i32 = 1;
 /// How round the corners are.
@@ -71,7 +102,7 @@ pub enum Frame {
 
 impl Frame {
     fn bar(self) -> i32 {
-        if self.is_bare() { 0 } else { BAR }
+        if self.is_bare() { 0 } else { bar_height() }
     }
 
     fn edge(self) -> i32 {
@@ -79,7 +110,7 @@ impl Frame {
     }
 
     fn round(self) -> i32 {
-        if self.is_flat() { 0 } else { ROUND }
+        if self.is_flat() { 0 } else { px(ROUND) }
     }
 
     fn is_flat(self) -> bool {
@@ -102,6 +133,12 @@ impl Mask {
         let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
         let coverage = pixels.map(|(x, y)| coverage(f(x as f32 + 0.5, y as f32 + 0.5)) as u8);
         Mask { coverage: coverage.collect(), width }
+    }
+
+    /// Evaluate the vector outline in points, but coverage in pixels.
+    fn icon(f: impl Fn(f32, f32) -> f32) -> Mask {
+        let k = scale().factor();
+        Mask::make(px(ICON), px(ICON), |x, y| k * f(x / k, y / k))
     }
 
     fn stencil(&self) -> Stencil<'_> {
@@ -152,7 +189,7 @@ pub fn outer(content: Rect, frame: Frame) -> Rect {
 
 /// The content of a window that fills `r`.
 pub fn filling(r: Rect) -> Rect {
-    Rect::new(r.x, r.y + BAR, r.w, r.h - BAR)
+    Rect::new(r.x, r.y + bar_height(), r.w, r.h - bar_height())
 }
 
 /// All that a window touches, the shadow with it.
@@ -162,11 +199,13 @@ pub fn extent(content: Rect, frame: Frame) -> Rect {
 }
 
 fn spread(o: Rect) -> Rect {
-    Rect::new(o.x - REACH, o.y - REACH, o.w + 2 * REACH, o.h + 2 * REACH + DROP)
+    Rect::new(o.x - px(REACH), o.y - px(REACH), o.w + 2 * px(REACH), o.h + 2 * px(REACH) + px(DROP))
 }
 
+/// All that the title bar's things are drawn on: in a window that is too narrow
+/// for its buttons that is the edge too.
 pub fn bar(content: Rect) -> Rect {
-    Rect::new(content.x, content.y - BAR, content.w, BAR)
+    Rect::new(content.x - EDGE, content.y - bar_height(), content.w + 2 * EDGE, bar_height())
 }
 
 /// Where a button is, the way out in the corner.
@@ -175,7 +214,7 @@ pub fn button(content: Rect, b: Button, can: Can) -> Rect {
         return Rect::default();
     }
     let n = BUTTONS.iter().take_while(|o| **o != b).filter(|o| can.has(**o)).count() as i32;
-    Rect::new(content.right() - 4 - (n + 1) * BUTTON, content.y - BAR, BUTTON, BAR)
+    Rect::new(content.right() - px(4) - (n + 1) * px(BUTTON), content.y - bar_height(), px(BUTTON), bar_height())
 }
 
 pub fn button_at(content: Rect, can: Can, x: i32, y: i32) -> Option<Button> {
@@ -202,9 +241,21 @@ pub struct Decor {
 impl Decor {
     pub fn new(width: i32, height: i32) -> Decor {
         let background = crate::picture::background(width, height);
-        let r = ROUND as f32;
+        Decor::around(glass(&background), background)
+    }
+
+    /// Everything but the background anew, in the scale there is now.
+    pub fn rescale(&mut self) {
+        let nothing = || Picture::make(1, 1, false, |_, _| 0);
+        let glass = std::mem::replace(&mut self.glass, nothing());
+        let background = std::mem::replace(&mut self.background, nothing());
+        *self = Decor::around(glass, background);
+    }
+
+    fn around(glass: Picture, background: Picture) -> Decor {
+        let r = px(ROUND) as f32;
         let corner = |right: bool, bottom: bool| {
-            Mask::make(ROUND, ROUND, |x, y| {
+            Mask::make(px(ROUND), px(ROUND), |x, y| {
                 let (x, y) = (if right { r - x } else { x }, if bottom { r - y } else { y });
                 round_rect(x, y, 2.0 * r, 2.0 * r, 2.0 * r, 2.0 * r, r)
             })
@@ -219,31 +270,31 @@ impl Decor {
         let font: &[u8] = include_bytes!("../../../../external/ofl/inter/dist/Inter-Regular.ttf");
         let font = Font::parse(font).expect("Inter is a font");
         Decor {
-            glass: glass(&background),
+            glass,
             background,
-            shadows: [shadow(24.0, 84.0), shadow(REACH as f32, 150.0)],
+            shadows: [shadow(px(24) as f32, 84.0), shadow(px(REACH) as f32, 150.0)],
             edges: [edge(palette::LINE, 200), edge(palette::DIM, 220)],
             corners: [corner(false, false), corner(true, false), corner(false, true), corner(true, true)],
-            disc: Mask::make(DISC, DISC, |x, y| {
-                let c = DISC as f32 / 2.0;
+            disc: Mask::make(px(DISC), px(DISC), |x, y| {
+                let c = px(DISC) as f32 / 2.0;
                 round_rect(x, y, c, c, c, c, c)
             }),
-            close: Mask::make(ICON, ICON, |x, y| {
+            close: Mask::icon(|x, y| {
                 line(x, y, &[(4.0, 4.0), (12.0, 12.0)]).min(line(x, y, &[(12.0, 4.0), (4.0, 12.0)]))
             }),
-            maximise: Mask::make(ICON, ICON, |x, y| square(x, y, 8.0, 8.0, 4.5)),
-            minimise: Mask::make(ICON, ICON, |x, y| line(x, y, &[(3.5, 8.5), (12.5, 8.5)])),
-            restore: Mask::make(ICON, ICON, |x, y| {
+            maximise: Mask::icon(|x, y| square(x, y, 8.0, 8.0, 4.5)),
+            minimise: Mask::icon(|x, y| line(x, y, &[(3.5, 8.5), (12.5, 8.5)])),
+            restore: Mask::icon(|x, y| {
                 let behind = line(x, y, &[(6.0, 4.0), (6.0, 3.0), (13.0, 3.0), (13.0, 10.0), (12.0, 10.0)]);
                 square(x, y, 6.5, 9.5, 3.5).min(behind)
             }),
-            face: Face::new(font, TITLE_SIZE),
+            face: Face::new(font, TITLE_SIZE * scale().factor()),
         }
     }
 
     /// Draw a title for a window so wide, if it is not that already.
     pub fn letter(&mut self, l: &mut Label, title: &str, content_width: i32, buttons: i32) {
-        let room = (content_width - TITLE_LEFT - 8 - buttons * BUTTON).max(0);
+        let room = (content_width - px(TITLE_LEFT) - px(8) - buttons * px(BUTTON)).max(0);
         let natural = self.face.width(title).ceil() as i32;
         let room = room.min(natural);
         if l.text == title && l.room == room {
@@ -321,14 +372,14 @@ impl Decor {
     /// The four corner squares of `o`, each with its shape.
     fn corners(&self, o: Rect) -> impl Iterator<Item = (&Mask, i32, i32)> {
         self.corners.iter().enumerate().map(move |(i, m)| {
-            let x = if i % 2 == 0 { o.x } else { o.right() - ROUND };
-            let y = if i < 2 { o.y } else { o.bottom() - ROUND };
+            let x = if i % 2 == 0 { o.x } else { o.right() - px(ROUND) };
+            let y = if i < 2 { o.y } else { o.bottom() - px(ROUND) };
             (m, x, y)
         })
     }
 
     fn bar(&self, c: &mut Canvas, l: &Look, o: Rect, r: Rect) {
-        let b = Rect::new(o.x, o.y, o.w, BAR);
+        let b = Rect::new(o.x, o.y, o.w, bar_height());
         let r = r.intersect(&b);
         if r.is_empty() {
             return;
@@ -345,8 +396,8 @@ impl Decor {
         if l.frame.is_flat() {
             fill(c, b);
         } else {
-            fill(c, Rect::new(o.x + ROUND, o.y, o.w - 2 * ROUND, ROUND));
-            fill(c, Rect::new(o.x, o.y + ROUND, o.w, BAR - ROUND));
+            fill(c, Rect::new(o.x + px(ROUND), o.y, o.w - 2 * px(ROUND), px(ROUND)));
+            fill(c, Rect::new(o.x, o.y + px(ROUND), o.w, bar_height() - px(ROUND)));
             for (m, x, y) in self.corners(o).take(2) {
                 if l.active {
                     c.draw_masked(&glass, (0, 0), &m.stencil(), x, y, r, l.opacity);
@@ -358,8 +409,8 @@ impl Decor {
 
         let label = Stencil::new(&l.label.coverage, l.label.width);
         let color = if l.active { palette::BRIGHT } else { palette::MUTED };
-        let y = o.y + (BAR - label.height()) / 2;
-        c.tint(&label, l.content.x + TITLE_LEFT, y, r, color, l.opacity);
+        let y = o.y + (bar_height() - label.height()) / 2;
+        c.tint(&label, l.content.x + px(TITLE_LEFT), y, r, color, l.opacity);
         for b in BUTTONS {
             let at = button(l.content, b, l.can);
             let r = r.intersect(&at);
@@ -369,7 +420,7 @@ impl Decor {
             let hot = l.hot.filter(|h| h.0 == b);
             let middle = |size: i32| (at.x + (at.w - size) / 2, at.y + (at.h - size) / 2);
             if let Some((_, pressed)) = hot {
-                let (x, y) = middle(DISC);
+                let (x, y) = middle(self.disc.width);
                 let (color, much) = match b {
                     Button::Close => (palette::RED, if pressed { 170 } else { 255 }),
                     _ => (palette::BRIGHT, if pressed { 60 } else { 34 }),
@@ -387,13 +438,13 @@ impl Decor {
                 _ if l.active => palette::TEXT,
                 _ => palette::MUTED,
             };
-            let (x, y) = middle(ICON);
+            let (x, y) = middle(icon.width);
             c.tint(&icon.stencil(), x, y, r, color, l.opacity);
         }
     }
 
     fn content(&self, c: &mut Canvas, l: &Look, o: Rect, r: Rect) {
-        let below = Rect::new(o.x, o.y + BAR, o.w, o.h - BAR);
+        let below = Rect::new(o.x, o.y + bar_height(), o.w, o.h - bar_height());
         let r = r.intersect(&below);
         if r.is_empty() {
             return;
@@ -421,7 +472,7 @@ impl Decor {
             return;
         }
         for (m, x, y) in self.corners(o).skip(2) {
-            let square = Rect::new(x, y, ROUND, ROUND).intersect(&r);
+            let square = Rect::new(x, y, px(ROUND), px(ROUND)).intersect(&r);
             for bare in around(square, picture) {
                 c.tint(&m.stencil(), x, y, bare, palette::SURFACE, l.opacity);
             }
@@ -491,17 +542,19 @@ fn paint(c: &mut Canvas, r: Rect, color: u32, opacity: u32) {
 /// itself: it would show through a translucent one.
 fn shadow(reach: f32, dark: f32) -> Picture {
     // Straight in the middle, also for the part that lies lower.
-    let side = 2 * (REACH + DROP + ROUND + 6) + 1;
-    let (w, h) = ((side - 2 * REACH) as f32 / 2.0, (side - 2 * REACH - DROP) as f32 / 2.0);
-    let (cx, cy) = (side as f32 / 2.0, REACH as f32 + h);
+    let (reach_px, drop, round) = (px(REACH), px(DROP), px(ROUND));
+    let side = 2 * (reach_px + drop + round + px(6)) + 1;
+    let (w, h) = ((side - 2 * reach_px) as f32 / 2.0, (side - 2 * reach_px - drop) as f32 / 2.0);
+    let (cx, cy) = (side as f32 / 2.0, reach_px as f32 + h);
+    let inset = px(4) as f32;
     Picture::make(side, side, true, |x, y| {
         let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-        let window = coverage(round_rect(x, y, cx, cy, w, h, ROUND as f32)) as f32 / 255.0;
+        let window = coverage(round_rect(x, y, cx, cy, w, h, round as f32)) as f32 / 255.0;
         // One wide and soft, below; one close, that parts edge and ground.
-        let d = round_rect(x, y, cx, cy + DROP as f32, w - 4.0, h - 4.0, ROUND as f32);
-        let wide = (1.0 - (d + 6.0) / reach).clamp(0.0, 1.0);
-        let d = round_rect(x, y, cx, cy + 1.0, w, h, ROUND as f32);
-        let near = (1.0 - d / 5.0).clamp(0.0, 1.0);
+        let d = round_rect(x, y, cx, cy + drop as f32, w - inset, h - inset, round as f32);
+        let wide = (1.0 - (d + px(6) as f32) / reach).clamp(0.0, 1.0);
+        let d = round_rect(x, y, cx, cy + 1.0, w, h, round as f32);
+        let near = (1.0 - d / px(5) as f32).clamp(0.0, 1.0);
         let a = dark * wide * wide + 46.0 * near * near;
         premultiply(0, (a.min(255.0) * (1.0 - window) + 0.5) as u32)
     })
@@ -509,10 +562,10 @@ fn shadow(reach: f32, dark: f32) -> Picture {
 
 /// The line around a window.
 fn edge(color: u32, much: u32) -> Picture {
-    let side = 2 * ROUND + 1;
+    let side = 2 * px(ROUND) + 1;
     let h = side as f32 / 2.0;
     Picture::make(side, side, true, |x, y| {
-        let d = round_rect(x as f32 + 0.5, y as f32 + 0.5, h, h, h, h, ROUND as f32);
+        let d = round_rect(x as f32 + 0.5, y as f32 + 0.5, h, h, h, h, px(ROUND) as f32);
         let ring = coverage(d) - coverage(d + EDGE as f32);
         premultiply(color, ring * much / 255)
     })

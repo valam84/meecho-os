@@ -9,15 +9,19 @@
 pub mod apps;
 mod look;
 pub mod menu;
+pub mod net;
 pub mod notes;
 pub mod panel;
+pub mod power;
 pub mod screen;
 pub mod services;
+pub mod size;
 pub mod switcher;
 
 use meecho_display::{state, Action, Desk, Event};
+use meecho_sys::net::Interface;
 use meecho_sys::time::Time;
-use meecho_toolkit::{key, theme, Icon, Rect, Ui};
+use meecho_toolkit::{key, theme, Icon, Rect, Scale, Ui};
 use std::collections::HashMap;
 
 /// What is open above the panel: one thing at a time.
@@ -25,6 +29,9 @@ use std::collections::HashMap;
 pub enum Open {
     Start,
     Notes,
+    Network,
+    Power,
+    Size,
     /// The menu of a window's button, which begins at `x`.
     Window { number: u32, x: i32 },
 }
@@ -43,6 +50,9 @@ pub enum Part {
 pub enum Order {
     Act(u32, Action),
     Layout,
+    Scale(Scale),
+    /// Seconds.
+    Rest(u32),
     Start(apps::App),
     /// A command, in a terminal.
     Run(String),
@@ -66,6 +76,16 @@ pub struct Shell {
     shut: Option<(Open, u64)>,
     menu: menu::Menu,
     pub notes: notes::Notes,
+    /// The network's interfaces, but the one inside.
+    pub net: Vec<Interface>,
+    pub power: power::Power,
+    /// The user knows that it is low (1), or nearly empty (2).
+    told_low: u8,
+    /// The screen in pixels, and what it is drawn in.
+    pub screen: (i32, i32),
+    pub scale: Scale,
+    /// Dark after so many seconds, 0: never.
+    pub rest: u32,
     pub switch: Option<switcher::Switch>,
     pub orders: Vec<Order>,
     /// All pictures may be out of date.
@@ -78,13 +98,16 @@ impl Shell {
             Part::Panel => self.panel_ui(ui),
             Part::Popup(Open::Start) => self.start_ui(ui),
             Part::Popup(Open::Notes) => self.notes_ui(ui),
+            Part::Popup(Open::Network) => self.net_ui(ui),
+            Part::Popup(Open::Power) => self.power_ui(ui),
+            Part::Popup(Open::Size) => self.size_ui(ui),
             Part::Popup(Open::Window { number, .. }) => self.window_ui(number, ui),
             Part::Switcher => self.switch_ui(ui),
             Part::Note(id) => self.note_ui(id, ui),
         }
     }
 
-    /// Where it is on a screen of this size; notes have places of their own.
+    /// Where it is on a screen of this size, in points; notes have places of their own.
     pub fn place(&self, part: Part, (w, h): (i32, i32)) -> Rect {
         let floor = h - panel::HEIGHT - 8;
         let above = |x: i32, (pw, ph): (i32, i32)| {
@@ -95,9 +118,12 @@ impl Shell {
             Part::Panel => Rect::new(0, h - panel::HEIGHT, w, panel::HEIGHT),
             Part::Popup(Open::Start) => above(8, (menu::WIDTH, menu::height(self.apps.len()))),
             Part::Popup(Open::Notes) => above(w, (notes::WIDTH + 16, 480)),
+            Part::Popup(Open::Network) => above(w, self.net_size()),
+            Part::Popup(Open::Power) => above(w, Self::POWER),
+            Part::Popup(Open::Size) => above(w, Self::SIZE),
             Part::Popup(Open::Window { x, .. }) => above(x, menu::WINDOW),
             Part::Switcher => {
-                let (sw, sh) = self.switch.as_ref().map_or((0, 0), |s| s.size());
+                let (sw, sh) = self.switch.as_ref().map_or((0, 0), |s| s.size(h - panel::HEIGHT - 16));
                 Rect::new(0, 0, w, h - panel::HEIGHT).middle(sw.min(w), sh)
             }
             Part::Note(_) => Rect::new(w - notes::WIDTH - 12, 0, notes::WIDTH, 0),
@@ -154,6 +180,8 @@ impl Shell {
         match k {
             key::SUPER => self.toggle(Open::Start, now),
             key::N => self.toggle(Open::Notes, now),
+            key::PLUS | key::PAD_PLUS => self.step_size(true),
+            key::MINUS | key::PAD_MINUS => self.step_size(false),
             key::ENTER | key::T => self.orders.extend(app(apps::TERMINAL).map(Order::Start)),
             key::E => self.orders.extend(app(apps::FILES).map(Order::Start)),
             _ if (key::ONE..key::ONE + 9).contains(&k) => {
@@ -176,7 +204,7 @@ mod tests {
     const NOW: u64 = 1_000_000_000;
 
     fn shell() -> Shell {
-        Shell { apps: apps::all(), ..Shell::default() }
+        Shell { apps: apps::all(), screen: SCREEN, ..Shell::default() }
     }
 
     fn window(s: &mut Shell, window: u32, state: u32) {
@@ -316,6 +344,51 @@ mod tests {
         assert_eq!(s.switch, None);
     }
 
+    #[test]
+    fn the_size_is_chosen_with_the_mouse_and_with_keys() {
+        let (mut s, mut ui, part) = (shell(), Ui::default(), Part::Popup(Open::Size));
+        s.toggle(Open::Size, NOW);
+        click(&mut s, part, &mut ui, 210, 88, 1);
+        click(&mut s, part, &mut ui, 60, 216, 1);
+        click(&mut s, part, &mut ui, 300, 216, 1);  // as it is
+        assert_eq!(s.orders, [Order::Scale(Scale::Larger), Order::Rest(300)]);
+        // It stays open: the user looks and may choose again.
+        assert_eq!(s.open, Some(Open::Size));
+        s.orders.clear();
+        s.scale = Scale::Larger;
+        let steps = [key::PLUS, key::PAD_MINUS];
+        let _ = steps.map(|key| s.hear(&Event::ShellKey { time: NOW, key, mods: 8 }, NOW));
+        assert_eq!(s.orders, [Order::Scale(Scale::Double), Order::Scale(Scale::Large)]);
+        // There is no more and no less than there is.
+        s.orders.clear();
+        for scale in [Scale::Normal, Scale::Double] {
+            s.scale = scale;
+            s.step_size(scale == Scale::Double);
+        }
+        // Nor what the screen has no room for.
+        (s.screen, s.scale) = ((1024, 768), Scale::Larger);
+        s.step_size(true);
+        click(&mut s, part, &mut ui, 300, 88, 1);
+        assert_eq!(s.orders, []);
+    }
+
+    #[test]
+    fn a_long_menu_is_seen_piece_by_piece() {
+        let (mut s, mut ui, part) = (shell(), Ui::default(), Part::Popup(Open::Start));
+        s.toggle(Open::Start, NOW);
+        let go = |s: &mut Shell, ui: &mut Ui, i: Input| ui.pass(Input { now: NOW, focused: true, ..i }, (400, 64 + 56 + 8 + 2 * 54), |ui| s.ui(part, ui));
+        go(&mut s, &mut ui, Input::default());
+        for _ in 0..s.apps.len() - 1 {
+            go(&mut s, &mut ui, Input { key: Some(Key { key: key::DOWN, mods: 0, char: None }), ..Input::default() });
+        }
+        // The last is the second that is seen.
+        let at = Input { pointer: Some((100, 64 + 54 + 20)), ..Input::default() };
+        go(&mut s, &mut ui, at);
+        go(&mut s, &mut ui, Input { pressed: Some((1, 1)), ..at });
+        go(&mut s, &mut ui, Input { released: Some(1), ..at });
+        assert_eq!(s.orders, [Order::Start(s.apps.last().unwrap().clone())]);
+    }
+
     /// Whatever is done, and with however many windows.
     #[test]
     fn whatever_happens() {
@@ -328,13 +401,21 @@ mod tests {
         let mut uis: HashMap<String, Ui> = HashMap::new();
         for step in 0..20_000u64 {
             let now = NOW + step * 40_000;
-            match random(12) {
+            match random(13) {
                 0 => window(&mut s, 1 + random(60), random(16)),
                 1 => s.hear(&Event::WindowGone { window: 1 + random(60) }, now),
                 2 => s.hear(&Event::ShellKey { time: now, key: [key::SUPER, key::N, key::ONE, key::E][random(4) as usize], mods: 8 }, now),
                 3 => s.hear(&Event::Switch { window: random(60) }, now),
                 4 => s.note(Icon::Bell, 0, "Слово", &"много слов ".repeat(random(40) as usize), 101, now),
                 5 => s.left(now),
+                6 => {
+                    let net = Interface { name: "em0".into(), up: random(2) == 0, received: now, ..Interface::default() };
+                    s.changed |= s.network(Some(vec![net; random(4) as usize]));
+                }
+                7 => {
+                    let text = format!("ac {}\nbattery {}\nstate charging\n", ["online", "offline"][random(2) as usize], random(120));
+                    s.changed |= s.power(power::Power::of(&text), now);
+                }
                 _ => {}
             }
             s.notes.expire(now);

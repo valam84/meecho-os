@@ -5,8 +5,8 @@ use meecho_display_proto::{state, Request};
 use std::io;
 
 impl Display {
-    /// Become the shell.  Refused, by an error with the next event, if there
-    /// is one already.
+    /// Request the shell role. Only the keeper's shell can obtain it.
+    /// A refusal is an error with the next event.
     pub fn be_shell(&mut self) -> io::Result<()> {
         self.shell = true;
         match self.put(Request::Shell, None) {

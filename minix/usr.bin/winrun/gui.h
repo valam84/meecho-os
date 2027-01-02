@@ -214,6 +214,9 @@ struct window {
 	int erase, nc;		/* the background and the border too */
 	int dying, shown_once;
 	struct prop *props;
+	struct subclass *subclasses;
+	wndproc base_proc;
+	int base_wide;
 	struct dc *dc;		/* CS_OWNDC */
 	void *control;		/* what control.c keeps */
 	u64 user_font;		/* STATIC's */
@@ -317,6 +320,7 @@ void	pong(void);
 
 /* control.c */
 void	make_controls(void);
+void	drop_subclasses(struct window *);
 wndproc	control_proc(wndproc);
 W i64	default_proc(HANDLE, u32, u64, i64);	/* user32.c */
 void	draw_mark(struct dc *, const RECT *, int, int, int);

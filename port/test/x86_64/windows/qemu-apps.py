@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Run unpacked Windows applications, one at a time in disposable QEMU guests.
+
+    qemu-apps.py [directory] [-s screenshots] [--case bios]
+
+Keep private DLLs next to each executable. No application is downloaded.
+The Uninstall dialog is cancelled. Never confirm a removal.
+"""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+APPS = {"uninstall.exe", "puttygen.exe", "putty.exe", "7zfm.exe",
+    "akelpad.exe", "scite.exe", "notepad++.exe", "winmergeu.exe",
+    "wxhexeditor.exe", "wxhexeditor-64bit.exe"}
+
+
+def disk(display, app):
+	suite = display.suite
+	base = suite.base_proto
+	# mkfs proto fields cannot contain spaces. Use private staging names.
+	stage = Path(display.WORK) / "pe"
+	stage.mkdir(parents=True, exist_ok=True)
+	files = [app] + sorted(f for f in app.parent.iterdir()
+	    if f.is_file() and f.suffix.lower() in (".dll", ".ini", ".properties"))
+	entries = ""
+	for i, f in enumerate(files):
+		if re.search(r"\s", f.name):
+			raise RuntimeError("unsupported space in guest file name " + f.name)
+		dest = stage / str(i)
+		shutil.copyfile(f, dest)
+		entries += suite.entry(3, f.name, dest)
+	suite.base_proto = lambda: suite.insert(base(), "usr/bin", entries)
+	try:
+		display.make_disk()
+	finally:
+		suite.base_proto = base
+
+
+def run(m, app):
+	m.wait(r"^login: ?$", 120)
+	m.type("root\n")
+	m.wait(r"^# ?$")
+	# Start the program after the empty desktop has settled. Its stdout
+	# and stderr must not change the screen used to detect the window.
+	# /N prevents the uninstaller from spawning a detached copy in /tmp.
+	arg = " /N" if app.name.lower() == "uninstall.exe" else ""
+	m.type("displayd 2>/tmp/d & sleep 6; /usr/bin/" + app.name + arg +
+	    " >/tmp/app 2>&1; echo status=$? >>/tmp/app\n")
+	time.sleep(4)
+	_, _, empty = m.picture()
+	m.shot("desktop")
+
+	def visible():
+		_, _, px = m.picture()
+		# Sample every 16th pixel. Ignore the pointer and small changes.
+		return sum(a != b for a, b in zip(empty[::48], px[::48])) > 500
+
+	opened = False
+	try:
+		m.until("no window", visible, 40)
+		time.sleep(1)
+		opened = visible()
+		if opened:
+			m.shot("opened")
+			m.key("tab")
+			time.sleep(.8)
+			m.shot("tab")
+			m.key("alt-f4")
+			time.sleep(2)
+	except RuntimeError:
+		m.shot("no-window")
+	m.key("ctrl-alt-backspace")
+	m.wait(r"^# ?$", 20)
+	m.type("cat /tmp/app\n")
+	out = m.wait(r"^status=[0-9]+$")
+	status = int(re.search(r"^status=(\d+)$", out, re.M)[1])
+	m.shot("exit")
+	if not opened or status >= 126 or re.search(r"SIGSEGV|Segmentation fault", out):
+		raise RuntimeError("window=%s exit=%d\n%s" % (opened, status, out[-800:]))
+	print("ok    %s window, Tab, Alt-F4, exit=%d" % (app.name, status))
+
+
+def main():
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("directory", nargs="?", type=Path)
+	parser.add_argument("-s", type=Path, default=Path("shots"))
+	parser.add_argument("--case", default="bios")
+	args = parser.parse_args()
+	if args.directory is None:
+		print("SKIP  no Windows application directory supplied")
+		return 0
+	apps = sorted(f for f in args.directory.resolve().rglob("*")
+	    if f.is_file() and f.name.lower() in APPS)
+	if not apps:
+		parser.error("no supported Windows applications found")
+	shots = args.s.resolve()
+	os.environ.setdefault("WORK_DIR", os.path.join(os.environ.get("OBJ",
+	    os.path.expanduser("~/obj-amd64")), "work-apps"))
+	spec = importlib.util.spec_from_file_location("display",
+	    Path(__file__).resolve().parents[1] / "qemu-display.py")
+	display = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(display)
+	failed = False
+	for i, app in enumerate(apps):
+		dest = shots / ("%d-%s" % (i, app.stem))
+		dest.mkdir(parents=True, exist_ok=True)
+		try:
+			disk(display, app)
+			m = display.Desk(args.case, str(dest))
+			try:
+				run(m, app)
+			finally:
+				m.p.kill()
+				m.p.wait()
+		except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
+			print("FAIL  %s: %s" % (app, e))
+			failed = True
+	return int(failed)
+
+
+if __name__ == "__main__":
+	sys.exit(main())

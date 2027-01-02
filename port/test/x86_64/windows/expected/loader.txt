@@ -1,0 +1,27 @@
+rc=0
+load 1 1 1 1
+module 1 1 1 1
+windir 10 11 1
+attach 1
+sta 0
+again 1
+changed 80010106
+mta 0
+InitCommonControls 1
+SetWindowSubclass 1
+GetWindowSubclass 1
+RemoveWindowSubclass 1
+DefSubclassProc 1
+init 1
+bad size 0
+get 1 5
+sub 2 4
+sub 1 5
+chain 9
+removed 1
+radio 1 1 1 0 0 1 0
+range 1 -10 30
+step 20 23 30
+palette 101 1 0000ff ff0000
+palette 102 1 0000ff ff0000
+palette 103 1 0000ff ff0000

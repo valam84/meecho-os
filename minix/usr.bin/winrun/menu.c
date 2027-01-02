@@ -8,6 +8,7 @@
 #define SEP 0x800
 #define DISABLED 3
 #define CHECKED 8
+#define RADIO 0x200
 
 struct entry {
 	u32 flags, id;
@@ -286,6 +287,30 @@ change(HANDLE h, u32 id, u32 flags, u32 mask)
 	return old;
 }
 
+static W BOOL
+CheckMenuRadioItem(HANDLE h, u32 first, u32 last, u32 check, u32 flags)
+{
+	struct menu *m;
+	int at, i;
+	LOCKED;
+
+	if (check < first || check > last ||
+	    !(m = lookup(h, check, flags, &at)) || (m->items[at].flags & SEP))
+		return 0;
+	/* Command numbers can be sparse. Only siblings form a group. */
+	for (i = 0; i < m->n; i++) {
+		struct entry *e = &m->items[i];
+		u32 id = flags & BYPOS ? (u32)i : e->id;
+
+		if (id >= first && id <= last && !(e->flags & SEP)) {
+			e->flags &= ~(RADIO | CHECKED);
+			if (i == at)
+				e->flags |= RADIO | CHECKED;
+		}
+	}
+	return 1;
+}
+
 static W u32 CheckMenuItem(HANDLE h, u32 id, u32 flags)
 { return change(h, id, flags, CHECKED); }
 static W int EnableMenuItem(HANDLE h, u32 id, u32 flags)
@@ -379,7 +404,10 @@ popup_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 				continue;
 			}
 			dc->s.text = e->flags & DISABLED ? 0x888888 : 0;
-			if (e->flags & CHECKED) {
+			if ((e->flags & (CHECKED | RADIO)) == (CHECKED | RADIO)) {
+				RECT dot = { 8, r.top + 9, 13, r.top + 14 };
+				fill(dc, &dot, 0x333333);
+			} else if (e->flags & CHECKED) {
 				line(dc, 5, r.top + 11, 9, r.top + 15, 0x333333);
 				line(dc, 9, r.top + 15, 16, r.top + 8, 0x333333);
 			}
@@ -469,5 +497,5 @@ const struct export menu_exports[] = {
 	F(LoadMenuW), F(LoadMenuA), F(GetMenu), F(SetMenu), F(DrawMenuBar),
 	F(AppendMenuW), F(AppendMenuA), F(DeleteMenu), F(GetMenuItemCount),
 	F(GetMenuItemID), F(GetMenuState), F(GetMenuStringW), F(GetMenuStringA),
-	F(GetSubMenu), F(EnableMenuItem), F(CheckMenuItem), END
+	F(GetSubMenu), F(EnableMenuItem), F(CheckMenuItem), F(CheckMenuRadioItem), END
 };

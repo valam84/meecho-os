@@ -39,6 +39,8 @@ static const struct export *const msimg32_tables[] = { msimg32_exports, NULL };
 static const struct export *const shell32_tables[] = { shell32_exports, NULL };
 static const struct export *const oleaut32_tables[] = { oleaut32_exports, NULL };
 static const struct export *const ws2_32_tables[] = { ws2_32_exports, NULL };
+static const struct export *const ole32_tables[] = { ole32_exports, NULL };
+static const struct export *const comctl32_tables[] = { comctl32_exports, NULL };
 static const struct export *const no_tables[] = { NULL };
 
 /* A name that ends in '*' stands for all that begin so. */
@@ -57,14 +59,28 @@ static const struct {
 	{ "oleaut32.dll", oleaut32_tables },
 	/* Known, and empty so far: a program may start and not call them. */
 	{ "ws2_32.dll", ws2_32_tables },	{ "wsock32.dll", ws2_32_tables },
-	{ "ole32.dll", no_tables },		{ "gdi32.dll", gdi32_tables },
+	{ "ole32.dll", ole32_tables },		{ "gdi32.dll", gdi32_tables },
 	{ "bcrypt.dll", no_tables },		{ "crypt32.dll", no_tables },
 	{ "version.dll", no_tables },		{ "psapi.dll", no_tables },
 	{ "iphlpapi.dll", no_tables },		{ "winmm.dll", no_tables },
 	{ "dbghelp.dll", no_tables },		{ "secur32.dll", no_tables },
-	{ "comctl32.dll", no_tables },		{ "comdlg32.dll", no_tables },
+	{ "comctl32.dll", comctl32_tables },		{ "comdlg32.dll", no_tables },
 	{ "mpr.dll", no_tables },		{ "netapi32.dll", no_tables },
 	{ "setupapi.dll", no_tables },		{ "winspool.drv", no_tables },
+	{ "imm32.dll", no_tables },
+	{ "uxtheme.dll", no_tables },
+	{ "dwmapi.dll", no_tables },
+	{ "cryptui.dll", no_tables },
+	{ "ncrypt.dll", no_tables },
+	{ "credui.dll", no_tables },
+	{ "wintrust.dll", no_tables },
+	{ "cabinet.dll", no_tables },
+	{ "winsta.dll", no_tables },
+	{ "gdiplus.dll", no_tables },
+	{ "sensapi.dll", no_tables },
+	{ "wininet.dll", no_tables },
+	{ "oleacc.dll", no_tables },
+	{ "ktmw32.dll", no_tables },
 	{ "rpcrt4.dll", no_tables },		{ "powrprof.dll", no_tables },
 };
 
@@ -326,17 +342,34 @@ system_tables(const char *name)
 	return NULL;
 }
 
+static const char *
+leaf(const char *name)
+{
+	const char *p = name;
+
+	for (; *name; name++)
+		if (*name == '/' || *name == '\\')
+			p = name + 1;
+	return p;
+}
+
+static int
+library_name(char *full, size_t size, const char *name)
+{
+	int n = snprintf(full, size, "%s%s", name,
+	    strchr(leaf(name), '.') ? "" : ".dll");
+
+	return n >= 0 && (size_t)n < size;
+}
+
 struct module *
 find_module(const char *name)
 {
-	const char *p = strrchr(name, '\\'), *q = strrchr(name, '/');
 	char full[64];
 	struct module *m;
 
-	if (p != NULL || q != NULL)
-		name = (p > q ? p : q) + 1;
-	snprintf(full, sizeof(full), "%s%s", name,
-	    strchr(name, '.') != NULL ? "" : ".dll");
+	if (!library_name(full, sizeof(full), leaf(name)))
+		return NULL;
 	for (m = modules; m != NULL; m = m->next)
 		if (strcasecmp(m->name, full) == 0)
 			return m;
@@ -345,7 +378,7 @@ find_module(const char *name)
 
 /* The DLL called name, loaded if it is not yet; NULL if there is none. */
 struct module *
-load_library(const char *name, int importing)
+load_library(const char *name)
 {
 	const struct export *const *tables;
 	struct module *m = find_module(name);
@@ -356,13 +389,10 @@ load_library(const char *name, int importing)
 		m->refs++;
 		return m;
 	}
-	snprintf(full, sizeof(full), "%s%s", name,
-	    strchr(name, '.') != NULL ? "" : ".dll");
-	base = strrchr(full, '\\');
-	base = base != NULL ? base + 1 : full;
+	if (!library_name(full, sizeof(full), name))
+		return NULL;
+	base = leaf(full);
 	if ((tables = system_tables(base)) != NULL) {
-		if (tables == no_tables && !importing)
-			return NULL;
 		m = add_module(base);
 		m->tables = tables;
 		m->size = PAGE;
@@ -442,7 +472,7 @@ find_export(struct module *m, const char *name, u32 ordinal)
 	if ((dot = strrchr(forward, '.')) == NULL)
 		return NULL;
 	*dot++ = '\0';
-	other = load_library(forward, 1);
+	other = load_library(forward);
 	if (other == NULL)
 		return NULL;
 	return *dot == '#' ? find_export(other, NULL, atoi(dot + 1)) :
@@ -465,7 +495,7 @@ bind_imports(struct module *m)
 		if (FIELD(u32, d, 12) == 0 || slots == 0)
 			break;
 		dll = string_at(m, FIELD(u32, d, 12));
-		if ((from = load_library(dll, 1)) == NULL)
+		if ((from = load_library(dll)) == NULL)
 			die("%s needs %s, which is not here", m->name, dll);
 		if (names == 0)
 			names = slots;

@@ -784,10 +784,19 @@ GetModuleHandleExW(u32 flags, const wc *name, HANDLE *out)
 	return *out != NULL;
 }
 
+static W BOOL
+GetModuleHandleExA(u32 flags, const char *name, HANDLE *out)
+{
+	if (flags & 4)
+		return GetModuleHandleExW(flags, (const wc *)name, out);
+	*out = GetModuleHandleA(name);
+	return *out != NULL;
+}
+
 static W HANDLE
 LoadLibraryA(const char *name)
 {
-	struct module *m = load_library(name, 0);
+	struct module *m = load_library(name);
 
 	TRACE("LoadLibrary(%s) = %s", name, m != NULL ? m->path : "none");
 	if (m == NULL)
@@ -926,6 +935,17 @@ GetSystemDirectoryW(wc *buf, u32 room)
 }
 
 static W u32
+GetWindowsDirectoryA(char *buf, u32 room)
+{
+	static const char s[] = "C:\\Windows";
+
+	if (room < sizeof(s))
+		return sizeof(s);
+	memcpy(buf, s, sizeof(s));
+	return sizeof(s) - 1;
+}
+
+static W u32
 GetWindowsDirectoryW(wc *buf, u32 room)
 {
 	static const char s[] = "C:\\Windows";
@@ -966,14 +986,14 @@ const struct export proc_exports[] = {
 	F(SetPriorityClass), F(GetPriorityClass),
 	F(GetStartupInfoA),
 	F(GetStartupInfoW), F(GetModuleHandleA), F(GetModuleHandleW),
-	F(GetModuleHandleExW), F(LoadLibraryA), F(LoadLibraryW),
+	F(GetModuleHandleExA), F(GetModuleHandleExW), F(LoadLibraryA), F(LoadLibraryW),
 	F(LoadLibraryExA), F(LoadLibraryExW), F(FreeLibrary),
 	F(GetProcAddress), F(GetModuleFileNameA), F(GetModuleFileNameW),
 	F(GetSystemInfo), { "GetNativeSystemInfo", GetSystemInfo },
 	F(GetVersion), F(GetVersionExA), F(GetVersionExW), F(IsWow64Process),
 	F(GetActiveProcessorCount), F(IsProcessorFeaturePresent),
 	F(GetSystemDirectoryA), F(GetSystemDirectoryW),
-	F(GetWindowsDirectoryW),
+	F(GetWindowsDirectoryA), F(GetWindowsDirectoryW),
 	{ "GetSystemWindowsDirectoryW", GetWindowsDirectoryW },
 	F(SetErrorMode), F(GetErrorMode), F(GetLastError), F(SetLastError),
 	{ "RtlGetLastWin32Error", GetLastError },

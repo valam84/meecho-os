@@ -455,3 +455,29 @@ const struct export ws2_32_exports[] = {
 	{ "gethostname", host_name }, { "#57", host_name },
 	END
 };
+
+/* COM apartments belong to the calling thread. Flags other than the
+ * threading model do not change the model of an existing apartment. */
+static W u32
+CoInitializeEx(void *reserved, u32 flags)
+{
+	if (reserved || (flags & ~14u))
+		return 0x80070057;	/* E_INVALIDARG */
+	if (me->com_depth && me->sta != (flags & 2))
+		return 0x80010106;	/* RPC_E_CHANGED_MODE */
+	me->sta = flags & 2;
+	return me->com_depth++ != 0;	/* S_OK, then S_FALSE */
+}
+
+static W u32 CoInitialize(void *p) { return CoInitializeEx(p, 2); }
+
+static W void
+CoUninitialize(void)
+{
+	if (me->com_depth)
+		me->com_depth--;
+}
+
+const struct export ole32_exports[] = {
+	F(CoInitialize), F(CoInitializeEx), F(CoUninitialize), END
+};

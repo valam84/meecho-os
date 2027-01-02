@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 APPS = {"uninstall.exe", "puttygen.exe", "putty.exe", "7zfm.exe",
     "akelpad.exe", "scite.exe", "notepad++.exe", "winmergeu.exe",
@@ -30,6 +31,11 @@ def disk(display, app):
 	files = [app] + sorted(f for f in app.parent.iterdir()
 	    if f.is_file() and f.suffix.lower() in (".dll", ".ini", ".properties"))
 	entries = ""
+	if app.name.lower() == "7zfm.exe":
+		archive = stage / "sample.zip"
+		with zipfile.ZipFile(archive, "w") as z:
+			z.writestr("inside.txt", "meecho")
+		entries += suite.entry(3, "sample.zip", archive)
 	for i, f in enumerate(files):
 		if re.search(r"\s", f.name):
 			raise RuntimeError("unsupported space in guest file name " + f.name)
@@ -51,6 +57,8 @@ def run(m, app):
 	# and stderr must not change the screen used to detect the window.
 	# /N prevents the uninstaller from spawning a detached copy in /tmp.
 	arg = " /N" if app.name.lower() == "uninstall.exe" else ""
+	if app.name.lower() == "7zfm.exe":
+		arg = " /usr/bin/sample.zip"
 	editor = app.name.lower() == "akelpad.exe"
 	if editor:
 		m.type("echo original >/tmp/edit.txt\n")

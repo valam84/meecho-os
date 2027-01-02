@@ -569,7 +569,7 @@ CreateProcessA(const char *app, char *line, void *psa, void *tsa,
 	return create_process(app, line, inherit, flags, env, dir, si, pi);
 }
 
-static W BOOL
+W BOOL
 CreateProcessW(const wc *app, wc *line, void *psa, void *tsa,
     BOOL inherit, u32 flags, void *env, const wc *dir, u8 *si, u8 *pi)
 {

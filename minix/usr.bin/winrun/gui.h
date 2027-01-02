@@ -38,7 +38,7 @@ RECT	rgn_box(const struct region *);
 
 /* Things with a handle.  The numbers of the first ones are Windows'. */
 enum { G_PEN = 1, G_BRUSH, G_DC, G_PALETTE = 5, G_FONT = 6, G_BITMAP, G_REGION,
-    G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER, G_MENU, G_CURSOR };
+    G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER, G_MENU, G_CURSOR, G_IMAGES };
 struct thing {
 	int type;
 	int stock;		/* DeleteObject() leaves it alone */
@@ -204,7 +204,7 @@ struct window {
 	int wide;
 	u64 id;			/* or its menu */
 	u64 user;
-	HANDLE module;
+	HANDLE module, system_menu;
 	u8 *extra;
 	struct region upd;	/* to be painted, in the client area */
 	int bars[2][4];		/* the lowest, the highest, a page, now */
@@ -361,11 +361,22 @@ W HANDLE LoadMenuW(HANDLE, const wc *);
 W BOOL	DestroyMenu(HANDLE);
 W BOOL	ShowScrollBar(HANDLE, int, BOOL);
 W int	SetScrollInfo(HANDLE, int, const int *, BOOL);
-W BOOL	DrawIconEx(HANDLE, int, int, HANDLE, int, int, u32, HANDLE, u32);
-W BOOL DestroyIcon(HANDLE);
-W HANDLE LoadCursorW(HANDLE, const wc *);
+struct icon_info {
+	int icon;
+	u32 x, y;
+	HANDLE mask, color;
+};
 W int MessageBoxW(HANDLE, const wc *, const wc *, u32);
 W u32 RevokeDragDrop(HANDLE);
+W HANDLE CopyIcon(HANDLE);
+W HANDLE ImageList_Create(int, int, u32, int, int);
+W int ImageList_ReplaceIcon(HANDLE, int, HANDLE);
+W BOOL GetIconInfo(HANDLE, struct icon_info *);
+W BOOL DestroyIcon(HANDLE);
+W BOOL ImageList_Draw(HANDLE, int, HANDLE, int, int, u32);
+W i64 tree_proc(HANDLE, u32, u64, i64);
+W BOOL	DrawIconEx(HANDLE, int, int, HANDLE, int, int, u32, HANDLE, u32);
+W HANDLE LoadCursorW(HANDLE, const wc *);
 HANDLE	load_icon(HANDLE, const wc *, int, int, u32);
 void	draw_bars(struct window *, struct dc *);
 int	bar_mouse(struct window *, u32, int, int);

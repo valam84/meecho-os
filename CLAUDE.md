@@ -111,6 +111,10 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   Файл HKCU — `~/.winrun-registry`. Блокировать отдельный файл с суффиксом
   `.lock` на весь цикл чтения и замены. Для сборки winrun нужна также
   `external/mit/libpng` из списка amd64.
+  `windows/run.py --only controls` проверяет дерево, табличный список,
+  меню, панели, список картинок и часть shell32. При WM_NOTIFY нужно
+  учитывать ответ на WM_NOTIFYFORMAT. PuTTY использует ANSI, а 7zFM
+  переключает список на Unicode и заказывает текст при отрисовке.
   **Программы и шрифты ramdisk — копии.** После правки собрать каталог
   `~/tools-amd64/bin/nbmake-amd64 -C minix/usr.bin/winrun dependall install`,
   затем `MACHINE=amd64 bash releasetools/amd64_ramimage.sh -b`.

@@ -5,7 +5,7 @@ SRCS=	main.c pe.c text.c path.c error.c handle.c find.c \
 	k32_file.c k32_proc.c k32_con.c k32_sync.c k32_mem.c k32_nls.c \
 	thread.c lock.c \
 	printf.c stdio.c crt.c math.c other.c comdlg.c shlwapi.c registry.c version.c asm.S \
-	region.c gdi.c font.c display.c msg.c user32.c control.c resource.c dialog.c comctl.c menu.c scroll.c icon.c
+	region.c gdi.c font.c display.c msg.c user32.c control.c treeview.c listview.c toolbar.c images.c resource.c dialog.c comctl.c menu.c scroll.c icon.c
 
 CPPFLAGS+=	-D_NETBSD_SOURCE -I${DESTDIR}/usr/include/freetype2
 # Half of every signature is there for Windows' sake and not used.

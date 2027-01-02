@@ -63,11 +63,7 @@ png_icon(const u8 *data, u32 size, HANDLE module, int cx, int cy, u32 flags)
 	return i->t.h;
 }
 
-struct icon_info {
-	int icon;
-	u32 x, y;
-	HANDLE mask, color;
-};
+
 
 static W HANDLE
 CreateIconIndirect(const struct icon_info *info)
@@ -109,7 +105,7 @@ CreateIconIndirect(const struct icon_info *info)
 	return i->t.h;
 }
 
-static W BOOL
+W BOOL
 GetIconInfo(HANDLE h, struct icon_info *info)
 {
 	struct icon *i;
@@ -141,7 +137,7 @@ GetIconInfo(HANDLE h, struct icon_info *info)
 	return 1;
 }
 
-static W HANDLE
+W HANDLE
 CopyIcon(HANDLE h)
 {
 	struct icon *i, *copy;

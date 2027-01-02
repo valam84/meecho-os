@@ -36,7 +36,7 @@ WORK = os.path.join(os.environ.get("OBJ", os.path.expanduser("~/obj-amd64")),
 # MinGW's POSIX model can pull libwinpthread-1.dll into the TLS test.
 # The guest provides Win32 threads itself.
 CC = shutil.which("x86_64-w64-mingw32-gcc-win32") or "x86_64-w64-mingw32-gcc"
-TESTS = ["hello", "crt", "files", "process", "threads", "gui", "widgets", "loader", "settings"]
+TESTS = ["hello", "crt", "files", "process", "threads", "gui", "widgets", "loader", "settings", "controls"]
 
 SCRIPT = """cd /usr/tests/minix-posix; mkdir w; cp *.exe w; cd w
 for p in %s; do
@@ -92,6 +92,8 @@ def main():
 				    bytes(124) + bytes([128]) + bytes(131))
 			subprocess.check_call(["x86_64-w64-mingw32-windres",
 			    "-I", WORK, HERE + t + ".rc", "-O", "coff", "-o", res[0]])
+		if t == "controls":
+			res.extend(["-lcomctl32", "-lole32", "-lshell32"])
 		if t == "settings":
 			res.extend(["-lole32", "-lversion", "-ladvapi32", "-lcomctl32", "-lshell32", "-lshlwapi", "-lcomdlg32"])
 		if t == "loader":
@@ -150,6 +152,11 @@ def main():
 
 	if guest.returncode:
 		check("QEMU", False, "guest command failed or timed out\n" + out[-600:])
+	if "controls" in TESTS:
+		check("controls", bool(re.fullmatch(r"rc=0\n[1-9]\d* checks, 0 failed\n",
+		    part.get("controls", ""))), part.get("controls", out))
+		if only:
+			return bad != 0
 	if "settings" in TESTS:
 		check("concurrent", part.get("concurrent") == "a=0\nb=0\nverify=0\n",
 		    part.get("concurrent", out))

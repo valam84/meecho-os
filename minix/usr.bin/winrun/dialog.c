@@ -50,14 +50,6 @@ dialog_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		return v;
 	if (v)
 		return FIELD(i64, w->extra, 0);
-	if (msg == 0x14 && !w->class->background) {
-		struct dc *dc = thing_of((HANDLE)wp, G_DC);
-		RECT area = client(w);
-
-		if (dc)
-			fill_brush(dc, &area, brush_of((HANDLE)16));
-		return dc != NULL;
-	}
 	if (msg == 0x10)
 		return post(w, 0x111, 2, 0);	/* IDCANCEL */
 	if (msg == 0x31)

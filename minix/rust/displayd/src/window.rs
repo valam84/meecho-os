@@ -4,7 +4,7 @@
 use crate::desk::ClientId;
 use crate::motion::Spring;
 use crate::paint::{self, Frame, Label};
-use meecho_display_proto::Role;
+use meecho_display_proto::{Cursor, Role};
 use meecho_raster::{Damage, Image, Rect, Scale};
 use std::rc::Rc;
 
@@ -84,6 +84,7 @@ pub(crate) struct Window<M> {
     pub title: String,
     /// The pieces of a title that have come so far.
     pub spelled: Vec<u8>,
+    pub cursor: Cursor,
     pub label: Label,
     /// The buffer on the screen; None until the first commit.
     pub buffer: Option<Rc<Buffer<M>>>,
@@ -138,6 +139,7 @@ impl<M: Memory> Window<M> {
             last: (false, false),
             title: String::new(),
             spelled: Vec::new(),
+            cursor: Cursor::Arrow,
             label: Label::default(),
             buffer: None,
             pending: Damage::default(),

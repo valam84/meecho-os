@@ -151,7 +151,7 @@ pub struct Desk<M> {
     height: i32,
     refresh: u32,
     decor: Decor,
-    cursors: [(Picture, (i32, i32)); 5],
+    cursors: [(Picture, (i32, i32)); Shape::ALL.len()],
     clients: Vec<Option<Client<M>>>,
     /// The keeper's child, never a name supplied over the display protocol.
     shell_process: Option<Peer>,
@@ -223,7 +223,7 @@ pub enum Command {
 
 impl<M: Memory> Desk<M> {
     pub fn new(width: i32, height: i32, refresh: u32) -> Desk<M> {
-        let shapes = [Shape::Arrow, Shape::Wide, Shape::High, Shape::Falling, Shape::Rising];
+        let shapes = Shape::ALL;
         let mut damage = Damage::default();
         damage.add(Rect::new(0, 0, width, height));
         Desk {
@@ -672,6 +672,13 @@ impl<M: Memory> Desk<M> {
                     }
                 }
             }
+            Request::SetCursor { surface, shape } => {
+                let i = window(surface)?;
+                self.windows[i].cursor = shape;
+                if self.pointer == Some((client, surface)) {
+                    self.set_shape(shape);
+                }
+            }
             _ if self.shell != Some(client) => return Err((Fault::Shell, 0)),
             Request::Place { surface: id, role, x, y } => {
                 let i = window(id)?;
@@ -835,7 +842,7 @@ impl<M: Memory> Desk<M> {
         (self.hot, self.click) = (None, None);
         paint::set_scale(scale);
         self.decor.rescale();
-        let shapes = [Shape::Arrow, Shape::Wide, Shape::High, Shape::Falling, Shape::Rising];
+        let shapes = Shape::ALL;
         self.cursors = shapes.map(|s| picture::pointer(s, self.height));
         for id in 0..self.clients.len() {
             if self.clients[id].as_ref().is_some_and(|c| c.greeted && c.minor >= 5) {
@@ -1545,7 +1552,10 @@ impl<M: Memory> Desk<M> {
             _ => 0,
         };
         self.set_shape(match sides {
-            0 => Shape::Arrow,
+            0 => match (self.grab, under) {
+                (Grab::None, Some((i, Part::Content))) => self.windows[i].cursor,
+                _ => Shape::Arrow,
+            },
             LEFT | RIGHT => Shape::Wide,
             TOP | BOTTOM => Shape::High,
             s if s == LEFT | TOP || s == RIGHT | BOTTOM => Shape::Falling,
@@ -2363,6 +2373,31 @@ mod tests {
         let p = s.at(a);
         assert!(p.x <= W - REACHABLE && p.y <= H - 8, "{p:?}");
         s.settle();
+    }
+
+    #[test]
+    fn client_cursor_is_scoped_to_its_content() {
+        let mut s = Stand::new();
+        let a = s.window(200, 150, FORMAT_XRGB8888);
+        let r = s.at(a);
+        s.go(r.x + 30, r.y + 30);
+        assert_eq!(s.desk.shape, Shape::Arrow);
+        let text = Request::SetCursor { surface: 1, shape: Shape::Text };
+        s.ask(a, text).unwrap();
+        assert_eq!(s.desk.shape, Shape::Text);
+        s.show();
+        s.go(r.right() + 3, r.bottom() + 3);
+        assert_eq!(s.desk.shape, Shape::Falling);
+        s.ask(a, Request::SetCursor { surface: 1, shape: Shape::Hand }).unwrap();
+        assert_eq!(s.desk.shape, Shape::Falling);
+        s.go(r.x + 30, r.y + 30);
+        assert_eq!(s.desk.shape, Shape::Hand);
+        let b = s.connect(PID + 1);
+        s.ask(b, Request::Hello { magic: proto::MAGIC, major: 1, minor: 7 }).unwrap();
+        assert_eq!(s.ask(b, text), Err(Fault::Object));
+        s.ask(a, Request::DestroySurface { surface: 1 }).unwrap();
+        assert_eq!(s.desk.shape, Shape::Arrow);
+        s.show();
     }
 
     #[test]

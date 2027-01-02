@@ -87,8 +87,9 @@ pub const MAJOR: u32 = 1;
 /// 1 has titles, limits, serials of sizes, `Ping`, `Close` and `Bye`.
 /// 2 adds the shell. 3 authenticates it and limits resources per process.
 /// Neither changes the size of messages. Object names are connection-local.
-/// 4 adds the clipboard. 5 adds the scale.
-pub const MINOR: u32 = 6;
+/// 4 adds the clipboard. 5 adds the scale. 6 adds the rest timer.
+/// 7 adds SetCursor. Older clients get the arrow over their content.
+pub const MINOR: u32 = 7;
 
 /// Bytes of a message.
 pub const SIZE: usize = 32;
@@ -201,6 +202,37 @@ pub mod state {
     pub const HUNG: u32 = 8;
 }
 
+/// Since minor 7. The shape belongs to one surface, never to the frame.
+/// The discriminants are wire values. Append new shapes at the end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Cursor {
+    #[default]
+    Arrow = 0,
+    Wide = 1,
+    High = 2,
+    Falling = 3,
+    Rising = 4,
+    Text = 5,
+    Cross = 6,
+    Wait = 7,
+    Hand = 8,
+    Move = 9,
+    Forbidden = 10,
+    Up = 11,
+    Help = 12,
+    Working = 13,
+    Hidden = 14,
+}
+
+impl Cursor {
+    pub const ALL: [Self; 15] = [
+        Self::Arrow, Self::Wide, Self::High, Self::Falling, Self::Rising,
+        Self::Text, Self::Cross, Self::Wait, Self::Hand, Self::Move, Self::Forbidden,
+        Self::Up, Self::Help, Self::Working, Self::Hidden,
+    ];
+}
+
 /// From a client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -247,6 +279,8 @@ pub enum Request {
     SetScale { percent: u32 },
     /// The shell's: dark after so many seconds without input; 0: never.
     SetRest { seconds: u32 },
+    /// Change the pointer over the content of this client's surface.
+    SetCursor { surface: u32, shape: Cursor },
 }
 
 /// The most bytes that the clipboard holds.
@@ -361,6 +395,7 @@ const COPY: u16 = 0x11;
 const PASTE: u16 = 0x12;
 const SET_SCALE: u16 = 0x13;
 const SET_REST: u16 = 0x14;
+const SET_CURSOR: u16 = 0x15;
 
 const WELCOME: u16 = 0x81;
 const ERROR: u16 = 0x82;
@@ -451,6 +486,7 @@ impl Request {
                 raw(PASTE, surface, 0, [serial as i32, size as i32, 0, 0])
             }
             Request::SetScale { percent } => raw(SET_SCALE, 0, 0, [percent as i32, 0, 0, 0]),
+            Request::SetCursor { surface, shape } => raw(SET_CURSOR, surface, 0, [shape as i32, 0, 0, 0]),
             Request::SetRest { seconds } => raw(SET_REST, 0, 0, [seconds as i32, 0, 0, 0]),
         }
     }
@@ -490,6 +526,7 @@ impl Request {
             COPY => Request::Copy { surface: id, len: a0 },
             PASTE => Request::Paste { surface: id, serial: a0, size: a1 },
             SET_SCALE => Request::SetScale { percent: a0 },
+            SET_CURSOR => Request::SetCursor { surface: id, shape: *Cursor::ALL.get(a0 as usize)? },
             SET_REST => Request::SetRest { seconds: a0 },
             _ => return None,
         })
@@ -625,6 +662,17 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_codes_are_bounded() {
+        for shape in Cursor::ALL {
+            let r = Request::SetCursor { surface: 3, shape };
+            assert_eq!(Request::decode(&r.encode()), Some(r));
+        }
+        let mut bad = Request::SetCursor { surface: 3, shape: Cursor::Arrow }.encode();
+        bad[16..20].fill(0xff);
+        assert_eq!(Request::decode(&bad), None);
+    }
 
     #[test]
     fn every_request_survives_the_wire() {

@@ -22,13 +22,14 @@ static int tls_used;
 static struct module *ready[256];	/* in the order they may be started */
 static int n_ready;
 
-static const struct export *const kernel_tables[] = { file_exports,
+extern const struct export atom_exports[];
+static const struct export *const kernel_tables[] = { file_exports, path_exports, atom_exports,
     proc_exports, con_exports, sync_exports, lock_exports, thread_exports,
     mem_exports, nls_exports, resource_exports,
     ntdll_exports, NULL };
 static const struct export *const crt_tables[] = { stdio_exports, crt_exports,
     math_exports, thread_exports, ntdll_exports, NULL };
-static const struct export *const advapi32_tables[] = { advapi32_exports, NULL };
+static const struct export *const advapi32_tables[] = { advapi32_exports, registry_exports, NULL };
 static const struct export *const user32_tables[] = { window_exports,
     msg_exports, control_exports, font_exports, resource_exports,
     dialog_exports, menu_exports, scroll_exports, icon_exports,
@@ -36,11 +37,16 @@ static const struct export *const user32_tables[] = { window_exports,
 static const struct export *const gdi32_tables[] = { gdi32_exports,
     font_exports, NULL };
 static const struct export *const msimg32_tables[] = { msimg32_exports, NULL };
-static const struct export *const shell32_tables[] = { shell32_exports, NULL };
+extern const struct export shlwapi_exports[];
+static const struct export *const shell32_tables[] = { shell32_exports, shlwapi_exports, NULL };
 static const struct export *const oleaut32_tables[] = { oleaut32_exports, NULL };
 static const struct export *const ws2_32_tables[] = { ws2_32_exports, NULL };
 static const struct export *const ole32_tables[] = { ole32_exports, NULL };
 static const struct export *const comctl32_tables[] = { comctl32_exports, NULL };
+extern const struct export version_exports[];
+extern const struct export comdlg_exports[];
+static const struct export *const comdlg_tables[] = { comdlg_exports, NULL };
+static const struct export *const version_tables[] = { version_exports, NULL };
 static const struct export *const no_tables[] = { NULL };
 
 /* A name that ends in '*' stands for all that begin so. */
@@ -61,10 +67,10 @@ static const struct {
 	{ "ws2_32.dll", ws2_32_tables },	{ "wsock32.dll", ws2_32_tables },
 	{ "ole32.dll", ole32_tables },		{ "gdi32.dll", gdi32_tables },
 	{ "bcrypt.dll", no_tables },		{ "crypt32.dll", no_tables },
-	{ "version.dll", no_tables },		{ "psapi.dll", no_tables },
+	{ "version.dll", version_tables },		{ "psapi.dll", no_tables },
 	{ "iphlpapi.dll", no_tables },		{ "winmm.dll", no_tables },
 	{ "dbghelp.dll", no_tables },		{ "secur32.dll", no_tables },
-	{ "comctl32.dll", comctl32_tables },		{ "comdlg32.dll", no_tables },
+	{ "comctl32.dll", comctl32_tables },		{ "comdlg32.dll", comdlg_tables },
 	{ "mpr.dll", no_tables },		{ "netapi32.dll", no_tables },
 	{ "setupapi.dll", no_tables },		{ "winspool.drv", no_tables },
 	{ "imm32.dll", no_tables },
@@ -403,7 +409,7 @@ load_library(const char *name)
 			die("out of memory");
 		return m;
 	}
-	if ((path = search_program(full, NULL)) == NULL)
+	if ((path = search_file(full, NULL, 1)) == NULL)
 		return NULL;
 	m = load_image(path);
 	free(path);

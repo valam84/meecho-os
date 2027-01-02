@@ -53,7 +53,7 @@ struct export {
 
 extern const struct export file_exports[], proc_exports[], con_exports[],
     sync_exports[], lock_exports[], thread_exports[], mem_exports[], nls_exports[], stdio_exports[],
-    crt_exports[], math_exports[], advapi32_exports[], user32_exports[],
+    crt_exports[], math_exports[], advapi32_exports[], registry_exports[], user32_exports[],
     shell32_exports[], oleaut32_exports[], ntdll_exports[],
     ws2_32_exports[], ole32_exports[], comctl32_exports[];
 
@@ -143,6 +143,7 @@ size_t	len16(const wc *);
 int	cmpi16(const wc *, const wc *);
 wc	upper16(wc);
 wc	lower16(wc);
+BOOL	match_spec(const wc *, const wc *);
 
 /* path.c: C:\ is the root directory */
 char	*unix_path(const char *);
@@ -151,6 +152,8 @@ char	*full_path(const char *);
 char	*win_pathlist(const char *);
 char	*unix_pathlist(const char *);
 char	*search_program(const char *, const char *);
+char	*search_file(const char *, const char *, int);
+extern const struct export path_exports[];
 
 /* error.c */
 #define ERROR_FILE_NOT_FOUND	2

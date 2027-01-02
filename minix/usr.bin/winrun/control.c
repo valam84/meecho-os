@@ -1690,6 +1690,146 @@ control_proc(wndproc f)
 	    f == default_proc ? f : NULL;
 }
 
+/* A status bar has up to 255 parts and an independent simple-mode text. */
+struct status {
+	int n, height, simple;
+	int right[255];
+	wc *text[256];
+	u32 flags[256];
+};
+
+static RECT
+part_rect(struct window *w, struct status *s, int part)
+{
+	RECT r = client(w);
+
+	if (part < 255) {
+		r.left = part ? s->right[part - 1] : 0;
+		if (s->right[part] >= 0)
+			r.right = s->right[part];
+	}
+	return r;
+}
+
+static W i64
+status_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h);
+	struct status *s = w->control;
+	int i = wp & 255, k;
+	const wc *text;
+	size_t n;
+
+	if (msg == 0x81) {
+		s = w->control = calloc(1, sizeof(*s));
+		if (!s)
+			return 0;
+		s->n = 1;
+		s->right[0] = -1;
+		s->height = 22;
+	}
+	if (!s)
+		return default_proc(h, msg, wp, lp);
+	switch (msg) {
+	case 0x82:
+		for (k = 0; k < 256; k++)
+			free(s->text[k]);
+		free(s);
+		w->control = NULL;
+		return default_proc(h, msg, wp, lp);
+	case 1: case 5:
+		if ((w->style & WS_CHILD) && !(w->style & 4)) {
+			RECT r = client(w->parent);
+			if (w->r.bottom != r.bottom || w->r.left ||
+			    w->r.right != r.right || w->r.top != r.bottom - s->height)
+				set_pos(w, NULL, 0, r.bottom - s->height, r.right,
+				    s->height, 0x14);
+		}
+		return 0;
+	case 0x401: case 0x40b: {	/* SB_SETTEXTA/W */
+		wc *value;
+
+		if (i >= s->n && i != 255)
+			return 0;
+		if (wp & 0x1000)
+			unsupported("SB_SETTEXT: owner drawing");
+		if (msg == 0x401)
+			value = dup16((const char *)lp);
+		else {
+			text = lp ? (const wc *)lp : u"";
+			n = (len16(text) + 1) * 2;
+			if (!(value = malloc(n)))
+				return 0;
+			memcpy(value, text, n);
+		}
+		free(s->text[i]);
+		s->text[i] = value;
+		s->flags[i] = wp & 0xff00;
+		invalidate(w, NULL, 0, 0);
+		return 1;
+	}
+	case 0x402: case 0x403: case 0x40c: case 0x40d:
+		text = s->text[i] ? s->text[i] : u"";
+		n = len16(text);
+		if (msg == 0x402 || msg == 0x403) {
+			n = to8(text, n + 1, msg == 0x402 ? (char *)lp : NULL,
+			    msg == 0x402 && lp ? 3*n + 1 : 0) - 1;
+		} else if (msg == 0x40d && lp)
+			memcpy((void *)lp, text, (n + 1) * 2);
+		return (s->flags[i] << 16) | (n & 0xffff);
+	case 0x404:			/* SB_SETPARTS */
+		if (!wp || wp > 255 || !lp)
+			return 0;
+		s->n = wp;
+		memcpy(s->right, (void *)lp, wp * sizeof(int));
+		invalidate(w, NULL, 0, 0);
+		return 1;
+	case 0x406:
+		if (lp)
+			memcpy((void *)lp, s->right, MIN(wp, (u64)s->n) * sizeof(int));
+		return s->n;
+	case 0x407:
+		if (!lp)
+			return 0;
+		FIELD(int, lp, 0) = FIELD(int, lp, 4) = FIELD(int, lp, 8) = 1;
+		return 1;
+	case 0x408:
+		s->height = MIN(32767, MAX(22, (int)wp));
+		return 0;
+	case 0x409:
+		s->simple = !!wp;
+		invalidate(w, NULL, 0, 0);
+		return 1;
+	case 0x40e: return s->simple;
+	case 0x40a:
+		if (wp >= (u64)s->n || !lp)
+			return 0;
+		*(RECT *)lp = part_rect(w, s, wp);
+		return 1;
+	case 0xf: {
+		u8 ps[72];
+		struct dc *dc = thing_of(BeginPaint(h, ps), G_DC);
+		RECT r = client(w);
+
+		fill(dc, &r, 0xf0f0f0);
+		dc->s.opaque = 0;
+		for (k = 0; k < (s->simple ? 1 : s->n); k++) {
+			i = s->simple ? 255 : k;
+			r = part_rect(w, s, i);
+			if (k && !(s->flags[i] & 0x100))
+				line(dc, r.left, 2, r.left, r.bottom-2, 0xcccccc);
+			r.left += 4;
+			if (s->text[i])
+				draw_text(dc, s->text[i], -1, &r, DT_VCENTER | DT_SINGLELINE);
+		}
+		EndPaint(h, ps);
+		return 0;
+	}
+	default:
+		return default_proc(h, msg, wp, lp);
+	}
+}
+
 /* msctls_progress32: the range and position are signed 32-bit values. */
 struct progress { int low, high, pos, step; };
 
@@ -1781,6 +1921,7 @@ make_controls(void)
 	our_class(u"ComboBox", 0x4008, choices_proc, NULL, 0);
 	our_class(u"Edit", 0x4008, edit_proc, NULL, 0);
 	our_class(u"#32770", 8, dialog_proc, (HANDLE)16, 32);
+	our_class(u"msctls_statusbar32", 0x4000, status_proc, NULL, 0);
 	our_class(u"msctls_progress32", 0x4000, progress_proc, NULL, 0);
 	our_class(u"ScrollBar", 0x4008, scroll_proc, NULL, 0);
 	make_menu_class();
@@ -1857,7 +1998,7 @@ static const wc *const button_names[] = { u"", u"OK", u"Cancel", u"&Abort",
     u"&Retry", u"&Ignore", u"&Yes", u"&No", u"", u"", u"&Try again",
     u"&Continue" };
 
-static W int
+W int
 MessageBoxW(HANDLE owner, const wc *text, const wc *title, u32 type)
 {
 	static int made;

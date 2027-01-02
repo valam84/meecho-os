@@ -360,6 +360,104 @@ paint_now(struct window *w)
 			paint_now(c);
 }
 
+/* Codes are those of proto::Cursor. Win32 has several obsolete aliases. */
+static const struct { u16 id; u8 shape; } stock_shapes[] = {
+	{ 32512, 0 }, { 32513, 5 }, { 32514, 7 }, { 32515, 6 },
+	{ 32516, 11 }, { 32640, 9 }, { 32641, 0 }, { 32642, 3 },
+	{ 32643, 4 }, { 32644, 1 }, { 32645, 2 }, { 32646, 9 },
+	{ 32648, 10 }, { 32649, 8 }, { 32650, 13 }, { 32651, 12 },
+	{ 32671, 0 }, { 32672, 0 }
+};
+struct cursor { struct thing t; u32 shape; };
+static __thread HANDLE current_cursor, pointer_root;
+static __thread int chosen;
+static __thread POINT cursor_at;
+
+W HANDLE
+LoadCursorW(HANDLE m, const wc *n)
+{
+	static struct cursor cursors[NELEM(stock_shapes)];
+	size_t j;
+	LOCKED;
+
+	if (m)
+		return load_cursor(m, n, 32, 32, 0x8000);
+	for (j = 0; j < NELEM(stock_shapes); j++)
+		if ((u64)n == stock_shapes[j].id) {
+			struct cursor *c = &cursors[j];
+			if (!c->t.h) {
+				name_thing(c, G_CURSOR);
+				c->shape = stock_shapes[j].shape;
+				c->t.stock = 1;
+			}
+			return c->t.h;
+		}
+	return fail(1814), NULL;
+}
+
+static W HANDLE
+LoadCursorA(HANDLE m, const char *name)
+{
+	wc *n = resource_wide(name);
+	HANDLE r = LoadCursorW(m, n);
+
+	resource_drop(n);
+	return r;
+}
+
+static W HANDLE
+GetCursor(void)
+{
+	return chosen ? current_cursor : LoadCursorW(NULL, (wc *)32512);
+}
+
+static W HANDLE
+SetCursor(HANDLE h)
+{
+	struct cursor *c;
+	struct window *w;
+	HANDLE old = GetCursor();
+	RECT r;
+	LOCKED;
+
+	c = thing_of(h, G_CURSOR);
+	if (h && !c && !cursor_rect(h, cursor_at, &r))
+		return fail(ERROR_INVALID_HANDLE), NULL;
+	current_cursor = h;
+	chosen = 1;
+	if ((w = window_of(pointer_root)))
+		cursor_surface(w, c ? c->shape : 14, c ? NULL : h, cursor_at);
+	return old;
+}
+
+void
+cursor_enter(struct window *root, POINT at)
+{
+	struct window *prev;
+	LOCKED;
+
+	if ((prev = window_of(pointer_root)) && prev != root)
+		cursor_surface(prev, 0, NULL, at);
+	pointer_root = root ? root->t.h : NULL;
+	cursor_at = at;
+	SetCursor(GetCursor());
+}
+
+static W BOOL
+DestroyCursor(HANDLE h)
+{
+	RECT r;
+	LOCKED;
+
+	if (thing_of(h, G_CURSOR))
+		return 1;
+	if (!cursor_rect(h, cursor_at, &r))
+		return fail(ERROR_INVALID_HANDLE);
+	if (h == current_cursor)
+		SetCursor(NULL);
+	return DestroyIcon(h);
+}
+
 /* ---- the default procedure ---- */
 
 static void
@@ -508,8 +606,19 @@ default_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 			return n;
 		return 1;
 	case 0x20:					/* WM_SETCURSOR */
-		if ((w->style & WS_CHILD) && w->parent != desktop)
-			return tell(w->parent, msg, wp, lp);
+		if ((w->style & WS_CHILD) && w->parent != desktop &&
+		    tell(w->parent, msg, wp, lp))
+			return 1;
+		if ((HANDLE)wp == h) {
+			if ((u16)lp != 1)
+				SetCursor(LoadCursorW(NULL, (wc *)32512));
+			else if (w->class->cursor)
+				SetCursor(w->class->cursor);
+			else if (!cmpi16(w->class->name, u"Edit"))
+				SetCursor(LoadCursorW(NULL, (wc *)32513));
+			else if (w->class->ours)
+				SetCursor(LoadCursorW(NULL, (wc *)32512));
+		}
 		return 0;
 	case 0x84: {					/* WM_NCHITTEST */
 		POINT o = on_screen(w), p = { (short)lp, (short)(lp >> 16) };
@@ -783,6 +892,7 @@ tell_all(struct window *w, u32 msg)
 			tell_all(c, msg);
 }
 
+
 static void
 end_tree(struct window *w)
 {
@@ -793,6 +903,7 @@ end_tree(struct window *w)
 	while (w->child != NULL)
 		end_tree(w->child);
 	tell(w, 0x82, 0, 0);
+	RevokeDragDrop(w->t.h);
 	LOCKED;
 	if (w->menu_height)
 		DestroyMenu((HANDLE)w->id);
@@ -2900,30 +3011,6 @@ IsDialogMessageW(HANDLE h, MSG *m)
 	return dialog_key(w, m);
 }
 
-/* The server draws a single arrow. */
-static HANDLE
-stock_picture(void)
-{
-	static struct thing arrow;
-	LOCKED;
-
-	if (!arrow.h) {
-		name_thing(&arrow, G_CURSOR);
-		arrow.stock = 1;
-	}
-	return arrow.h;
-}
-
-static W HANDLE
-LoadCursorW(HANDLE m, const wc *n)
-{
-	if (m != NULL || (u64)n != 32512)
-		unsupported("LoadCursor: only IDC_ARROW is available");
-	return stock_picture();
-}
-
-static W HANDLE GetCursor(void) { return stock_picture(); }
-
 static W BOOL
 GetWindowPlacement(HANDLE h, u8 *p)
 {
@@ -3008,7 +3095,7 @@ const struct export window_exports[] = {
 	{ "TranslateAcceleratorA", TranslateAcceleratorW },
 	F(GetNextDlgTabItem), F(GetNextDlgGroupItem), F(IsDialogMessageW),
 	{ "IsDialogMessageA", IsDialogMessageW },
-	F(LoadCursorW), { "LoadCursorA", LoadCursorW }, F(GetCursor),
+	F(LoadCursorW), F(LoadCursorA), F(GetCursor), F(SetCursor), F(DestroyCursor),
 	F(GetWindowPlacement), F(SetWindowPlacement),
 	END
 };

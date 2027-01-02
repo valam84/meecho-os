@@ -278,6 +278,8 @@ to_device(struct dc *d, POINT *p, int n)
 	for (; n-- > 0; p++) {
 		p->x = scale(p->x - d->s.worg.x, d->s.vext.cx, d->s.wext.cx) +
 		    d->s.vorg.x;
+		if ((d->s.direction & 1) && d->bm)
+			p->x = d->bm->w - 1 - p->x;
 		p->y = scale(p->y - d->s.worg.y, d->s.vext.cy, d->s.wext.cy) +
 		    d->s.vorg.y;
 	}
@@ -287,6 +289,8 @@ void
 to_logical(struct dc *d, POINT *p, int n)
 {
 	for (; n-- > 0; p++) {
+		if ((d->s.direction & 1) && d->bm)
+			p->x = d->bm->w - 1 - p->x;
 		p->x = scale(p->x - d->s.vorg.x, d->s.wext.cx, d->s.vext.cx) +
 		    d->s.worg.x;
 		p->y = scale(p->y - d->s.vorg.y, d->s.wext.cy, d->s.vext.cy) +
@@ -2551,9 +2555,68 @@ GradientFill(HANDLE h, const u8 *v, u32 nv, const u32 *mesh, u32 n, u32 how)
 static W BOOL GdiFlush(void) { present(1); return 1; }
 static W u32 GetNearestColor(HANDLE h, u32 c) { return c & 0xffffff; }
 static W int GetGraphicsMode(HANDLE h) { return 1; }
-static W u32 GetLayout(HANDLE h) { return 0; }
+
+static W u32
+SetLayout(HANDLE h, u32 flags)
+{
+	struct dc *d;
+	u32 old;
+	LOCKED;
+
+	if (!(d = thing_of(h, G_DC)) || (flags & ~9u))
+		return fail(ERROR_INVALID_PARAMETER), ~0u;
+	old = d->s.direction;
+	d->s.direction = flags;
+	return old;
+}
+static W u32
+GetLayout(HANDLE h)
+{
+	struct dc *d;
+	LOCKED;
+
+	return (d = thing_of(h, G_DC)) ? (u32)d->s.direction : ~0u;
+}
+
+struct palette {
+	struct thing t;
+	u32 n;
+	u32 colors[];
+};
+
+static W HANDLE
+CreatePalette(const u16 *log)
+{
+	struct palette *pal;
+	LOCKED;
+
+	if (!log || !log[1])
+		return fail(ERROR_INVALID_PARAMETER), NULL;
+	pal = calloc(1, sizeof(*pal) + log[1] * 4);
+	if (!pal)
+		return fail(ERROR_NOT_ENOUGH_MEMORY), NULL;
+	pal->n = log[1];
+	memcpy(pal->colors, log + 2, pal->n * 4);
+	return name_thing(pal, G_PALETTE);
+}
+
+static W u32
+GetPaletteEntries(HANDLE h, u32 start, u32 n, u32 *colors)
+{
+	struct palette *pal;
+	LOCKED;
+
+	if (!(pal = thing_of(h, G_PALETTE)) || start >= pal->n)
+		return 0;
+	if (!colors)
+		return pal->n;
+	n = MIN(n, pal->n - start);
+	memcpy(colors, pal->colors + start, n * 4);
+	return n;
+}
 
 const struct export gdi32_exports[] = {
+	F(SetLayout), F(GetLayout), F(CreatePalette), F(GetPaletteEntries),
 	F(GetStockObject), F(CreatePen), F(CreatePenIndirect), F(ExtCreatePen),
 	F(CreateSolidBrush), F(CreateHatchBrush), F(CreatePatternBrush),
 	F(CreateBrushIndirect), F(CreateCompatibleDC), F(CreateDCW),
@@ -2591,7 +2654,6 @@ const struct export gdi32_exports[] = {
 	{ "GdiTransparentBlt", TransparentBlt },
 	{ "GdiAlphaBlend", AlphaBlend }, { "GdiGradientFill", GradientFill },
 	F(GetNearestColor), F(GetGraphicsMode),
-	F(GetLayout),
 	END
 };
 const struct export msimg32_exports[] = {

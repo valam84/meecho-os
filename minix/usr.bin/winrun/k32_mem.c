@@ -312,7 +312,7 @@ const struct export mem_exports[] = {
 	F(LocalFree), F(LocalSize), { "LocalLock", GlobalLock },
 	{ "LocalUnlock", GlobalUnlock }, { "GlobalAlloc", LocalAlloc },
 	{ "GlobalReAlloc", LocalReAlloc }, { "GlobalFree", LocalFree },
-	F(GlobalLock), F(GlobalUnlock), F(VirtualAlloc), F(VirtualFree),
+	{ "GlobalSize", LocalSize }, F(GlobalLock), F(GlobalUnlock), F(VirtualAlloc), F(VirtualFree),
 	F(VirtualProtect), F(VirtualQuery), F(FlushInstructionCache),
 	F(GetLargePageMinimum), F(GlobalMemoryStatusEx),
 	F(GlobalMemoryStatus),

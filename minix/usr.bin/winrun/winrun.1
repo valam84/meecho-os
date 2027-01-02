@@ -36,7 +36,7 @@ To run a program that shows windows, start
 .Cm desktop
 and run the program from its terminal.
 Each top-level window has its own surface on the display server.
-Buttons, labels, edit controls, lists, progress bars and scroll bars are drawn inside it.
+Buttons, labels, edit controls, lists, status bars, progress bars and scroll bars are drawn inside it.
 Programs may use modal and modeless dialogs from standard and extended
 dialog resources, attach menus and draw icons from their resources.
 The display server chooses resize pointers on the window frame.
@@ -46,6 +46,19 @@ The options are as follows:
 .Bl -tag -width Ds
 .It Fl t
 Say on standard error what is loaded and what is asked of the system.
+.El
+.Pp
+The Open and Save As dialogs accept a single file name.
+Select a directory and press Enter to browse it.
+The initial file filter applies throughout.
+.Sh FILES
+.Bl -tag -width ~/.winrun-registry.lock
+.It Pa ~/.winrun-registry
+Settings under HKEY_CURRENT_USER.
+.It Pa ~/.winrun-registry.lock
+Serializes updates across processes, including replacements of the data file.
+.It Pa ~/.winrun-atoms
+Shared string atoms for this user.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width MEECHO_DISPLAY
@@ -70,6 +83,15 @@ List boxes support single selection.
 Combo boxes support the non-editable drop-down list style.
 Drop-downs and popup menus are confined to their parent window.
 Menu resources must use the standard format.
-Icon resources must contain uncompressed 1, 4, 8, 24 or 32-bit DIBs.
-PNG icons are unavailable.
+Icons may contain PNG or uncompressed 1, 4, 8, 24 or 32-bit DIBs.
+Cursor changes require display server protocol 1.7.
+The server draws standard shapes.
+Static PE cursor resources are drawn in the client area and clipped at
+its boundary.
+Animated cursors are not supported.
+The registry has no machine hive or Windows access control lists.
+The file picker has no template or hook support.
+Only the US English locale is installed.
+Custom daylight saving transitions are unavailable.
+Drag targets can be registered, but there is no cross-process drag transport.
 Set-user-ID bits of a Windows program have no effect.

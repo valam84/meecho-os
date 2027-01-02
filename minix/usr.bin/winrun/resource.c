@@ -268,6 +268,8 @@ LoadBitmapA(HANDLE m, const char *name)
 static W HANDLE
 LoadImageW(HANDLE m, const wc *name, u32 type, int w, int h, u32 how)
 {
+	if (type == 2 && !(how & 0x10))
+		return load_cursor(m, name, w, h, how);
 	if (type == 1 && !(how & 0x10))
 		return load_icon(m, name, w, h, how);
 	if (type == 0 && !(how & 0x10))

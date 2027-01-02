@@ -651,6 +651,34 @@ GetTextExtentExPointW(HANDLE h, const wc *s, int n, int most, int *fits,
 	return 1;
 }
 
+static W BOOL
+GetTextExtentExPointA(HANDLE h, const char *s, int n, int most, int *fits,
+    int *each, SIZE *out)
+{
+	int len, count, k, bytes = 0;
+	wc *w;
+	BOOL ok;
+
+	if (n < 0)
+		return fail(ERROR_INVALID_PARAMETER);
+	w = wide(s, n, &len);
+	ok = GetTextExtentExPointW(h, w, len, most, &count, each, out);
+	if (ok && fits)
+		*fits = MIN(n, (int)to8(w, count, NULL, 0));
+	if (ok && each) {
+		for (k = len; k > 0 && bytes < n; k--) {
+			int width = each[k-1];
+			do {
+				each[n - 1 - bytes++] = width;
+			} while (bytes < n && ((u8)s[n-bytes] & 0xc0) == 0x80);
+			if (k > 1 && w[k-1] >= 0xdc00 && w[k-1] < 0xe000)
+				k--;
+		}
+	}
+	free(w);
+	return ok;
+}
+
 /* TEXTMETRICW, and the same with bytes for characters. */
 static void
 metrics(struct dc *d, int *m)
@@ -903,7 +931,7 @@ const struct export font_exports[] = {
 	F(GetTextExtentPoint32A), F(GetTextExtentPoint32W),
 	{ "GetTextExtentPointA", GetTextExtentPoint32A },
 	{ "GetTextExtentPointW", GetTextExtentPoint32W },
-	F(GetTextExtentExPointW), F(GetTextMetricsA), F(GetTextMetricsW),
+	F(GetTextExtentExPointA), F(GetTextExtentExPointW), F(GetTextMetricsA), F(GetTextMetricsW),
 	F(GetCharWidth32W), { "GetCharWidth32A", GetCharWidth32W },
 	{ "GetCharWidthA", GetCharWidth32W },
 	{ "GetCharWidthW", GetCharWidth32W },

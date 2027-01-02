@@ -504,6 +504,16 @@ SetConsoleCP(u32 cp)
 }
 
 static W HANDLE GetConsoleWindow(void) { return NULL; }
+/* The controlling terminal is inherited. There is no Windows console
+ * object to borrow from a different process. */
+static W BOOL
+AttachConsole(u32 pid)
+{
+	if (isatty(0) || isatty(1) || isatty(2))
+		return fail(ERROR_ACCESS_DENIED);
+	return fail(ERROR_INVALID_HANDLE);
+}
+
 static W BOOL AllocConsole(void) { return fail(ERROR_ACCESS_DENIED); }
 static W BOOL FreeConsole(void) { return 1; }
 
@@ -591,7 +601,18 @@ GenerateConsoleCtrlEvent(u32 event, u32 group)
 	    fail_errno();
 }
 
+/* The terminal is a byte stream. It has no readable screen buffer. */
+static W BOOL
+ReadConsoleOutputCharacterA(HANDLE h, char *text, u32 count, u32 xy, u32 *done)
+{
+	if (!done || (!text && count))
+		return fail(ERROR_INVALID_PARAMETER);
+	*done = 0;
+	return fail(fd_of(h) < 0 ? ERROR_INVALID_HANDLE : ERROR_NOT_SUPPORTED);
+}
+
 const struct export con_exports[] = {
+	F(ReadConsoleOutputCharacterA),
 	F(GetStdHandle), F(SetStdHandle), F(GetConsoleMode), F(SetConsoleMode),
 	F(WriteConsoleW), F(WriteConsoleA), F(ReadConsoleW), F(ReadConsoleA),
 	F(ReadConsoleInputW), { "ReadConsoleInputA", ReadConsoleInputW },
@@ -602,7 +623,7 @@ const struct export con_exports[] = {
 	F(SetConsoleCursorPosition), F(GetConsoleCursorInfo),
 	F(SetConsoleCursorInfo), F(GetConsoleCP), F(GetConsoleOutputCP),
 	F(SetConsoleCP), { "SetConsoleOutputCP", SetConsoleCP },
-	F(GetConsoleWindow), F(AllocConsole), F(FreeConsole),
+	F(GetConsoleWindow), F(AttachConsole), F(AllocConsole), F(FreeConsole),
 	F(SetConsoleTitleW), F(SetConsoleTitleA), F(GetConsoleTitleA),
 	F(SetConsoleCtrlHandler), F(GenerateConsoleCtrlEvent),
 	END

@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+void make_toolbar(void);
+void make_listview(void);
 
 #define ACCENT	0x0078d7
 #define LOWORD(v)	((int)(u16)(v))
@@ -1323,11 +1325,12 @@ edit_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 
 /* ---- LISTBOX and the non-editable COMBOBOX ---- */
 
-struct item { wc *text; i64 data; };
+struct item { wc *text; i64 data; int selected; };
 struct choices {
 	struct item *items;
 	int count, sel, top, row;
-	int combo, open, height, saved, vertical;
+	int combo, open, height, saved, vertical, multiple;
+	HANDLE edit, images;
 };
 
 static void
@@ -1383,7 +1386,7 @@ insert_item(struct choices *l, int i, const wc *s, int sort)
 	}
 	memcpy(p, s, size);
 	memmove(v + i + 1, v + i, (l->count - i) * sizeof(*v));
-	v[i] = (struct item){ p, 0 };
+	v[i] = (struct item){ p, 0, 0 };
 	l->items = v;
 	l->count++;
 	if (l->sel >= i)
@@ -1445,9 +1448,9 @@ paint_choices(struct window *w, HANDLE dc)
 	for (i = l->top; (!l->combo || l->open) && i < l->count &&
 	    y < r.bottom; i++, y += l->row) {
 		q = (RECT){ 0, y, r.right, y + l->row };
-		if (i == l->sel)
+		if (l->multiple ? l->items[i].selected : i == l->sel)
 			fill(c.d, &q, ACCENT);
-		c.d->s.text = i == l->sel ? 0xffffff : 0;
+		c.d->s.text = (l->multiple ? l->items[i].selected : i == l->sel) ? 0xffffff : 0;
 		q.left += 3;
 		draw_text(c.d, l->items[i].text, -1, &q,
 		    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
@@ -1516,11 +1519,10 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		l = w->control = calloc(1, sizeof(*l));
 		if (!l)
 			return -1;
-		l->combo = !cmpi16(w->class->name, u"ComboBox");
-		if (l->combo && (w->style & 3) != 3)
-			unsupported("CreateWindow: editable COMBOBOX");
-		if (w->style & (l->combo ? 0x30 : 0x2838))
-			unsupported("CreateWindow: owner-drawn or multiple choice list");
+		l->combo = cmpi16(w->class->name, u"ListBox") != 0;
+		l->multiple = !l->combo && (w->style & 0x808);
+		if (w->style & (l->combo ? 0x30 : 0x2030))
+			unsupported("CreateWindow: owner-drawn or virtual list");
 		l->sel = -1;
 		l->row = 18;
 		l->height = MAX(w->r.bottom - w->r.top, 42);
@@ -1528,12 +1530,84 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		if (l->combo) {
 			w->style &= ~(WS_VSCROLL | WS_HSCROLL);
 			w->r.bottom = w->r.top + l->row + 4;
+			if ((w->style & 3) != 3)
+				l->edit = create(0, u"Edit", w->text, WS_CHILD | WS_VISIBLE |
+				    128, 2, 2, MAX(client(w).right - 24, 1), l->row, h,
+				    (HANDLE)1001, NULL, NULL);
 		}
 		return 0;
 	}
 	if (!l)
 		return default_proc(h, msg, wp, lp);
 	combo = l->combo;
+	if (l->edit && (msg == 12 || msg == 13 || msg == 14 || msg == 0x102))
+		return send_to(l->edit, msg, wp, lp);
+	if (l->edit && msg == 5 && window_of(l->edit))
+		set_pos(window_of(l->edit), NULL, 2, 2, MAX(1, client(w).right - 24),
+		    l->row, 0x14);
+	if (l->edit && msg == 0x111 && (HANDLE)lp == l->edit) {
+		if ((wp >> 16) == 0x300)
+			NOTIFY(w, 5);
+		return 0;
+	}
+	if (combo && msg >= 0x401 && msg <= 0x40e) {
+		switch (msg) {
+		case 0x401: case 0x40b: {
+			int mask = FIELD(int, lp, 0);
+			const void *s = FIELD(void *, lp, 16);
+			wc *tmp = NULL;
+
+			if (!(mask & 1) || !s || s == INVALID)
+				s = u"";
+			else if (msg == 0x401)
+				s = tmp = dup16(s);
+			i = insert_item(l, FIELD(i64, lp, 8), s, 0);
+			free(tmp);
+			if (i >= 0 && (mask & 32))
+				l->items[i].data = FIELD(i64, lp, 48);
+			choices_changed(w, l, 0);
+			return i;
+		}
+		case 0x402: {
+			HANDLE old = l->images;
+			l->images = (HANDLE)lp;
+			return (i64)old;
+		}
+		case 0x403: return (i64)l->images;
+		case 0x40c:
+			if (FIELD(i64, lp, 8) == -1 && l->edit && (FIELD(int, lp, 0) & 1))
+				return send_to(l->edit, 12, 0, FIELD(i64, lp, 16));
+			return 0;
+		case 0x406: return (i64)h;
+		case 0x407: return (i64)l->edit;
+		}
+	}
+	if (l->multiple) {
+		switch (msg) {
+		case 0x185:
+			if ((int)lp < -1 || (int)lp >= l->count)
+				return -1;
+			for (n = 0; n < l->count; n++)
+				if ((int)lp < 0 || (int)lp == n)
+					l->items[n].selected = !!wp;
+			invalidate(w, NULL, 0, 0);
+			return 0;
+		case 0x187:
+			return i >= 0 && i < l->count ? l->items[i].selected : -1;
+		case 0x190: case 0x191:
+			result = 0;
+			for (n = 0; n < l->count; n++)
+				if (l->items[n].selected) {
+					if (msg == 0x191) {
+						if (result >= i)
+							break;
+						((int *)lp)[result] = n;
+					}
+					result++;
+				}
+			return result;
+		}
+	}
 	if (combo)
 		msg = list_message(msg);
 	switch (msg) {
@@ -1616,6 +1690,8 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 		if (i < -1 || i >= l->count)
 			return -1;
 		result = l->sel = i;
+		if (l->edit)
+			send_to(l->edit, 12, 0, (i64)(i < 0 ? u"" : l->items[i].text));
 		break;
 	case 0x14f: dropdown(w, wp != 0, 0); return 1;
 	case 0x157: return l->open;
@@ -1665,7 +1741,11 @@ choices_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 			return 0;
 		i = MAX(0, MIN(i, l->count - 1));
 choose:
+		if (l->multiple)
+			l->items[i].selected ^= 1;
 		l->sel = i;
+		if (l->edit)
+			send_to(l->edit, 12, 0, (i64)l->items[i].text);
 		choices_changed(w, l, 1);
 		if (combo && !l->open)
 			NOTIFY(w, 9);
@@ -1690,6 +1770,303 @@ control_proc(wndproc f)
 	    f == default_proc ? f : NULL;
 }
 
+/* A status bar has up to 255 parts and an independent simple-mode text. */
+struct status {
+	int n, height, simple;
+	int right[255];
+	wc *text[256];
+	u32 flags[256];
+};
+
+static RECT
+part_rect(struct window *w, struct status *s, int part)
+{
+	RECT r = client(w);
+
+	if (part < 255) {
+		r.left = part ? s->right[part - 1] : 0;
+		if (s->right[part] >= 0)
+			r.right = s->right[part];
+	}
+	return r;
+}
+
+static W i64
+status_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h);
+	struct status *s = w->control;
+	int i = wp & 255, k;
+	const wc *text;
+	size_t n;
+
+	if (msg == 0x81) {
+		s = w->control = calloc(1, sizeof(*s));
+		if (!s)
+			return 0;
+		s->n = 1;
+		s->right[0] = -1;
+		s->height = 22;
+	}
+	if (!s)
+		return default_proc(h, msg, wp, lp);
+	switch (msg) {
+	case 0x82:
+		for (k = 0; k < 256; k++)
+			free(s->text[k]);
+		free(s);
+		w->control = NULL;
+		return default_proc(h, msg, wp, lp);
+	case 1: case 5:
+		if ((w->style & WS_CHILD) && !(w->style & 4)) {
+			RECT r = client(w->parent);
+			if (w->r.bottom != r.bottom || w->r.left ||
+			    w->r.right != r.right || w->r.top != r.bottom - s->height)
+				set_pos(w, NULL, 0, r.bottom - s->height, r.right,
+				    s->height, 0x14);
+		}
+		return 0;
+	case 0x401: case 0x40b: {	/* SB_SETTEXTA/W */
+		wc *value;
+
+		if (i >= s->n && i != 255)
+			return 0;
+		if (wp & 0x1000)
+			unsupported("SB_SETTEXT: owner drawing");
+		if (msg == 0x401)
+			value = dup16((const char *)lp);
+		else {
+			text = lp ? (const wc *)lp : u"";
+			n = (len16(text) + 1) * 2;
+			if (!(value = malloc(n)))
+				return 0;
+			memcpy(value, text, n);
+		}
+		free(s->text[i]);
+		s->text[i] = value;
+		s->flags[i] = wp & 0xff00;
+		invalidate(w, NULL, 0, 0);
+		return 1;
+	}
+	case 0x402: case 0x403: case 0x40c: case 0x40d:
+		text = s->text[i] ? s->text[i] : u"";
+		n = len16(text);
+		if (msg == 0x402 || msg == 0x403) {
+			n = to8(text, n + 1, msg == 0x402 ? (char *)lp : NULL,
+			    msg == 0x402 && lp ? 3*n + 1 : 0) - 1;
+		} else if (msg == 0x40d && lp)
+			memcpy((void *)lp, text, (n + 1) * 2);
+		return (s->flags[i] << 16) | (n & 0xffff);
+	case 0x404:			/* SB_SETPARTS */
+		if (!wp || wp > 255 || !lp)
+			return 0;
+		s->n = wp;
+		memcpy(s->right, (void *)lp, wp * sizeof(int));
+		invalidate(w, NULL, 0, 0);
+		return 1;
+	case 0x406:
+		if (lp)
+			memcpy((void *)lp, s->right, MIN(wp, (u64)s->n) * sizeof(int));
+		return s->n;
+	case 0x407:
+		if (!lp)
+			return 0;
+		FIELD(int, lp, 0) = FIELD(int, lp, 4) = FIELD(int, lp, 8) = 1;
+		return 1;
+	case 0x408:
+		s->height = MIN(32767, MAX(22, (int)wp));
+		return 0;
+	case 0x409:
+		s->simple = !!wp;
+		invalidate(w, NULL, 0, 0);
+		return 1;
+	case 0x40e: return s->simple;
+	case 0x40a:
+		if (wp >= (u64)s->n || !lp)
+			return 0;
+		*(RECT *)lp = part_rect(w, s, wp);
+		return 1;
+	case 0xf: {
+		u8 ps[72];
+		struct dc *dc = thing_of(BeginPaint(h, ps), G_DC);
+		RECT r = client(w);
+
+		fill(dc, &r, 0xf0f0f0);
+		dc->s.opaque = 0;
+		for (k = 0; k < (s->simple ? 1 : s->n); k++) {
+			i = s->simple ? 255 : k;
+			r = part_rect(w, s, i);
+			if (k && !(s->flags[i] & 0x100))
+				line(dc, r.left, 2, r.left, r.bottom-2, 0xcccccc);
+			r.left += 4;
+			if (s->text[i])
+				draw_text(dc, s->text[i], -1, &r, DT_VCENTER | DT_SINGLELINE);
+		}
+		EndPaint(h, ps);
+		return 0;
+	}
+	default:
+		return default_proc(h, msg, wp, lp);
+	}
+}
+
+/* msctls_progress32: the range and position are signed 32-bit values. */
+struct progress { int low, high, pos, step; };
+
+static W i64
+progress_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h);
+	struct progress *p = w->control;
+	i64 old, pos;
+
+	if (msg == 0x81) {
+		p = w->control = malloc(sizeof(*p));
+		if (!p)
+			return 0;
+		*p = (struct progress){ 0, 100, 0, 10 };
+	}
+	if (!p)
+		return default_proc(h, msg, wp, lp);
+	old = pos = p->pos;
+	switch (msg) {
+	case 0x82:
+		free(p);
+		w->control = NULL;
+		return default_proc(h, msg, wp, lp);
+	case 0xf: {
+		u8 ps[72];
+		struct dc *d = thing_of(BeginPaint(h, ps), G_DC);
+		RECT r = client(w);
+		i64 span = (i64)p->high - p->low;
+
+		fill(d, &r, 0xe0e0e0);
+		if (span > 0) {
+			if (w->style & 4)
+				r.top = r.bottom - (pos - p->low) * r.bottom / span;
+			else
+				r.right = (pos - p->low) * r.right / span;
+			fill(d, &r, ACCENT);
+		}
+		EndPaint(h, ps);
+		return 0;
+	}
+	case 0x401: case 0x406:	/* PBM_SETRANGE, PBM_SETRANGE32 */
+		old = (u16)p->low | (u32)(u16)p->high << 16;
+		p->low = msg == 0x401 ? (int)(u16)lp : (int)wp;
+		p->high = msg == 0x401 ? (int)(u16)(lp >> 16) : (int)lp;
+		break;
+	case 0x402: pos = (int)wp; break;
+	case 0x403: pos += (int)wp; break;
+	case 0x404:
+		old = p->step;
+		p->step = (int)wp;
+		return old;
+	case 0x405:
+		pos += p->step;
+		if (pos > p->high)
+			pos = p->low;
+		else if (pos < p->low)
+			pos = p->high;
+		break;
+	case 0x407:
+		if (lp) {
+			FIELD(int, lp, 0) = p->low;
+			FIELD(int, lp, 4) = p->high;
+		}
+		return wp ? p->low : p->high;
+	case 0x408: return pos;
+	case 0x40d: return p->step;
+	default:
+		return default_proc(h, msg, wp, lp);
+	}
+	p->pos = MAX(p->low, MIN(p->high, pos));
+	invalidate(w, NULL, 0, 0);
+	return old;
+}
+
+/* MDICLIENT keeps the active child by handle, never by borrowed pointer
+ * across WM_MDIACTIVATE. Children can close in their own callbacks. */
+struct mdi {
+	HANDLE active;
+	u32 next;
+};
+
+static W i64
+mdi_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h), *child;
+	struct mdi *m;
+	HANDLE old, next;
+	void *cs;
+
+	if (!w)
+		return 0;
+	m = w->control;
+	if (msg == 1) {
+		if (!(m = w->control = calloc(1, sizeof(*m))))
+			return -1;
+		cs = FIELD(void *, lp, 0);
+		m->next = cs ? FIELD(u32, cs, 8) : 1;
+		return 0;
+	}
+	if (!m)
+		return default_proc(h, msg, wp, lp);
+	switch (msg) {
+	case 0x82:
+		w->control = NULL;
+		free(m);
+		break;
+	case 0x220:		/* WM_MDICREATE */
+		if (!lp)
+			return 0;
+		next = create(0x40, FIELD(wc *, lp, 0), FIELD(wc *, lp, 8),
+		    FIELD(u32, lp, 40) | WS_CHILD | WS_VISIBLE | WS_CAPTION,
+		    FIELD(int, lp, 24), FIELD(int, lp, 28), FIELD(int, lp, 32),
+		    FIELD(int, lp, 36), h, (HANDLE)(u64)m->next++,
+		    FIELD(HANDLE, lp, 16), (void *)lp);
+		if (next && window_of(h) == w)
+			tell(w, 0x222, (u64)next, 0);
+		return (i64)next;
+	case 0x221: case 0x222: case 0x223: case 0x225:
+		child = window_of((HANDLE)wp);
+		if (!child || child->parent != w)
+			return 0;
+		if (msg == 0x221) {
+			if (m->active == child->t.h)
+				m->active = NULL;
+			destroy(child);
+			return 1;
+		}
+		if (msg != 0x222) {
+			show_window(child, msg == 0x225 ? 3 : 9);
+			return 0;
+		}
+		old = m->active;
+		next = child->t.h;
+		if (old == next)
+			return 0;
+		m->active = next;
+		if (window_of(old))
+			tell(window_of(old), 0x222, (u64)old, (i64)next);
+		if (window_of(h) == w && m->active == next && window_of(next) == child)
+			tell(child, 0x222, (u64)old, (i64)next);
+		if (window_of(h) == w && m->active == next && window_of(next) == child)
+			set_focus(child);
+		return 0;
+	case 0x229:		/* WM_MDIGETACTIVE */
+		child = window_of(m->active);
+		if (lp)
+			*(BOOL *)lp = child && (child->style & 0x01000000);
+		return child ? (i64)m->active : 0;
+	case 7:
+		if ((child = window_of(m->active)))
+			set_focus(child);
+		return 0;
+	}
+	return default_proc(h, msg, wp, lp);
+}
+
 void
 make_controls(void)
 {
@@ -1700,14 +2077,21 @@ make_controls(void)
 	made = 1;
 	begin_paint = known("BeginPaint");
 	end_paint = known("EndPaint");
+	our_class(u"MDICLIENT", 0x4008, mdi_proc, (HANDLE)13, 0);
 	our_class(u"Button", 0x4008, button_proc, NULL, 0);
 	our_class(u"Static", 0x4008, static_proc, NULL, 0);
 	our_class(u"ListBox", 0x4008, choices_proc, NULL, 0);
+	our_class(u"ComboBoxEx32", 0x4008, choices_proc, NULL, 0);
 	our_class(u"ComboBox", 0x4008, choices_proc, NULL, 0);
 	our_class(u"Edit", 0x4008, edit_proc, NULL, 0);
 	our_class(u"#32770", 8, dialog_proc, (HANDLE)16, 32);
+	our_class(u"msctls_statusbar32", 0x4000, status_proc, NULL, 0);
+	our_class(u"msctls_progress32", 0x4000, progress_proc, NULL, 0);
+	our_class(u"SysTreeView32", 0x4008, tree_proc, NULL, 0);
 	our_class(u"ScrollBar", 0x4008, scroll_proc, NULL, 0);
 	make_menu_class();
+	make_toolbar();
+	make_listview();
 }
 
 /* ---- the message box ---- */
@@ -1781,7 +2165,7 @@ static const wc *const button_names[] = { u"", u"OK", u"Cancel", u"&Abort",
     u"&Retry", u"&Ignore", u"&Yes", u"&No", u"", u"", u"&Try again",
     u"&Continue" };
 
-static W int
+W int
 MessageBoxW(HANDLE owner, const wc *text, const wc *title, u32 type)
 {
 	static int made;

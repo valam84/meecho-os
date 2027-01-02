@@ -545,6 +545,130 @@ GetLocalTime(u16 *st)
 	put_time(st, localtime(&t), v / 10000 % 1000);
 }
 
+static W BOOL
+SystemTimeToTzSpecificLocalTime(const u8 *tz, const u16 *in, u16 *out)
+{
+	struct tm tm;
+	u64 ft;
+	time_t t;
+
+	if (!in || !out || !SystemTimeToFileTime(in, &ft))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (tz) {
+		if (FIELD(u16, tz, 70) || FIELD(u16, tz, 154))
+			return fail(ERROR_NOT_SUPPORTED); /* custom DST transition rules */
+		ft -= (i64)FIELD(int, tz, 0) * 600000000LL;
+		return FileTimeToSystemTime(&ft, out);
+	}
+	t = seconds_of(ft);
+	if (!localtime_r(&t, &tm))
+		return fail(ERROR_INVALID_PARAMETER);
+	put_time(out, &tm, in[7]);
+	return 1;
+}
+
+/* Windows format runs and quoted literals. The only installed locale is
+ * en-US. A size query includes the terminator. */
+static int
+format_date(int date, u32 flags, const u16 *in, const wc *fmt, wc *out, int room)
+{
+	static const char *const months[] = { "January", "February", "March",
+	    "April", "May", "June", "July", "August", "September", "October",
+	    "November", "December" };
+	static const char *const days[] = { "Sunday", "Monday", "Tuesday",
+	    "Wednesday", "Thursday", "Friday", "Saturday" };
+	u16 st[8];
+	u64 ft;
+	int n = 0, quote = 0;
+
+	if (room < 0 || (room && !out) || (date && fmt && flags))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!in)
+		GetLocalTime(st);
+	else {
+		memcpy(st, in, sizeof(st));
+		if (date) {
+			memset(st + 4, 0, 8);
+			if (!SystemTimeToFileTime(st, &ft) || !FileTimeToSystemTime(&ft, st) ||
+			    st[3] != in[3])
+				return fail(ERROR_INVALID_PARAMETER);
+		} else if (st[4] > 23 || st[5] > 59 || st[6] > 59)
+			return fail(ERROR_INVALID_PARAMETER);
+	}
+	if (!fmt && date)
+		fmt = flags & 2 ? u"dddd, MMMM d, yyyy" :
+		    flags & 8 ? u"MMMM yyyy" : u"M/d/yyyy";
+	if (!fmt)
+		fmt = flags & 8 ? u"HH:mm:ss" : u"h:mm:ss tt";
+	while (*fmt) {
+		int c = *fmt++, run = 1, v = -1, i;
+		char buf[24];
+		const char *text = NULL;
+
+		if (c == '\'' && *fmt != '\'') {
+			quote = !quote;
+			continue;
+		}
+		if (c == '\'')
+			fmt++;
+		if (quote || c > 127 || !strchr(date ? "dMy" : "hHmst", c)) {
+			if (n < room)
+				out[n] = c;
+			n++;
+			continue;
+		}
+		while (*fmt == c) {
+			fmt++;
+			run++;
+		}
+		if (!date && ((c == 'm' && (flags & 1)) ||
+		    (c == 's' && (flags & 3)) || (c == 't' && (flags & 12)))) {
+			if (n)
+				n--;
+			continue;
+		}
+		switch (c) {
+		case 'y': v = run <= 2 ? st[0] % 100 : st[0]; break;
+		case 'M':
+			if (run >= 3)
+				text = months[st[1] - 1];
+			v = st[1];
+			break;
+		case 'd':
+			if (run >= 3)
+				text = days[st[2]];
+			v = st[3];
+			break;
+		case 'H': v = st[4]; break;
+		case 'h': v = flags & 8 ? st[4] : (st[4] + 11) % 12 + 1; break;
+		case 'm': v = st[5]; break;
+		case 's': v = st[6]; break;
+		case 't': text = st[4] < 12 ? "AM" : "PM"; break;
+		}
+		if (!text) {
+			snprintf(buf, sizeof(buf), "%0*d", run > 4 ? 4 : run, v);
+			text = buf;
+		}
+		for (i = 0; text[i] && !(run == 3 && c != 'y' && i == 3) &&
+		    !(c == 't' && run == 1 && i == 1); i++) {
+			if (n < room)
+				out[n] = text[i];
+			n++;
+		}
+	}
+	if (room && room <= n)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	if (room)
+		out[n] = 0;
+	return n + 1;
+}
+static W int
+GetDateFormatW(u32 id, u32 flags, const u16 *st, const wc *fmt, wc *out, int n)
+{ return format_date(1, flags, st, fmt, out, n); }
+static W int
+GetTimeFormatW(u32 id, u32 flags, const u16 *st, const wc *fmt, wc *out, int n)
+{ return format_date(0, flags, st, fmt, out, n); }
+
 /* Windows shifts by today's offset, not by that of the time in question. */
 static i64
 offset(void)
@@ -630,6 +754,7 @@ const struct export sync_exports[] = {
 	F(SuspendThread), F(WaitForMultipleObjects),
 	F(WaitForMultipleObjectsEx), F(WaitForSingleObject),
 	F(WaitForSingleObjectEx), F(SignalObjectAndWait), F(Sleep), F(SleepEx),
+	F(GetDateFormatW), F(GetTimeFormatW), F(SystemTimeToTzSpecificLocalTime),
 	F(GetSystemTimeAsFileTime),
 	{ "GetSystemTimePreciseAsFileTime", GetSystemTimeAsFileTime },
 	F(GetTickCount), F(GetTickCount64), F(QueryPerformanceCounter),

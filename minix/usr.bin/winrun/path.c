@@ -268,3 +268,101 @@ search_program(const char *name, const char *path)
 	free(list);
 	return u;
 }
+
+/* These affect future searches only. System32 names have already been
+ * resolved by pe.c. Never fall back to PATH for a restricted DLL search. */
+static char *extra_dir;
+static u32 default_dirs;
+static int safe_mode, permanent;
+
+static W BOOL
+SetDllDirectoryW(const wc *dir)
+{
+	char *name = dup8(dir);
+	LOCKED;
+
+	free(extra_dir);
+	extra_dir = name;
+	return 1;
+}
+
+static W BOOL
+SetDefaultDllDirectories(u32 flags)
+{
+	LOCKED;
+
+	if (!flags || (flags & ~0x1e00))
+		return fail(ERROR_INVALID_PARAMETER);
+	default_dirs = flags & 0x1000 ? 0xe00 : flags;
+	return 1;
+}
+
+static W BOOL
+SetSearchPathMode(u32 mode)
+{
+	LOCKED;
+
+	if (mode != 1 && mode != 0x10000 && mode != 0x8001)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (permanent)
+		return fail(ERROR_ACCESS_DENIED);
+	safe_mode = mode & 1;
+	permanent = mode == 0x8001;
+	return 1;
+}
+
+static char *
+exact(const char *dir, const char *file)
+{
+	struct stat st;
+	char *name, *u;
+
+	if (asprintf(&name, "%s%s%s", dir, *dir ? "\\" : "", file) < 0)
+		die("out of memory");
+	u = unix_path(name);
+	free(name);
+	if (!stat(u, &st) && S_ISREG(st.st_mode))
+		return u;
+	free(u);
+	return NULL;
+}
+
+char *
+search_file(const char *name, const char *path, int library)
+{
+	char *list, *next, *dir, *end, *found = NULL;
+	int current, safe;
+	LOCKED;
+
+	if (strpbrk(name, "\\/:"))
+		return exact("", name);
+	current = !path && !(library && (extra_dir || default_dirs));
+	safe = safe_mode && !library;
+	if (!path && the_program && (!library || !default_dirs || (default_dirs & 512))) {
+		dir = strdup(the_program->path);
+		if ((end = strrchr(dir, '\\')) != NULL) {
+			*end = 0;
+			found = exact(dir, name);
+		}
+		free(dir);
+	}
+	if (!found && library && extra_dir && *extra_dir &&
+	    (!default_dirs || (default_dirs & 1024)))
+		found = exact(extra_dir, name);
+	if (!found && current && !safe)
+		found = exact("", name);
+	if (!path && !(library && default_dirs))
+		path = get_env("PATH");
+	if (!found && path) {
+		list = next = strdup(path);
+		while (!found && (dir = strsep(&next, ";")) != NULL)
+			if (*dir)
+				found = exact(dir, name);
+		free(list);
+	}
+	return !found && current && safe ? exact("", name) : found;
+}
+
+const struct export path_exports[] = {
+	F(SetDllDirectoryW), F(SetDefaultDllDirectories), F(SetSearchPathMode), END
+};

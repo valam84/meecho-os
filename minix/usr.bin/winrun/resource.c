@@ -268,6 +268,8 @@ LoadBitmapA(HANDLE m, const char *name)
 static W HANDLE
 LoadImageW(HANDLE m, const wc *name, u32 type, int w, int h, u32 how)
 {
+	if (type == 2 && !(how & 0x10))
+		return load_cursor(m, name, w, h, how);
 	if (type == 1 && !(how & 0x10))
 		return load_icon(m, name, w, h, how);
 	if (type == 0 && !(how & 0x10))
@@ -304,7 +306,47 @@ LoadAcceleratorsA(HANDLE m, const char *name)
 	return h;
 }
 
+typedef W BOOL (*enum_name)(HANDLE, const wc *, wc *, i64);
+
+static W BOOL
+EnumResourceNamesW(HANDLE m, const wc *type, enum_name proc, i64 arg)
+{
+	u32 limit, off, count, i, len;
+	u8 *base, *root = root_dir(m, &base, &limit), *d;
+	wc *name;
+	BOOL more;
+
+	if (!root)
+		return fail(1812);
+	if (!type || !proc)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!(d = entry(root, limit, root, number_name(type))))
+		return fail(1813);
+	count = FIELD(u16, d, 12) + FIELD(u16, d, 14);
+	if (count * 8 > limit - (d + 16 - root))
+		return fail(1812);
+	for (i = 0; i < count; i++) {
+		off = FIELD(u32, d, 16 + 8 * i);
+		if (off & 0x80000000) {
+			off &= 0x7fffffff;
+			if (off > limit - 2 ||
+			    (len = FIELD(u16, root, off)) * 2 > limit - off - 2)
+				return fail(1812);
+			if (!(name = calloc(len + 1, 2)))
+				return fail(ERROR_NOT_ENOUGH_MEMORY);
+			memcpy(name, root + off + 2, len * 2);
+			more = proc(m, type, name, arg);
+			free(name);
+		} else
+			more = proc(m, type, (wc *)(u64)(u16)off, arg);
+		if (!more)
+			return fail(15106);	/* ERROR_RESOURCE_ENUM_USER_STOP */
+	}
+	return 1;
+}
+
 const struct export resource_exports[] = {
+	F(EnumResourceNamesW),
 	F(FindResourceA), F(FindResourceW), F(FindResourceExW),
 	F(LoadResource), F(LockResource), F(SizeofResource), F(FreeResource),
 	F(LoadStringA), F(LoadStringW), F(LoadBitmapA), F(LoadBitmapW),

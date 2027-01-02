@@ -1,5 +1,6 @@
 /* kernel32: files, directories, and what is known about them. */
 #include "winrun.h"
+#include <sys/param.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -11,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -395,7 +397,7 @@ GetFileAttributesA(const char *name)
 	return get_attributes(name, &st) ? attributes_of(&st) : 0xffffffff;
 }
 
-static W u32
+W u32
 GetFileAttributesW(const wc *name)
 {
 	NARROW(n, name);
@@ -1257,6 +1259,17 @@ find_data(struct finder *f, u32 *out, int wide)
 	return 1;
 }
 
+/* No volume exposes the Windows change journal or directory watches. */
+static W HANDLE
+FindFirstChangeNotificationW(const wc *dir, BOOL subtree, u32 filter)
+{
+	u32 attrs = GetFileAttributesW(dir);
+
+	if (attrs == ~0u)
+		return INVALID;
+	return fail((attrs & 16) ? ERROR_NOT_SUPPORTED : 267), INVALID;
+}
+
 static HANDLE
 find_first(const char *pattern, void *out, int wide)
 {
@@ -1324,7 +1337,7 @@ SearchPathOf(const char *path, const char *name, const char *ext, u32 room,
 	if (asprintf(&full, "%s%s", name, ext != NULL &&
 	    strchr(name, '.') == NULL ? ext : "") < 0)
 		die("out of memory");
-	u = search_program(full, path);
+	u = search_file(full, path, 0);
 	free(full);
 	if (u == NULL) {
 		*len = 0;
@@ -1349,7 +1362,183 @@ SearchPathA(const char *path, const char *name, const char *ext, u32 room,
 	return len;
 }
 
+static W u32
+SearchPathW(const wc *path, const wc *name, const wc *ext, u32 room,
+    wc *buf, wc **part)
+{
+	char *dirs = dup8(path), *n = dup8(name), *suffix = dup8(ext);
+	char *full, *u, *win, *base = n;
+	u32 len, i;
+
+	for (i = 0; n[i]; i++)
+		if (n[i] == '\\' || n[i] == '/')
+			base = n + i + 1;
+	if (asprintf(&full, "%s%s", n, suffix && !strchr(base, '.') ? suffix : "") < 0)
+		die("out of memory");
+	u = search_file(full, dirs, 0);
+	free(full);
+	free(dirs);
+	free(n);
+	free(suffix);
+	if (!u)
+		return fail(ERROR_FILE_NOT_FOUND);
+	win = *u == '/' ? win_path(u) : full_path(u);
+	len = give16(win, buf, room);
+	if (part && len < room) {
+		for (i = len; i && buf[i - 1] != '\\'; i--)
+			;
+		*part = buf + i;
+	}
+	free(u);
+	free(win);
+	return len;
+}
+
+static char *
+trim(char *s)
+{
+	size_t n;
+
+	s += strspn(s, " \t");
+	n = strlen(s);
+	while (n && strchr(" \t\r\n", s[n - 1]))
+		s[--n] = 0;
+	return s;
+}
+
+static u32
+profile(const wc *file, const wc *section, const wc *key, int fallback,
+    wc *out, u32 room)
+{
+	char *s, *path, *line = NULL, *group = dup8(section), *name = dup8(key);
+	size_t cap = 0, n;
+	u32 used = out && name ? fallback : 0, result = fallback;
+	FILE *f;
+	int active = 0;
+
+	s = dup8(file);
+	path = unix_path(s ? s : "win.ini");
+	free(s);
+	f = fopen(path, "r");
+	free(path);
+	while (f && getline(&line, &cap, f) >= 0) {
+		char *p = trim(line), *end;
+
+		if (*p == '[' && (end = strchr(p, ']')) != NULL) {
+			*end = 0;
+			p = trim(p + 1);
+			active = group && !strcasecmp(group, p);
+			if (group || !out || !*p)
+				continue;
+		} else if (active && *p != ';' && (end = strchr(p, '='))) {
+			*end = 0;
+			p = trim(p);
+			if (name) {
+				if (strcasecmp(p, name))
+					continue;
+				p = trim(end + 1);
+				if (out) {
+					n = to16(p, strlen(p) + 1, out, room);
+					used = MIN(n - 1, room - 1);
+				} else if (*p)
+					result = strtol(p, NULL, 0);
+				break;
+			}
+		} else
+			continue;
+		if (out && !name) {
+			n = to16(p, strlen(p) + 1, out + used, room - 1 - used);
+			if (n >= room - used) {
+				used = room - 2;
+				out[used] = 0;
+				break;
+			}
+			used += n;
+		}
+	}
+	if (f)
+		fclose(f);
+	free(line);
+	free(group);
+	free(name);
+	if (out) {
+		out[used] = 0;
+		if (!name && used == room - 2)
+			out[used + 1] = 0;
+		return used;
+	}
+	return result;
+}
+
+static W u32
+GetPrivateProfileIntW(const wc *section, const wc *key, int def, const wc *file)
+{
+	return profile(file, section, key, def, NULL, 0);
+}
+
+static W u32
+GetPrivateProfileSectionNamesW(wc *out, u32 room, const wc *file)
+{
+	if (!out || room < 2)
+		return 0;
+	return profile(file, NULL, NULL, 0, out, room);
+}
+
+static W u32
+GetPrivateProfileStringW(const wc *section, const wc *key, const wc *def,
+    wc *out, u32 room, const wc *file)
+{
+	u32 n = 0;
+
+	if (!out || !room)
+		return 0;
+	*out = 0;
+	if (!section)
+		return GetPrivateProfileSectionNamesW(out, room, file);
+	if (room < 2)
+		return 0;
+	if (key && def) {
+		n = MIN(room - 1, len16(def));
+		while (n && def[n - 1] == ' ')
+			n--;
+		memcpy(out, def, n * 2);
+		out[n] = 0;
+	}
+	return profile(file, section, key, n, out, room);
+}
+
+static W u32
+GetProfileStringW(const wc *section, const wc *key, const wc *def, wc *out, u32 room)
+{
+	return GetPrivateProfileStringW(section, key, def, out, room, u"C:\\Windows\\win.ini");
+}
+
+/* No raw device handles. FSCTL_GET_COMPRESSION is meaningful on
+ * regular files too, and the host file system stores them uncompressed. */
+static W BOOL
+DeviceIoControl(HANDLE h, u32 code, void *in, u32 n, void *out, u32 len,
+    u32 *returned, void *over)
+{
+	int fd = fd_of(h);
+	struct stat st;
+
+	if (returned)
+		*returned = 0;
+	if (fd < 0)
+		return fail(ERROR_INVALID_HANDLE);
+	if (code != 0x9003c || fstat(fd, &st) || !S_ISREG(st.st_mode))
+		return fail(1);		/* ERROR_INVALID_FUNCTION */
+	if (!out || len < 2)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	FIELD(u16, out, 0) = 0;
+	if (returned)
+		*returned = 2;
+	return 1;
+}
+
 const struct export file_exports[] = {
+	F(DeviceIoControl),
+	F(GetProfileStringW), F(GetPrivateProfileStringW), F(GetPrivateProfileIntW), F(GetPrivateProfileSectionNamesW),
 	F(CreateFileA), F(CreateFileW), F(ReadFile), F(WriteFile),
 	F(CloseHandle), F(SetFilePointer), F(SetFilePointerEx),
 	F(SetEndOfFile), F(FlushFileBuffers), F(GetFileSize),
@@ -1373,10 +1562,36 @@ const struct export file_exports[] = {
 	F(PeekNamedPipe), F(DuplicateHandle), F(SetHandleInformation),
 	F(GetHandleInformation), F(CreateFileMappingA), F(CreateFileMappingW),
 	F(MapViewOfFile), F(MapViewOfFileEx), F(FlushViewOfFile), F(UnmapViewOfFile),
-	F(FindFirstFileA), F(FindFirstFileW), F(FindFirstFileExA),
+	F(FindFirstChangeNotificationW), F(FindFirstFileA), F(FindFirstFileW), F(FindFirstFileExA),
 	F(FindFirstFileExW), F(FindNextFileA), F(FindNextFileW), F(FindClose),
 	F(FindFirstStreamW), F(AreFileApisANSI), F(SetFileApisToOEM),
 	F(LockFile), F(LockFileEx), F(UnlockFileEx),
-	{ "UnlockFile", LockFile }, F(SearchPathA),
+	{ "UnlockFile", LockFile }, F(SearchPathA), F(SearchPathW),
 	END
 };
+
+/* DbgHelp accepts a loaded module or a file mapped as data. */
+static W void *
+ImageNtHeader(u8 *base)
+{
+	struct view *v;
+	struct module *m;
+	u64 size = 0;
+	u32 off;
+	LOCKED;
+
+	if ((m = module_at(base)) && m->base == base)
+		size = m->size;
+	for (v = views; v; v = v->next)
+		if (v->addr == base)
+			size = v->size;
+	if (!base || size < 64 || FIELD(u16, base, 0) != 0x5a4d)
+		return NULL;
+	off = FIELD(u32, base, 0x3c);
+	if (off > size - 24 || FIELD(u32, base, off) != 0x4550 ||
+	    FIELD(u16, base, off + 20) > size - off - 24)
+		return NULL;
+	return base + off;
+}
+
+const struct export dbg_exports[] = { F(ImageNtHeader), END };

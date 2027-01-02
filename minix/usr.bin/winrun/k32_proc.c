@@ -329,8 +329,10 @@ ExpandEnvironmentStringsA(const char *s, char *buf, u32 room)
 			for (v = win_env[i] + (e - s); *v; v++)
 				PUT(*v);
 			s = e + 1;
-		} else
-			PUT(*s++);
+		} else {
+			PUT(*s);
+			s++;
+		}
 	}
 	PUT('\0');
 	return n;
@@ -569,7 +571,7 @@ CreateProcessA(const char *app, char *line, void *psa, void *tsa,
 	return create_process(app, line, inherit, flags, env, dir, si, pi);
 }
 
-static W BOOL
+W BOOL
 CreateProcessW(const wc *app, wc *line, void *psa, void *tsa,
     BOOL inherit, u32 flags, void *env, const wc *dir, u8 *si, u8 *pi)
 {
@@ -784,10 +786,19 @@ GetModuleHandleExW(u32 flags, const wc *name, HANDLE *out)
 	return *out != NULL;
 }
 
+static W BOOL
+GetModuleHandleExA(u32 flags, const char *name, HANDLE *out)
+{
+	if (flags & 4)
+		return GetModuleHandleExW(flags, (const wc *)name, out);
+	*out = GetModuleHandleA(name);
+	return *out != NULL;
+}
+
 static W HANDLE
 LoadLibraryA(const char *name)
 {
-	struct module *m = load_library(name, 0);
+	struct module *m = load_library(name);
 
 	TRACE("LoadLibrary(%s) = %s", name, m != NULL ? m->path : "none");
 	if (m == NULL)
@@ -810,7 +821,27 @@ static W HANDLE LoadLibraryExA(const char *n, HANDLE f, u32 flags)
 { return LoadLibraryA(n); }
 static W HANDLE LoadLibraryExW(const wc *n, HANDLE f, u32 flags)
 { return LoadLibraryW(n); }
-static W BOOL FreeLibrary(HANDLE h) { return 1; }
+/* Modules stay mapped for process lifetime. Count explicit releases,
+ * without unmapping code used by TLS or by a running callback. */
+static W BOOL
+FreeLibrary(HANDLE h)
+{
+	struct module *m;
+	LOCKED;
+
+	if (!(m = module_at(h)) || m->base != h)
+		return fail(ERROR_INVALID_HANDLE);
+	if (m->refs > 0)
+		m->refs--;
+	return 1;
+}
+
+static W void
+FreeLibraryAndExitThread(HANDLE h, u32 code)
+{
+	FreeLibrary(h);
+	ExitThread(code);
+}
 
 static W void *
 GetProcAddress(HANDLE h, const char *name)
@@ -891,14 +922,120 @@ version(u8 *v, int wide)
 	FIELD(u32, v, 12) = 19045;
 	FIELD(u32, v, 16) = 2;
 	FIELD(u16, v, 20) = 0;
-	if (FIELD(u32, v, 0) == (wide ? 284 : 156))
+	if (FIELD(u32, v, 0) == (wide ? 284 : 156)) {
+		memset(v + (wide ? 276 : 148), 0, 8);
 		FIELD(u8, v, wide ? 282 : 154) = 1;	/* a workstation */
+	}
 	return 1;
 }
 static W BOOL GetVersionExA(u8 *v) { return version(v, 0); }
 static W BOOL GetVersionExW(u8 *v) { return version(v, 1); }
+static W u32
+RtlGetVersion(u8 *v)
+{
+	if (!v || (*(u32 *)v != 276 && *(u32 *)v != 284))
+		return 0xc000000d;
+	return version(v, 1) ? 0 : 0xc000000d;
+}
+
+static W u64
+VerSetConditionMask(u64 mask, u32 type, u8 cmp)
+{
+	int i;
+
+	for (i = 7; i >= 0; i--)
+		if (type & (1u << i))
+			return mask | ((u64)(cmp & 7) << (3 * i));
+	return mask;
+}
+
+/* Major, minor and service pack are compared as a tuple. Build, platform,
+ * suite and product type are independent tests. */
+static W BOOL
+VerifyVersionInfoW(const u8 *v, u32 types, u64 mask)
+{
+	static const u8 order[] = { 1, 0, 5, 4, 2, 3, 6, 7 };
+	static const u32 actual[] = { 0, 10, 19045, 2, 0, 0, 0, 1 };
+	static const u16 off[] = { 8, 4, 12, 16, 278, 276, 280, 282 };
+	int i, k, op, decided = 0, equal = 1, ok;
+	u32 a, b;
+
+	if (!v || !mask || !types || (types & ~255u))
+		return fail(ERROR_INVALID_PARAMETER);
+	for (i = 0; i < 8; i++) {
+		k = order[i];
+		if (!(types & (1 << k)) || (i < 4 && decided))
+			continue;
+		op = mask >> (3 * k) & 7;
+		a = actual[k];
+		b = k < 4 ? FIELD(u32, v, off[k]) : k == 7 ?
+		    v[off[k]] : FIELD(u16, v, off[k]);
+		if (k == 6 && (op == 6 || op == 7))
+			ok = op == 6 ? (a & b) == b : !b || (a & b);
+		else if (!op || op > 5)
+			return fail(ERROR_INVALID_PARAMETER);
+		else if (i < 4 && a == b) {
+			equal = op != 2 && op != 4;
+			continue;
+		} else {
+			ok = op == 1 ? a == b : op == 2 ? a > b :
+			    op == 3 ? a >= b : op == 4 ? a < b : a <= b;
+			if (i < 4)
+				decided = 1;
+		}
+		if (!ok)
+			return fail(1150);
+	}
+	return decided || equal || fail(1150);
+}
+
+/* One processor group. Without host topology information describe one
+ * package with one core per online CPU. */
+static W BOOL
+GetLogicalProcessorInformationEx(u32 rel, u8 *buf, u32 *room)
+{
+	u32 n = processors(), all = rel == 0xffffffff, i, need = 0;
+	u64 mask = (1ULL << n) - 1;
+
+	if (!room || (!all && rel > 4))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (all || rel == 0)
+		need += 48 * n;
+	if (all || rel == 1 || rel == 3)
+		need += all ? 96 : 48;
+	if (all || rel == 4)
+		need += 80;
+	if (!need)
+		return fail(ERROR_NOT_SUPPORTED);
+	if (!buf || *room < need) {
+		*room = need;
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	}
+	*room = need;
+	memset(buf, 0, need);
+	for (i = 0; i < n + 2; i++) {
+		u32 kind = i < n ? 0 : i == n ? 1 : 3;
+
+		if (!all && kind != rel)
+			continue;
+		FIELD(u32, buf, 0) = kind;
+		FIELD(u32, buf, 4) = 48;
+		FIELD(u16, buf, 30) = 1;
+		FIELD(u64, buf, 32) = i < n ? 1ULL << i : mask;
+		buf += 48;
+	}
+	if (all || rel == 4) {
+		FIELD(u32, buf, 0) = 4;
+		FIELD(u32, buf, 4) = 80;
+		FIELD(u16, buf, 8) = FIELD(u16, buf, 10) = 1;
+		buf[32] = buf[33] = n;
+		FIELD(u64, buf, 72) = mask;
+	}
+	return 1;
+}
+
 static W BOOL IsWow64Process(HANDLE h, BOOL *r) { *r = 0; return 1; }
-static W u32 GetActiveProcessorCount(u16 group) { return 1; }
+static W u32 GetActiveProcessorCount(u16 group) { return group == 0 || group == 0xffff ? processors() : 0; }
 
 static W BOOL
 IsProcessorFeaturePresent(u32 f)
@@ -926,6 +1063,17 @@ GetSystemDirectoryW(wc *buf, u32 room)
 }
 
 static W u32
+GetWindowsDirectoryA(char *buf, u32 room)
+{
+	static const char s[] = "C:\\Windows";
+
+	if (room < sizeof(s))
+		return sizeof(s);
+	memcpy(buf, s, sizeof(s));
+	return sizeof(s) - 1;
+}
+
+static W u32
 GetWindowsDirectoryW(wc *buf, u32 room)
 {
 	static const char s[] = "C:\\Windows";
@@ -949,7 +1097,50 @@ no_snapshot(u32 flags, u32 pid)
 	return INVALID;
 }
 
+/* The host owns the drive namespace, including device aliases. */
+static W BOOL
+DefineDosDeviceW(u32 flags, const wc *name, const wc *target)
+{
+	if (!name || !*name || (flags & ~15u) || (!target && !(flags & 2)))
+		return fail(ERROR_INVALID_PARAMETER);
+	return fail(ERROR_ACCESS_DENIED);
+}
+
+/* There is no installed Windows SKU. PRODUCT_UNDEFINED and FALSE. */
+static W BOOL
+GetProductInfo(u32 major, u32 minor, u32 sp, u32 rev, u32 *out)
+{
+	if (!out)
+		return fail(ERROR_INVALID_PARAMETER);
+	*out = 0;
+	return 0;
+}
+
+/* No restart manager and hence no registered restart command. */
+static W u32
+GetApplicationRestartSettings(HANDLE process, wc *buf, u32 *size, u32 *flags)
+{
+	if (!size || !flags || process != INVALID)
+		return 0x80070057;
+	return 0x80070490;	/* ERROR_NOT_FOUND */
+}
+
+static W u32 RegisterApplicationRestart(const wc *cmd, u32 flags)
+{ return flags & ~15u ? 0x80070057 : 0x80004005; }
+static W u32 UnregisterApplicationRestart(void) { return 0x80004005; }
+
+/* No process snapshot handles can be opened on this system. */
+static W BOOL
+process_entry(HANDLE snapshot, void *entry)
+{
+	return fail(ERROR_INVALID_HANDLE);
+}
+
 const struct export proc_exports[] = {
+	{ "Process32FirstW", process_entry }, { "Process32NextW", process_entry },
+	F(GetApplicationRestartSettings), F(RegisterApplicationRestart),
+	F(UnregisterApplicationRestart),
+	F(DefineDosDeviceW), F(GetProductInfo),
 	F(GetCommandLineA), F(GetCommandLineW), F(GetEnvironmentVariableA),
 	F(GetEnvironmentVariableW), F(SetEnvironmentVariableA),
 	F(SetEnvironmentVariableW), F(GetEnvironmentStringsW),
@@ -966,14 +1157,15 @@ const struct export proc_exports[] = {
 	F(SetPriorityClass), F(GetPriorityClass),
 	F(GetStartupInfoA),
 	F(GetStartupInfoW), F(GetModuleHandleA), F(GetModuleHandleW),
-	F(GetModuleHandleExW), F(LoadLibraryA), F(LoadLibraryW),
-	F(LoadLibraryExA), F(LoadLibraryExW), F(FreeLibrary),
+	F(GetModuleHandleExA), F(GetModuleHandleExW), F(LoadLibraryA), F(LoadLibraryW),
+	F(LoadLibraryExA), F(LoadLibraryExW), F(FreeLibrary), F(FreeLibraryAndExitThread),
 	F(GetProcAddress), F(GetModuleFileNameA), F(GetModuleFileNameW),
 	F(GetSystemInfo), { "GetNativeSystemInfo", GetSystemInfo },
-	F(GetVersion), F(GetVersionExA), F(GetVersionExW), F(IsWow64Process),
+	F(RtlGetVersion), F(VerSetConditionMask), F(VerifyVersionInfoW),
+	F(GetLogicalProcessorInformationEx), F(GetVersion), F(GetVersionExA), F(GetVersionExW), F(IsWow64Process),
 	F(GetActiveProcessorCount), F(IsProcessorFeaturePresent),
 	F(GetSystemDirectoryA), F(GetSystemDirectoryW),
-	F(GetWindowsDirectoryW),
+	F(GetWindowsDirectoryA), F(GetWindowsDirectoryW),
 	{ "GetSystemWindowsDirectoryW", GetWindowsDirectoryW },
 	F(SetErrorMode), F(GetErrorMode), F(GetLastError), F(SetLastError),
 	{ "RtlGetLastWin32Error", GetLastError },

@@ -30,7 +30,7 @@ typedef u16 wc;			/* a Windows wide character: UTF-16 */
 typedef void *HANDLE;
 typedef int BOOL;
 
-#define W	__attribute__((ms_abi))
+#define W	__attribute__((ms_abi, force_align_arg_pointer))
 #define INVALID	((HANDLE)(intptr_t)-1)
 #define PAGE	4096UL
 #define ROUND(n, to)	(((u64)(n) + (to) - 1) & ~((u64)(to) - 1))
@@ -53,9 +53,9 @@ struct export {
 
 extern const struct export file_exports[], proc_exports[], con_exports[],
     sync_exports[], lock_exports[], thread_exports[], mem_exports[], nls_exports[], stdio_exports[],
-    crt_exports[], math_exports[], advapi32_exports[], user32_exports[],
+    crt_exports[], math_exports[], advapi32_exports[], registry_exports[], user32_exports[],
     shell32_exports[], oleaut32_exports[], ntdll_exports[],
-    ws2_32_exports[];
+    ws2_32_exports[], ole32_exports[], comctl32_exports[];
 
 /* pe.c: images and the list of modules */
 struct object;
@@ -74,7 +74,7 @@ struct module {
 };
 extern struct module *modules, *the_program;
 struct module	*load_program(const char *);
-struct module	*load_library(const char *, int);
+struct module	*load_library(const char *);
 struct module	*find_module(const char *);
 struct module	*module_at(const void *);
 void		*find_export(struct module *, const char *, u32);
@@ -100,6 +100,7 @@ struct thread {
 	HANDLE closes_itself;	/* _beginthread(): at the end */
 	u8 *tls[MAX_TLS];	/* a block for each module that has one */
 	void *fls[64];
+	u32 com_depth, sta;
 	struct queue *queue;	/* msg.c: its messages */
 };
 extern struct thread *threads, the_first;
@@ -109,6 +110,7 @@ typedef W void (*fls_end)(void *);
 extern fls_end fls_callback[];
 #define teb	(me->block)
 #define my_id	(me->id)
+W void	ExitThread(u32);
 void	first_thread(u8 *);
 void	fill_block(struct thread *, u8 *, u64);
 void	use_block(void);
@@ -142,6 +144,7 @@ size_t	len16(const wc *);
 int	cmpi16(const wc *, const wc *);
 wc	upper16(wc);
 wc	lower16(wc);
+BOOL	match_spec(const wc *, const wc *);
 
 /* path.c: C:\ is the root directory */
 char	*unix_path(const char *);
@@ -150,6 +153,8 @@ char	*full_path(const char *);
 char	*win_pathlist(const char *);
 char	*unix_pathlist(const char *);
 char	*search_program(const char *, const char *);
+char	*search_file(const char *, const char *, int);
+extern const struct export path_exports[];
 
 /* error.c */
 #define ERROR_FILE_NOT_FOUND	2
@@ -246,6 +251,9 @@ extern char **win_env;		/* what the program sees, UTF-8 */
 pid_t	spawn(const char *, const char *, char *const *, const int[3],
 	    const char *, int);
 BOOL	reap(struct object *, int);
+W u32 GetFileAttributesW(const wc *);
+W BOOL CreateProcessW(const wc *, wc *, void *, void *, BOOL, u32, void *,
+    const wc *, u8 *, u8 *);
 int	processors(void);
 
 /* k32_con.c */

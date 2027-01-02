@@ -15,7 +15,7 @@ EndDialog(HANDLE h, i64 result)
 	struct window *w = window_of(h);
 	struct dialog *d;
 
-	if (!w || w->class->proc != dialog_proc || !(d = w->control))
+	if (!w || w->class->window_extra < 30 || !(d = w->control))
 		return 0;
 	d->result = result;
 	d->done = 1;
@@ -27,8 +27,8 @@ W i64
 dialog_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 {
 	struct window *w = window_of(h);
-	struct dialog *d = w->control;
-	wndproc proc = FIELD(wndproc, w->extra, 8);
+	struct dialog *d = w && w->class->window_extra >= 30 ? w->control : NULL;
+	wndproc proc = d ? FIELD(wndproc, w->extra, 8) : NULL;
 	i64 v = 0;
 
 	if (!d)
@@ -69,7 +69,7 @@ MapDialogRect(HANDLE h, RECT *r)
 	struct window *w = window_of(h);
 	struct dialog *d;
 
-	if (!w || w->class->proc != dialog_proc || !(d = w->control))
+	if (!w || w->class->window_extra < 30 || !(d = w->control))
 		return 0;
 	r->left = unit(r->left, d->xunit, 4);
 	r->right = unit(r->right, d->xunit, 4);
@@ -111,12 +111,14 @@ dialog_font(struct reader *r, int ex)
 /* DLGTEMPLATE and DLGTEMPLATEEX, followed by DWORD-aligned items. */
 static HANDLE
 make_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
-    int wide_, int modal)
+    int wide_, int modal, const u8 *data_)
 {
 	static const wc *const classes[] = { u"Button", u"Edit", u"Static",
 	    u"ListBox", u"ScrollBar", u"ComboBox" };
 	u32 size, style, ext, id;
-	const u8 *p = find_resource(app, (wc *)5, name, &size);
+	/* An indirect template has no byte count. Bound the walk even for
+	 * a caller-supplied template, whose memory the caller guarantees. */
+	const u8 *p = data_ ? data_ : find_resource(app, (wc *)5, name, &size);
 	const wc *menu, *title, *cls;
 	struct reader r;
 	struct dialog *d;
@@ -125,6 +127,8 @@ make_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 	HANDLE h, first = NULL, m = NULL;
 	int ex, n, a[4], show;
 
+	if (data_)
+		size = 16 * 1024 * 1024;
 	if (!p || size < 18)
 		return fail(1814), NULL;
 	r = (struct reader){ p, p + size, 0 };
@@ -144,9 +148,8 @@ make_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 	title = field_name(&r);
 	if (r.bad || (title && (u64)title < 65536))
 		return NULL;
-	if (cls && (u64)cls != 32770 && ((u64)cls < 65536 ||
-	    cmpi16(cls, u"#32770")))
-		unsupported("CreateDialogParam: custom dialog class");
+	if (!cls || (u64)cls == 32770)
+		cls = u"#32770";
 	if ((d = calloc(1, sizeof(*d))) == NULL)
 		die("out of memory");
 	d->wide = wide_;
@@ -170,10 +173,14 @@ make_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 	show = modal || (style & WS_VISIBLE);
 	if (r.bad || (menu && !(m = LoadMenuW(app, menu))))
 		goto bad;
-	h = create(ext, u"#32770", title, style & ~WS_VISIBLE, a[0], a[1],
+	h = create(ext, cls, title, style & ~WS_VISIBLE, a[0], a[1],
 	    a[2], a[3] + (m ? MENU_HEIGHT : 0), owner, m, app, NULL);
 	if (!(w = window_of(h)))
 		goto bad;
+	if (w->class->window_extra < 30 || w->control) {
+		destroy(w);
+		goto bad;
+	}
 	w->control = d;
 	while (n-- > 0) {
 		HANDLE c;
@@ -246,7 +253,7 @@ modal_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 
 	if (enable)
 		o->style |= WS_DISABLED;
-	h = make_dialog(app, name, owner, proc, arg, wide_, 1);
+	h = make_dialog(app, name, owner, proc, arg, wide_, 1, NULL);
 	if ((w = window_of(h)) != NULL) {
 		struct dialog *d = w->control;
 
@@ -274,13 +281,21 @@ modal_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 }
 
 static W HANDLE
+CreateDialogIndirectParamW(HANDLE m, const u8 *p, HANDLE o, wndproc f, i64 a)
+{
+	if (!p)
+		return fail(ERROR_INVALID_PARAMETER), NULL;
+	return make_dialog(m, NULL, o, f, a, 1, 0, p);
+}
+
+static W HANDLE
 CreateDialogParamW(HANDLE m, const wc *n, HANDLE o, wndproc f, i64 a)
-{ return make_dialog(m, n, o, f, a, 1, 0); }
+{ return make_dialog(m, n, o, f, a, 1, 0, NULL); }
 static W HANDLE
 CreateDialogParamA(HANDLE m, const char *n, HANDLE o, wndproc f, i64 a)
 {
 	wc *s = resource_wide(n);
-	HANDLE h = make_dialog(m, s, o, f, a, 0, 0);
+	HANDLE h = make_dialog(m, s, o, f, a, 0, 0, NULL);
 	resource_drop(s);
 	return h;
 }
@@ -296,7 +311,27 @@ DialogBoxParamA(HANDLE m, const char *n, HANDLE o, wndproc f, i64 a)
 	return result;
 }
 
+static W i64
+DefDlgProcA(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	return call_proc(dialog_proc, 1, h, msg, wp, lp, 0);
+}
+
+static W u32
+GetDialogBaseUnits(void)
+{
+	struct font *f;
+	int x;
+	LOCKED;
+
+	f = stock_font(17);
+	use_font(f);
+	x = text_width(f, u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 52);
+	return ((f->ascent + f->descent) << 16) | ((x / 26 + 1) / 2);
+}
+
 const struct export dialog_exports[] = {
-	F(CreateDialogParamW), F(CreateDialogParamA), F(DialogBoxParamW),
+	F(DefDlgProcA), { "DefDlgProcW", dialog_proc }, F(GetDialogBaseUnits),
+	F(CreateDialogIndirectParamW), F(CreateDialogParamW), F(CreateDialogParamA), F(DialogBoxParamW),
 	F(DialogBoxParamA), F(EndDialog), F(MapDialogRect), END
 };

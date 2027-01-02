@@ -121,6 +121,14 @@ GetStringTypeW(u32 what, const wc *s, int n, u16 *out)
 	return 1;
 }
 
+static W BOOL
+GetStringTypeExW(u32 locale, u32 what, const wc *s, int n, u16 *out)
+{
+	if (what != 1 || !s || !out || !n)
+		return fail(ERROR_INVALID_PARAMETER);
+	return GetStringTypeW(what, s, n, out);
+}
+
 static W int
 LCMapStringW(u32 locale, u32 flags, const wc *s, int n, wc *d, int room)
 {
@@ -128,8 +136,30 @@ LCMapStringW(u32 locale, u32 flags, const wc *s, int n, wc *d, int room)
 
 	if (n < 0)
 		n = len16(s) + 1;
-	if (flags & 0x400)
-		unsupported("LCMapString with LCMAP_SORTKEY");
+	if (flags & 0x400) {
+		/* Match CompareStringW's ordinal order. Three nonzero base-255
+		 * digits per UTF-16 code unit, then a single zero byte. */
+		u8 *p = (u8 *)d;
+		int size;
+
+		if (n && !s[n-1])
+			n--;
+		if (n > 0x2aaaaaaa || room < 0 || (room && (!d || d == s)))
+			return fail(ERROR_INVALID_PARAMETER);
+		size = 3 * n + 1;
+		if (!room)
+			return size;
+		if (room < size)
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		for (i = 0; i < n; i++) {
+			u32 c = flags & 1 ? upper16(s[i]) : s[i];
+			*p++ = 1 + c / (255 * 255);
+			*p++ = 1 + c / 255 % 255;
+			*p++ = 1 + c % 255;
+		}
+		*p = 0;
+		return size;
+	}
 	if (room == 0)
 		return n;
 	if (n > room)
@@ -184,7 +214,20 @@ GetLocaleInfoW(u32 loc, u32 what, wc *buf, int room)
 	const char *s;
 	size_t n;
 
+	if (room < 0 || (!buf && room))
+		return fail(ERROR_INVALID_PARAMETER);
 	switch (what & 0xffff) {
+	case 1: s = "0409"; break;
+	case 3: s = "ENU"; break;
+	case 0x0c: s = ","; break;
+	case 0x14: s = "$"; break;
+	case 0x1d: s = "/"; break;
+	case 0x1e: s = ":"; break;
+	case 0x1f: s = "M/d/yyyy"; break;
+	case 0x20: s = "dddd, MMMM d, yyyy"; break;
+	case 0x28: s = "AM"; break;
+	case 0x29: s = "PM"; break;
+	case 0x1003: s = "h:mm:ss tt"; break;
 	case 0x0e: s = "."; break;		/* LOCALE_SDECIMAL */
 	case 0x0f: s = ","; break;		/* LOCALE_STHOUSAND */
 	case 0x59: s = "en"; break;		/* LOCALE_SISO639LANGNAME */
@@ -194,6 +237,8 @@ GetLocaleInfoW(u32 loc, u32 what, wc *buf, int room)
 	case 0x1002: case 0x06: s = "United States"; break;
 	case 0x1004: case 0x0b:			/* the code pages */
 		if (what & 0x20000000) {
+			if (room == 1)
+				return fail(ERROR_INSUFFICIENT_BUFFER);
 			if (room >= 2) {
 				buf[0] = 65001;
 				buf[1] = 0;
@@ -208,6 +253,144 @@ GetLocaleInfoW(u32 loc, u32 what, wc *buf, int room)
 	n = to16(s, strlen(s) + 1, buf, room);
 	return room == 0 || n <= (size_t)room ? (int)n :
 	    fail(ERROR_INSUFFICIENT_BUFFER);
+}
+
+static __thread u32 locale = 0x409;
+static W u32 GetThreadLocale(void) { return locale; }
+
+static W BOOL
+SetThreadLocale(u32 id)
+{
+	if (id == 0x400 || id == 0x800)
+		id = 0x409;
+	if (!IsValidLocale(id, 0))
+		return fail(ERROR_INVALID_PARAMETER);
+	locale = id;
+	return 1;
+}
+
+static W u16
+SetThreadUILanguage(u16 id)
+{
+	/* English is the only installed UI language. */
+	return id == 0 || id == 0x409 ? 0x409 : fail(ERROR_INVALID_PARAMETER);
+}
+
+static W int
+LCIDToLocaleName(u32 id, wc *out, int room, u32 flags)
+{
+	const wc *s = id == 0x7f ? u"" : u"en-US";
+	int n = len16(s) + 1;
+
+	if (!IsValidLocale(id, 0) && id != 0x400 && id != 0x800)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (room < 0 || (!out && room))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (room && room < n)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	if (room)
+		memcpy(out, s, n * 2);
+	return n;
+}
+
+static W u32
+LocaleNameToLCID(const wc *name, u32 flags)
+{
+	if (!name || !cmpi16(name, u"en-US") || !cmpi16(name, u"!x-sys-default-locale"))
+		return 0x409;
+	if (!*name)
+		return 0x7f;
+	if (!cmpi16(name, u"en"))
+		return flags & 0x08000000 ? 9 : 0x409;
+	return fail(ERROR_INVALID_PARAMETER);
+}
+
+static W int
+GetLocaleInfoEx(const wc *name, u32 what, wc *buf, int room)
+{
+	u32 id = LocaleNameToLCID(name, 0);
+	return id ? GetLocaleInfoW(id, what, buf, room) : 0;
+}
+
+static W int
+GetLocaleInfoA(u32 id, u32 what, char *buf, int room)
+{
+	wc tmp[128];
+	int n;
+
+	if (room < 0 || (!buf && room))
+		return fail(ERROR_INVALID_PARAMETER);
+	n = GetLocaleInfoW(id, what, tmp, NELEM(tmp));
+	if (!n)
+		return 0;
+	if (what & 0x20000000) {
+		if (room && room < 4)
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		if (room)
+			memcpy(buf, tmp, 4);
+		return 4;
+	}
+	n = to8(tmp, n, buf, room);
+	return !room || n <= room ? n : fail(ERROR_INSUFFICIENT_BUFFER);
+}
+
+static const struct { u32 code; const char *name; } pages[] = {
+	{ 1252, "Western European (Windows)" }, { 20127, "US-ASCII" },
+	{ 28591, "Western European (ISO)" }, { 65001, "Unicode (UTF-8)" }
+};
+
+static W BOOL
+EnumSystemCodePagesW(W BOOL (*visit)(wc *), u32 flags)
+{
+	char s[16];
+	wc name[16];
+	size_t i;
+
+	if (!visit || (flags != 1 && flags != 2))
+		return fail(ERROR_INVALID_PARAMETER);
+	for (i = 0; i < NELEM(pages); i++) {
+		snprintf(s, sizeof(s), "%u", pages[i].code);
+		to16(s, strlen(s) + 1, name, NELEM(name));
+		if (!visit(name))
+			break;
+	}
+	return 1;
+}
+
+static W BOOL
+GetCPInfoExW(u32 cp, u32 flags, u8 *info)
+{
+	size_t i;
+	char name[96];
+
+	if (!info || flags || !page_kind(cp))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (cp <= 3)
+		cp = 65001;
+	for (i = 0; i < NELEM(pages); i++) {
+		if (cp != pages[i].code)
+			continue;
+		GetCPInfo(cp, info);
+		FIELD(wc, info, 18) = cp == 65001 ? 0xfffd : '?';
+		FIELD(u32, info, 20) = cp;
+		snprintf(name, sizeof(name), "%u  (%s)", cp, pages[i].name);
+		to16(name, strlen(name) + 1, (wc *)(info + 24), 260);
+		return 1;
+	}
+	return fail(ERROR_INVALID_PARAMETER);
+}
+
+static W int
+MulDiv(int n, int by, int div)
+{
+	i64 p = (i64)n * by, d = div, result;
+
+	if (!div)
+		return -1;
+	result = (llabs(p) + llabs(d) / 2) / llabs(d);
+	if ((p < 0) != (d < 0))
+		result = -result;
+	return result < -2147483647 || result > 2147483647 ? -1 : (int)result;
 }
 
 /*
@@ -376,8 +559,12 @@ const struct export nls_exports[] = {
 	F(LCMapStringEx), F(CompareStringOrdinal), F(CompareStringW),
 	F(CompareStringEx), F(GetUserDefaultLCID),
 	{ "GetSystemDefaultLCID", GetUserDefaultLCID },
-	{ "GetThreadLocale", GetUserDefaultLCID },
+	F(GetThreadLocale), F(SetThreadLocale), F(SetThreadUILanguage),
+	F(LCIDToLocaleName), F(LocaleNameToLCID), F(GetLocaleInfoEx),
+	F(GetLocaleInfoA), F(EnumSystemCodePagesW), F(GetCPInfoExW), F(MulDiv),
 	F(GetUserDefaultLangID),
+	F(GetStringTypeExW), { "GetUserDefaultUILanguage", GetUserDefaultLangID },
+	{ "GetSystemDefaultUILanguage", GetUserDefaultLangID },
 	{ "GetSystemDefaultLangID", GetUserDefaultLangID },
 	F(IsValidLocale), F(EnumSystemLocalesW), F(GetLocaleInfoW),
 	F(FormatMessageA), F(FormatMessageW), F(lstrlenA), F(lstrlenW),

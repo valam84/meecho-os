@@ -200,7 +200,7 @@ CreateThread(void *sa, u64 stack, thread_main f, void *arg, u32 flags, u32 *id)
 {
 	return new_thread(stack, f, arg, flags, id, 0);
 }
-static W void ExitThread(u32 code) { end_thread(code); }
+W void ExitThread(u32 code) { end_thread(code); }
 
 /* The C run-time's: 0 and errno for a failure; _beginthread() says -1. */
 static W u64
@@ -383,7 +383,19 @@ FlsFree(u32 i)
 	return 1;
 }
 
+/* There is no interface for reading another LWP's register state. */
+static W BOOL
+GetThreadContext(HANDLE h, void *ctx)
+{
+	if (!ctx)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (h != (HANDLE)-2 && !object_of(h, H_THREAD))
+		return fail(ERROR_INVALID_HANDLE);
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
 const struct export thread_exports[] = {
+	F(GetThreadContext),
 	F(CreateThread), F(ExitThread), F(QueueUserWorkItem),
 	{ "_beginthread", c_beginthread }, { "_beginthreadex", c_beginthreadex },
 	{ "_endthread", c_endthread }, { "_endthreadex", ExitThread },

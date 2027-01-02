@@ -37,8 +37,8 @@ void	rgn_move(struct region *, int, int);
 RECT	rgn_box(const struct region *);
 
 /* Things with a handle.  The numbers of the first ones are Windows'. */
-enum { G_PEN = 1, G_BRUSH, G_DC, G_FONT = 6, G_BITMAP, G_REGION,
-    G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER, G_MENU, G_CURSOR };
+enum { G_PEN = 1, G_BRUSH, G_DC, G_PALETTE = 5, G_FONT = 6, G_BITMAP, G_REGION,
+    G_WINDOW = 32, G_ICON, G_ACCEL, G_DEFER, G_MENU, G_CURSOR, G_IMAGES };
 struct thing {
 	int type;
 	int stock;		/* DeleteObject() leaves it alone */
@@ -120,7 +120,7 @@ struct dc {
 		struct brush *brush;
 		struct font *font;
 		u32 text, back, dc_pen, dc_brush;
-		int opaque, rop, align, poly, stretch, mode, extra;
+		int opaque, rop, align, poly, stretch, mode, extra, direction;
 		POINT at, worg, vorg, borg;
 		SIZE wext, vext;
 	} s;
@@ -136,6 +136,7 @@ void	fill(struct dc *, const RECT *, u32);	/* in pixels of the DC */
 void	fill_brush(struct dc *, const RECT *, struct brush *);
 void	frame(struct dc *, const RECT *, u32);
 void	invert(struct dc *, const RECT *);
+void	paint_path(struct dc *, const POINT *, int, u32, int, int);
 void	line(struct dc *, int, int, int, int, u32);
 int	touch_dc(struct dc *);	/* before drawing; 0: nothing to draw on */
 void	clip_dc(struct dc *, const RECT *);
@@ -204,7 +205,7 @@ struct window {
 	int wide;
 	u64 id;			/* or its menu */
 	u64 user;
-	HANDLE module;
+	HANDLE module, system_menu;
 	u8 *extra;
 	struct region upd;	/* to be painted, in the client area */
 	int bars[2][4];		/* the lowest, the highest, a page, now */
@@ -212,8 +213,11 @@ struct window {
 	int overlay;		/* popup above other client drawing */
 	int quiet;		/* WM_SETREDRAW: is not to be drawn */
 	int erase, nc;		/* the background and the border too */
-	int dying, shown_once;
+	int dying, shown_once, hidden_by_owner;
 	struct prop *props;
+	struct subclass *subclasses;
+	wndproc base_proc;
+	int base_wide;
 	struct dc *dc;		/* CS_OWNDC */
 	void *control;		/* what control.c keeps */
 	u64 user_font;		/* STATIC's */
@@ -277,6 +281,7 @@ void	put_caret(struct window *, int, int);
 BOOL	post(struct window *, u32, u64, i64);
 i64	call_proc(wndproc, int, HANDLE, u32, u64, i64, int);
 void	window_gone(struct window *);
+i64	run_hook(int, int, u64, i64);
 void	set_focus(struct window *);
 struct window *focused(void);
 struct window *active(void);
@@ -310,6 +315,11 @@ struct bitmap *shown_bitmap(struct window *);
 void	open_surface(struct window *);
 void	close_surface(struct window *);
 void	size_surface(struct window *);
+void	cursor_surface(struct window *, u32, HANDLE, POINT);
+void	cursor_enter(struct window *, POINT);
+int	cursor_rect(HANDLE, POINT, RECT *);
+void	paint_cursor(HANDLE, const RECT *, u32 *, int, int);
+HANDLE	load_cursor(HANDLE, const wc *, int, int, u32);
 void	title_surface(struct window *);
 void	limit_surface(struct window *, int, int, int, int);
 void	present(int);			/* 1: whatever the hurry */
@@ -317,6 +327,7 @@ void	pong(void);
 
 /* control.c */
 void	make_controls(void);
+void	drop_subclasses(struct window *);
 wndproc	control_proc(wndproc);
 W i64	default_proc(HANDLE, u32, u64, i64);	/* user32.c */
 void	draw_mark(struct dc *, const RECT *, int, int, int);
@@ -352,7 +363,22 @@ W HANDLE LoadMenuW(HANDLE, const wc *);
 W BOOL	DestroyMenu(HANDLE);
 W BOOL	ShowScrollBar(HANDLE, int, BOOL);
 W int	SetScrollInfo(HANDLE, int, const int *, BOOL);
+struct icon_info {
+	int icon;
+	u32 x, y;
+	HANDLE mask, color;
+};
+W int MessageBoxW(HANDLE, const wc *, const wc *, u32);
+W u32 RevokeDragDrop(HANDLE);
+W HANDLE CopyIcon(HANDLE);
+W HANDLE ImageList_Create(int, int, u32, int, int);
+W int ImageList_ReplaceIcon(HANDLE, int, HANDLE);
+W BOOL GetIconInfo(HANDLE, struct icon_info *);
+W BOOL DestroyIcon(HANDLE);
+W BOOL ImageList_Draw(HANDLE, int, HANDLE, int, int, u32);
+W i64 tree_proc(HANDLE, u32, u64, i64);
 W BOOL	DrawIconEx(HANDLE, int, int, HANDLE, int, int, u32, HANDLE, u32);
+W HANDLE LoadCursorW(HANDLE, const wc *);
 HANDLE	load_icon(HANDLE, const wc *, int, int, u32);
 void	draw_bars(struct window *, struct dc *);
 int	bar_mouse(struct window *, u32, int, int);

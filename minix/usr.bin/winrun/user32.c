@@ -21,6 +21,7 @@
 #define USE_DEFAULT	((int)0x80000000)
 #define BAD_WINDOW	1400
 
+static struct window *locked_window;
 static struct window the_desktop = { .style = WS_VISIBLE };
 struct window *desktop = &the_desktop;
 u32 layout = 1;
@@ -239,7 +240,7 @@ paintable(struct window *w, struct queue *q)
 	struct window *c, *f;
 
 	if (w != desktop) {
-		if (!(w->style & WS_VISIBLE) || w->dying)
+		if (!(w->style & WS_VISIBLE) || w->dying || w == locked_window)
 			return NULL;
 		if (w->upd.n > 0 && w->q == q && !w->quiet && shown(w))
 			return w;
@@ -916,6 +917,8 @@ end_tree(struct window *w)
 		DestroyMenu((HANDLE)w->id);
 	if (w->system_menu)
 		DestroyMenu(w->system_menu);
+	if (w == locked_window)
+		locked_window = NULL;
 	window_gone(w);
 	w->dying = 1;
 	close_surface(w);
@@ -1251,6 +1254,15 @@ create(u32 ex, const wc *class, const wc *name, u32 style, int x, int y,
 
 		limits_of(w, l);
 	}
+	{
+		struct { u8 *create; HANDLE after; } cbt = { s, NULL };
+
+		if (run_hook(5, 3, (u64)h, (i64)&cbt) || window_of(h) != w) {
+			if (window_of(h) == w)
+				end_tree(w);
+			return NULL;
+		}
+	}
 	if (!tell(w, 0x81, 0, (i64)s)) {
 		if (window_of(h) == w)
 			end_tree(w);
@@ -1326,12 +1338,35 @@ DestroyWindow(HANDLE h)
 		return fail(BAD_WINDOW)
 
 static W BOOL
+ShowOwnedPopups(HANDLE h, BOOL on)
+{
+	struct window *child;
+	u32 index = 0;
+	WINDOW(h);
+
+	while ((child = next_thing(G_WINDOW, &index))) {
+		if (child->owner != w || !(child->style & WS_POPUP))
+			continue;
+		if (on ? child->hidden_by_owner : (child->style & WS_VISIBLE) != 0) {
+			child->hidden_by_owner = !on;
+			show_window(child, on ? 4 : 0);
+			if (window_of(h) != w)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+static W BOOL IsMenu(HANDLE h) { return thing_of(h, G_MENU) != NULL; }
+
+static W BOOL
 ShowWindow(HANDLE h, int how)
 {
 	BOOL was;
 	WINDOW(h);
 
 	was = (w->style & WS_VISIBLE) != 0;
+	w->hidden_by_owner = 0;
 	show_window(w, how);
 	return was;
 }
@@ -1807,7 +1842,7 @@ WindowFromPoint(POINT p)
 	return w != desktop ? w->t.h : NULL;
 }
 static W HANDLE
-ChildWindowFromPoint(HANDLE h, POINT p)
+ChildWindowFromPointEx(HANDLE h, POINT p, u32 flags)
 {
 	struct window *w = window_of(h), *c;
 	RECT r;
@@ -1820,10 +1855,14 @@ ChildWindowFromPoint(HANDLE h, POINT p)
 		return NULL;
 	for (c = w->child; c != NULL; c = c->next)
 		if (p.x >= c->r.left && p.y >= c->r.top && p.x < c->r.right &&
-		    p.y < c->r.bottom)
+		    p.y < c->r.bottom && (!(flags & 1) || (c->style & WS_VISIBLE)) &&
+		    (!(flags & 2) || !(c->style & WS_DISABLED)) &&
+		    (!(flags & 4) || !(c->exstyle & 32)))
 			return c->t.h;
 	return h;
 }
+static W HANDLE ChildWindowFromPoint(HANDLE h, POINT p)
+{ return ChildWindowFromPointEx(h, p, 0); }
 
 static W u32
 GetWindowThreadProcessId(HANDLE h, u32 *pid)
@@ -2665,7 +2704,41 @@ DrawFrameControl(HANDLE dc, RECT *r, u32 type, u32 state)
 /* ---- the clipboard: this program's own ---- */
 
 static struct { u32 format; void *data; } clip[32];
-static int clips, clip_open, clip_number;
+static int clips, clip_open, clip_number, opened_at;
+static HANDLE listeners[128];
+
+static W BOOL
+AddClipboardFormatListener(HANDLE h)
+{
+	size_t i;
+	LOCKED;
+
+	if (!window_of(h))
+		return fail(BAD_WINDOW);
+	for (i = 0; i < NELEM(listeners); i++)
+		if (listeners[i] == h)
+			return fail(ERROR_ALREADY_EXISTS);
+	for (i = 0; i < NELEM(listeners); i++)
+		if (!window_of(listeners[i])) {
+			listeners[i] = h;
+			return 1;
+		}
+	return fail(ERROR_NOT_ENOUGH_MEMORY);
+}
+
+static W BOOL
+RemoveClipboardFormatListener(HANDLE h)
+{
+	size_t i;
+	LOCKED;
+
+	for (i = 0; h && i < NELEM(listeners); i++)
+		if (listeners[i] == h) {
+			listeners[i] = NULL;
+			return 1;
+		}
+	return fail(ERROR_INVALID_PARAMETER);
+}
 static struct window *clip_owner;
 
 static W BOOL
@@ -2675,10 +2748,27 @@ OpenClipboard(HANDLE h)
 
 	if (clip_open)
 		return fail(ERROR_ACCESS_DENIED);
+	opened_at = clip_number;
 	clip_open = 1;
 	return 1;
 }
-static W BOOL CloseClipboard(void) { clip_open = 0; return 1; }
+static W BOOL
+CloseClipboard(void)
+{
+	size_t i;
+	LOCKED;
+
+	if (!clip_open)
+		return fail(1418);
+	clip_open = 0;
+	if (clip_number != opened_at)
+		for (i = 0; i < NELEM(listeners); i++) {
+			struct window *w = window_of(listeners[i]);
+			if (w)
+				post(w, 0x31d, 0, 0);
+		}
+	return 1;
+}
 static W BOOL
 EmptyClipboard(void)
 {
@@ -2965,6 +3055,8 @@ dialog_key(struct window *dlg, MSG *m)
 	struct window *f = focused(), *n;
 	u32 code;
 
+	if (run_hook(-1, 0, 0, (i64)m))
+		return 1;
 	if (m->message == 0x100 && f != NULL) {
 		code = tell(f, 0x87, m->wParam, (i64)m);
 		switch (m->wParam) {
@@ -3042,7 +3134,183 @@ SetWindowPlacement(HANDLE h, const u8 *p)
 	return 1;
 }
 
+static W HANDLE
+GetLastActivePopup(HANDLE h)
+{
+	struct window *w = window_of(h), *a = active();
+
+	if (!w)
+		return NULL;
+	if (!w->owner && !(w->style & WS_CHILD) && a && a->owner == w)
+		return a->t.h;
+	return h;
+}
+
+static W BOOL
+LockWindowUpdate(HANDLE h)
+{
+	struct window *w;
+	LOCKED;
+
+	if (h) {
+		if (locked_window || !(w = window_of(h)))
+			return 0;
+		locked_window = w;
+	} else {
+		w = locked_window;
+		locked_window = NULL;
+		if (w)
+			invalidate(w, NULL, 1, 1);
+	}
+	return 1;
+}
+
+static W BOOL
+ChangeWindowMessageFilterEx(HANDLE h, u32 msg, u32 action, u32 *result)
+{
+	if (!window_of(h))
+		return fail(BAD_WINDOW);
+	if (action > 2 || (result && *result != 8))
+		return fail(ERROR_INVALID_PARAMETER);
+	/* There is no UIPI policy between processes to change. */
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
+static W HANDLE
+GetThreadDesktop(u32 id)
+{
+	struct thread *t;
+	LOCKED;
+
+	for (t = threads; t; t = t->next)
+		if (t->id == id)
+			return desktop_handle();
+	return fail(1444), NULL;
+}
+
+static W BOOL
+GetUserObjectInformationW(HANDLE h, int which, void *out, u32 room, u32 *needed)
+{
+	const wc *s;
+	u32 n;
+
+	if (h != desktop_handle())
+		return fail(ERROR_INVALID_HANDLE);
+	if (which != 2 && which != 3)
+		return fail(ERROR_NOT_SUPPORTED);
+	s = which == 2 ? u"Default" : u"Desktop";
+	n = (len16(s) + 1) * 2;
+	if (needed)
+		*needed = n;
+	if (!out || room < n)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	memcpy(out, s, n);
+	return 1;
+}
+
+static W BOOL
+GetComboBoxInfo(HANDLE h, u8 *out)
+{
+	struct window *w = window_of(h);
+	RECT r;
+	POINT p;
+
+	if (!w || (cmpi16(w->class->name, u"ComboBox") &&
+	    cmpi16(w->class->name, u"ComboBoxEx32")) || !out || *(u32 *)out != 64)
+		return fail(ERROR_INVALID_PARAMETER);
+	r = client(w);
+	p = origin(w);
+	shift(&r, p.x + root_of(w)->r.left, p.y + root_of(w)->r.top);
+	FIELD(RECT, out, 4) = ((RECT){ r.left + 2, r.top + 2, r.right - 20, r.top + 20 });
+	FIELD(RECT, out, 20) = ((RECT){ r.right - 20, r.top, r.right, r.top + 22 });
+	FIELD(u32, out, 36) = w->style & WS_DISABLED ? 1 : 0;
+	FIELD(HANDLE, out, 40) = h;
+	FIELD(HANDLE, out, 48) = w->child ? w->child->t.h : h;
+	FIELD(HANDLE, out, 56) = h;
+	return 1;
+}
+
+static W int
+CopyAcceleratorTableW(HANDLE h, u8 *out, int count)
+{
+	struct accel *a;
+	LOCKED;
+
+	if (!(a = thing_of(h, G_ACCEL)) || count < 0)
+		return 0;
+	if (!out)
+		return a->n;
+	count = MIN(a->n, count);
+	memcpy(out, a->a, count * sizeof(a->a[0]));
+	return count;
+}
+
+static W i64
+DefFrameProcW(HANDLE frame, HANDLE mdi, u32 msg, u64 wp, i64 lp)
+{
+	struct window *client_ = window_of(mdi), *child;
+	RECT area;
+
+	if (client_ && client_->parent == window_of(frame)) {
+		if (msg == 5 && wp != 1) {
+			area = client(client_->parent);
+			set_pos(client_, NULL, 0, 0, area.right, area.bottom,
+			    NOZORDER | NOACTIVATE);
+			return 0;
+		}
+		if (msg == 7) {
+			set_focus(client_);
+			return 0;
+		}
+		if (msg == 0x111 && !lp)
+			for (child = client_->child; child; child = child->next)
+				if (child->id == (u16)wp)
+					return tell(client_, 0x222, (u64)child->t.h, 0);
+	}
+	return default_proc(frame, msg, wp, lp);
+}
+
+static W BOOL
+TranslateMDISysAccel(HANDLE h, const MSG *msg)
+{
+	struct window *w = window_of(h), *child, *next, *last;
+
+	if (!w || !msg || msg->message != 0x100 || !key_down(0x11))
+		return 0;
+	child = window_of((HANDLE)tell(w, 0x229, 0, 0));
+	if (!child || child->parent != w)
+		return 0;
+	if (msg->wParam == 0x73) {	/* Ctrl+F4 */
+		tell(child, 0x10, 0, 0);
+		return 1;
+	}
+	if (msg->wParam != 9 && msg->wParam != 0x75)
+		return 0;
+	next = child->next ? child->next : w->child;
+	if (key_down(0x10)) {
+		for (last = w->child; last->next && last->next != child; last = last->next)
+			continue;
+		next = last;
+	}
+	if (next != child)
+		tell(w, 0x222, (u64)next->t.h, 0);
+	return 1;
+}
+
+static W i64
+DefMDIChildProcW(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h);
+	if (w && w->parent && msg == 0x10)
+		return tell(w->parent, 0x221, (u64)h, 0);
+	return default_proc(h, msg, wp, lp);
+}
+
 const struct export window_exports[] = {
+	F(IsMenu), F(ShowOwnedPopups), F(DefFrameProcW), F(DefMDIChildProcW), F(TranslateMDISysAccel),
+	F(ChildWindowFromPointEx), F(GetLastActivePopup), F(LockWindowUpdate),
+	F(ChangeWindowMessageFilterEx), F(GetThreadDesktop),
+	F(GetUserObjectInformationW), F(CopyAcceleratorTableW), F(GetComboBoxInfo),
 	{ "DefWindowProcW", default_proc }, F(DefWindowProcA),
 	F(RegisterClassA), F(RegisterClassW), F(RegisterClassExA),
 	F(RegisterClassExW), F(UnregisterClassA), F(UnregisterClassW),
@@ -3091,6 +3359,7 @@ const struct export window_exports[] = {
 	F(IntersectRect), F(UnionRect), F(SubtractRect), F(PtInRect),
 	F(FillRect), F(FrameRect), F(InvertRect), F(DrawFocusRect),
 	F(DrawEdge), F(DrawFrameControl), F(OpenClipboard), F(CloseClipboard),
+	F(AddClipboardFormatListener), F(RemoveClipboardFormatListener),
 	F(EmptyClipboard), F(SetClipboardData), F(GetClipboardData),
 	F(IsClipboardFormatAvailable), F(CountClipboardFormats),
 	F(EnumClipboardFormats), F(GetClipboardSequenceNumber),

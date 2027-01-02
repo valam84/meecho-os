@@ -121,6 +121,14 @@ GetStringTypeW(u32 what, const wc *s, int n, u16 *out)
 	return 1;
 }
 
+static W BOOL
+GetStringTypeExW(u32 locale, u32 what, const wc *s, int n, u16 *out)
+{
+	if (what != 1 || !s || !out || !n)
+		return fail(ERROR_INVALID_PARAMETER);
+	return GetStringTypeW(what, s, n, out);
+}
+
 static W int
 LCMapStringW(u32 locale, u32 flags, const wc *s, int n, wc *d, int room)
 {
@@ -128,8 +136,30 @@ LCMapStringW(u32 locale, u32 flags, const wc *s, int n, wc *d, int room)
 
 	if (n < 0)
 		n = len16(s) + 1;
-	if (flags & 0x400)
-		unsupported("LCMapString with LCMAP_SORTKEY");
+	if (flags & 0x400) {
+		/* Match CompareStringW's ordinal order. Three nonzero base-255
+		 * digits per UTF-16 code unit, then a single zero byte. */
+		u8 *p = (u8 *)d;
+		int size;
+
+		if (n && !s[n-1])
+			n--;
+		if (n > 0x2aaaaaaa || room < 0 || (room && (!d || d == s)))
+			return fail(ERROR_INVALID_PARAMETER);
+		size = 3 * n + 1;
+		if (!room)
+			return size;
+		if (room < size)
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		for (i = 0; i < n; i++) {
+			u32 c = flags & 1 ? upper16(s[i]) : s[i];
+			*p++ = 1 + c / (255 * 255);
+			*p++ = 1 + c / 255 % 255;
+			*p++ = 1 + c % 255;
+		}
+		*p = 0;
+		return size;
+	}
 	if (room == 0)
 		return n;
 	if (n > room)
@@ -533,6 +563,8 @@ const struct export nls_exports[] = {
 	F(LCIDToLocaleName), F(LocaleNameToLCID), F(GetLocaleInfoEx),
 	F(GetLocaleInfoA), F(EnumSystemCodePagesW), F(GetCPInfoExW), F(MulDiv),
 	F(GetUserDefaultLangID),
+	F(GetStringTypeExW), { "GetUserDefaultUILanguage", GetUserDefaultLangID },
+	{ "GetSystemDefaultUILanguage", GetUserDefaultLangID },
 	{ "GetSystemDefaultLangID", GetUserDefaultLangID },
 	F(IsValidLocale), F(EnumSystemLocalesW), F(GetLocaleInfoW),
 	F(FormatMessageA), F(FormatMessageW), F(lstrlenA), F(lstrlenW),

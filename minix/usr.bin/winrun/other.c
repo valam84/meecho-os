@@ -100,7 +100,9 @@ static W BOOL nothing_known(void) { return fail(ERROR_NOT_SUPPORTED); }
 static W BOOL accepted_call(void) { return 1; }
 static W HANDLE no_volume(void) { return fail(ERROR_NOT_SUPPORTED), INVALID; }
 
+extern W void RtlCaptureContext(void *);
 const struct export ntdll_exports[] = {
+	F(RtlCaptureContext),
 	{ "SetUnhandledExceptionFilter", no_filter },
 	{ "UnhandledExceptionFilter", pass_on },
 	{ "RtlAddFunctionTable", accepted }, F(RaiseException),
@@ -580,7 +582,40 @@ SHGetFileInfoW(const wc *file, u32 attrs, u8 *out, u32 size, u32 flags)
 	return (u64)list;
 }
 
+/* The explicit application ID is process metadata. No external taskbar
+ * service consumes it here. */
+static wc app_id[129];
+static W u32
+SetCurrentProcessExplicitAppUserModelID(const wc *id)
+{
+	LOCKED;
+
+	if (!id || !*id || len16(id) > 128)
+		return 0x80070057;
+	memcpy(app_id, id, (len16(id) + 1) * 2);
+	return 0;
+}
+static W u32
+GetCurrentProcessExplicitAppUserModelID(wc **out)
+{
+	size_t n;
+	LOCKED;
+
+	if (!out)
+		return 0x80070057;
+	*out = NULL;
+	if (!*app_id)
+		return 0x80070490;
+	n = (len16(app_id) + 1) * 2;
+	if (!(*out = w_alloc(n, 0)))
+		return 0x8007000e;
+	memcpy(*out, app_id, n);
+	return 0;
+}
+
 const struct export shell32_exports[] = {
+	F(SetCurrentProcessExplicitAppUserModelID),
+	F(GetCurrentProcessExplicitAppUserModelID),
 	F(SHGetSpecialFolderLocation), F(SHGetPathFromIDListW), F(SHGetFileInfoW),
 	F(DragQueryFileW), F(DragFinish), F(ShellExecuteW),
 	F(DragAcceptFiles),
@@ -646,7 +681,18 @@ VariantCopy(u8 *to, const u8 *from)
 	return 0;
 }
 
+/* No registered OLE type libraries or MSFT/SLTG reader. */
+static W u32
+LoadTypeLib(const wc *path, void **out)
+{
+	if (!path || !out)
+		return 0x80070057;
+	*out = NULL;
+	return 0x80029c4a;	/* TYPE_E_CANTLOADLIBRARY */
+}
+
 const struct export oleaut32_exports[] = {
+	F(LoadTypeLib), { "#161", LoadTypeLib },
 	F(SysAllocString), { "#2", SysAllocString },
 	F(SysAllocStringLen), { "#4", SysAllocStringLen },
 	F(SysFreeString), { "#6", SysFreeString },
@@ -701,11 +747,37 @@ CoInitializeEx(void *reserved, u32 flags)
 
 static W u32 CoInitialize(void *p) { return CoInitializeEx(p, 2); }
 
+typedef W u32 (*ref_method)(void *);
+static __thread void *message_filter;
+
+static W u32
+CoRegisterMessageFilter(void *object, void **previous)
+{
+	void *old;
+
+	if (!me->com_depth)
+		return 0x800401f0;	/* CO_E_NOTINITIALIZED */
+	if (!me->sta)
+		return 1;		/* S_FALSE, unavailable in the MTA */
+	if (object)
+		(*(ref_method **)object)[1](object);
+	old = message_filter;
+	message_filter = object;
+	if (previous)
+		*previous = old;
+	else if (old)
+		(*(ref_method **)old)[2](old);
+	return 0;
+}
+
 static W void
 CoUninitialize(void)
 {
-	if (me->com_depth)
-		me->com_depth--;
+	if (me->com_depth && !--me->com_depth && message_filter) {
+		void *old = message_filter;
+		message_filter = NULL;
+		(*(ref_method **)old)[2](old);
+	}
 }
 
 static W void *CoTaskMemAlloc(u64 size) { return w_alloc(size, 0); }
@@ -719,7 +791,6 @@ struct target {
 	void *object;
 };
 static struct target *targets;
-typedef W u32 (*ref_method)(void *);
 
 static W u32
 RegisterDragDrop(HANDLE h, void *object)
@@ -777,8 +848,16 @@ CoCreateInstance(const void *cls, HANDLE outer, u32 flags, const void *iid, void
 	return 0x80040154;	/* REGDB_E_CLASSNOTREG */
 }
 
+/* Only DLLs loaded by COM are eligible. CoCreateInstance cannot find
+ * a registered class here. In particular, never drop a LoadLibrary ref. */
+static W void
+CoFreeUnusedLibraries(void)
+{
+	TRACE("CoFreeUnusedLibraries: no COM servers loaded");
+}
+
 const struct export ole32_exports[] = {
-	F(CoCreateInstance),
+	F(CoCreateInstance), F(CoRegisterMessageFilter), F(CoFreeUnusedLibraries),
 	F(RegisterDragDrop), F(RevokeDragDrop),
 	{ "OleInitialize", CoInitialize }, { "OleUninitialize", CoUninitialize },
 	F(CoTaskMemAlloc), F(CoTaskMemFree),
@@ -793,9 +872,52 @@ static W BOOL IsAppThemed(void) { return 0; }
 static W u32 CloseThemeData(HANDLE h) { return 0x80070006; }
 static W u32 SetWindowTheme(HANDLE w, const wc *sub, const wc *id)
 { return 0x80070490; }	/* HRESULT_FROM_WIN32(ERROR_NOT_FOUND) */
+static W u32 EnableThemeDialogTexture(HANDLE w, u32 flags)
+{ return 0x80070490; }
+static W u32 BufferedPaintStopAllAnimations(HANDLE w)
+{ return 0x80004005; }	/* E_FAIL, buffered painting unavailable */
 const struct export theme_exports[] = {
+	F(BufferedPaintStopAllAnimations),
+	F(EnableThemeDialogTexture), { "GetThemeFont", CloseThemeData },
+	{ "GetThemeBackgroundContentRect", CloseThemeData },
+	{ "DrawThemeTextEx", CloseThemeData }, { "GetThemeMargins", CloseThemeData },
+	{ "GetThemeInt", CloseThemeData },
 	F(OpenThemeData), F(IsThemeActive), F(IsAppThemed), F(CloseThemeData),
 	F(SetWindowTheme), { "DrawThemeBackground", CloseThemeData },
 	{ "DrawThemeText", CloseThemeData }, { "GetThemeColor", CloseThemeData },
 	{ "GetThemePartSize", CloseThemeData }, END
 };
+
+/* No Authenticode provider or certificate store. No claim about the
+ * signature (or even its presence) can be made. */
+static W u32
+WinVerifyTrust(HANDLE owner, const void *action, void *data)
+{
+	TRACE("WinVerifyTrust: no trust provider");
+	return 0x800b0001;	/* TRUST_E_PROVIDER_UNKNOWN */
+}
+const struct export trust_exports[] = { F(WinVerifyTrust), END };
+
+static W u32
+DwmSetWindowAttribute(HANDLE h, u32 attribute, const void *data, u32 size)
+{
+	return window_of(h) ? 0x80263001 : 0x80070006; /* DWM_E_COMPOSITIONDISABLED */
+}
+static W u32
+DwmGetColorizationColor(u32 *color, BOOL *opaque)
+{
+	return 0x80263001;
+}
+const struct export dwm_exports[] = {
+	F(DwmSetWindowAttribute), F(DwmGetColorizationColor), END
+};
+
+/* The desktop has no IME or associated input contexts. */
+static W HANDLE
+ImmGetContext(HANDLE h)
+{
+	if (!window_of(h))
+		fail(1400);
+	return NULL;
+}
+const struct export imm_exports[] = { F(ImmGetContext), END };

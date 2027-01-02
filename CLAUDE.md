@@ -111,6 +111,10 @@ QEMU** — через `-kernel`, GRUB/UEFI и GRUB/BIOS; с флешки заг�
   Файл HKCU — `~/.winrun-registry`. Блокировать отдельный файл с суффиксом
   `.lock` на весь цикл чтения и замены. Для сборки winrun нужна также
   `external/mit/libpng` из списка amd64.
+  `windows/run.py --only large` проверяет цепочки хуков, хеши BCrypt,
+  контексты активации, вкладки, пути и GDI+. Вызовы хука и чтение IStream
+  выполняются без замка GUI. WinVerifyTrust возвращает TRUST_E_PROVIDER_UNKNOWN.
+  В qemu-apps.py для AkelPad, SciTE и Notepad++ проверяется сохранённый файл.
   `windows/run.py --only controls` проверяет дерево, табличный список,
   меню, панели, список картинок и часть shell32. При WM_NOTIFY нужно
   учитывать ответ на WM_NOTIFYFORMAT. PuTTY использует ANSI, а 7zFM

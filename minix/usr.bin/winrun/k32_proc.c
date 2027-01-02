@@ -329,8 +329,10 @@ ExpandEnvironmentStringsA(const char *s, char *buf, u32 room)
 			for (v = win_env[i] + (e - s); *v; v++)
 				PUT(*v);
 			s = e + 1;
-		} else
-			PUT(*s++);
+		} else {
+			PUT(*s);
+			s++;
+		}
 	}
 	PUT('\0');
 	return n;
@@ -819,7 +821,27 @@ static W HANDLE LoadLibraryExA(const char *n, HANDLE f, u32 flags)
 { return LoadLibraryA(n); }
 static W HANDLE LoadLibraryExW(const wc *n, HANDLE f, u32 flags)
 { return LoadLibraryW(n); }
-static W BOOL FreeLibrary(HANDLE h) { return 1; }
+/* Modules stay mapped for process lifetime. Count explicit releases,
+ * without unmapping code used by TLS or by a running callback. */
+static W BOOL
+FreeLibrary(HANDLE h)
+{
+	struct module *m;
+	LOCKED;
+
+	if (!(m = module_at(h)) || m->base != h)
+		return fail(ERROR_INVALID_HANDLE);
+	if (m->refs > 0)
+		m->refs--;
+	return 1;
+}
+
+static W void
+FreeLibraryAndExitThread(HANDLE h, u32 code)
+{
+	FreeLibrary(h);
+	ExitThread(code);
+}
 
 static W void *
 GetProcAddress(HANDLE h, const char *name)
@@ -1075,7 +1097,50 @@ no_snapshot(u32 flags, u32 pid)
 	return INVALID;
 }
 
+/* The host owns the drive namespace, including device aliases. */
+static W BOOL
+DefineDosDeviceW(u32 flags, const wc *name, const wc *target)
+{
+	if (!name || !*name || (flags & ~15u) || (!target && !(flags & 2)))
+		return fail(ERROR_INVALID_PARAMETER);
+	return fail(ERROR_ACCESS_DENIED);
+}
+
+/* There is no installed Windows SKU. PRODUCT_UNDEFINED and FALSE. */
+static W BOOL
+GetProductInfo(u32 major, u32 minor, u32 sp, u32 rev, u32 *out)
+{
+	if (!out)
+		return fail(ERROR_INVALID_PARAMETER);
+	*out = 0;
+	return 0;
+}
+
+/* No restart manager and hence no registered restart command. */
+static W u32
+GetApplicationRestartSettings(HANDLE process, wc *buf, u32 *size, u32 *flags)
+{
+	if (!size || !flags || process != INVALID)
+		return 0x80070057;
+	return 0x80070490;	/* ERROR_NOT_FOUND */
+}
+
+static W u32 RegisterApplicationRestart(const wc *cmd, u32 flags)
+{ return flags & ~15u ? 0x80070057 : 0x80004005; }
+static W u32 UnregisterApplicationRestart(void) { return 0x80004005; }
+
+/* No process snapshot handles can be opened on this system. */
+static W BOOL
+process_entry(HANDLE snapshot, void *entry)
+{
+	return fail(ERROR_INVALID_HANDLE);
+}
+
 const struct export proc_exports[] = {
+	{ "Process32FirstW", process_entry }, { "Process32NextW", process_entry },
+	F(GetApplicationRestartSettings), F(RegisterApplicationRestart),
+	F(UnregisterApplicationRestart),
+	F(DefineDosDeviceW), F(GetProductInfo),
 	F(GetCommandLineA), F(GetCommandLineW), F(GetEnvironmentVariableA),
 	F(GetEnvironmentVariableW), F(SetEnvironmentVariableA),
 	F(SetEnvironmentVariableW), F(GetEnvironmentStringsW),
@@ -1093,7 +1158,7 @@ const struct export proc_exports[] = {
 	F(GetStartupInfoA),
 	F(GetStartupInfoW), F(GetModuleHandleA), F(GetModuleHandleW),
 	F(GetModuleHandleExA), F(GetModuleHandleExW), F(LoadLibraryA), F(LoadLibraryW),
-	F(LoadLibraryExA), F(LoadLibraryExW), F(FreeLibrary),
+	F(LoadLibraryExA), F(LoadLibraryExW), F(FreeLibrary), F(FreeLibraryAndExitThread),
 	F(GetProcAddress), F(GetModuleFileNameA), F(GetModuleFileNameW),
 	F(GetSystemInfo), { "GetNativeSystemInfo", GetSystemInfo },
 	F(RtlGetVersion), F(VerSetConditionMask), F(VerifyVersionInfoW),

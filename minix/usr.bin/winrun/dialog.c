@@ -111,12 +111,14 @@ dialog_font(struct reader *r, int ex)
 /* DLGTEMPLATE and DLGTEMPLATEEX, followed by DWORD-aligned items. */
 static HANDLE
 make_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
-    int wide_, int modal)
+    int wide_, int modal, const u8 *data_)
 {
 	static const wc *const classes[] = { u"Button", u"Edit", u"Static",
 	    u"ListBox", u"ScrollBar", u"ComboBox" };
 	u32 size, style, ext, id;
-	const u8 *p = find_resource(app, (wc *)5, name, &size);
+	/* An indirect template has no byte count. Bound the walk even for
+	 * a caller-supplied template, whose memory the caller guarantees. */
+	const u8 *p = data_ ? data_ : find_resource(app, (wc *)5, name, &size);
 	const wc *menu, *title, *cls;
 	struct reader r;
 	struct dialog *d;
@@ -125,6 +127,8 @@ make_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 	HANDLE h, first = NULL, m = NULL;
 	int ex, n, a[4], show;
 
+	if (data_)
+		size = 16 * 1024 * 1024;
 	if (!p || size < 18)
 		return fail(1814), NULL;
 	r = (struct reader){ p, p + size, 0 };
@@ -249,7 +253,7 @@ modal_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 
 	if (enable)
 		o->style |= WS_DISABLED;
-	h = make_dialog(app, name, owner, proc, arg, wide_, 1);
+	h = make_dialog(app, name, owner, proc, arg, wide_, 1, NULL);
 	if ((w = window_of(h)) != NULL) {
 		struct dialog *d = w->control;
 
@@ -277,13 +281,21 @@ modal_dialog(HANDLE app, const wc *name, HANDLE owner, wndproc proc, i64 arg,
 }
 
 static W HANDLE
+CreateDialogIndirectParamW(HANDLE m, const u8 *p, HANDLE o, wndproc f, i64 a)
+{
+	if (!p)
+		return fail(ERROR_INVALID_PARAMETER), NULL;
+	return make_dialog(m, NULL, o, f, a, 1, 0, p);
+}
+
+static W HANDLE
 CreateDialogParamW(HANDLE m, const wc *n, HANDLE o, wndproc f, i64 a)
-{ return make_dialog(m, n, o, f, a, 1, 0); }
+{ return make_dialog(m, n, o, f, a, 1, 0, NULL); }
 static W HANDLE
 CreateDialogParamA(HANDLE m, const char *n, HANDLE o, wndproc f, i64 a)
 {
 	wc *s = resource_wide(n);
-	HANDLE h = make_dialog(m, s, o, f, a, 0, 0);
+	HANDLE h = make_dialog(m, s, o, f, a, 0, 0, NULL);
 	resource_drop(s);
 	return h;
 }
@@ -320,6 +332,6 @@ GetDialogBaseUnits(void)
 
 const struct export dialog_exports[] = {
 	F(DefDlgProcA), { "DefDlgProcW", dialog_proc }, F(GetDialogBaseUnits),
-	F(CreateDialogParamW), F(CreateDialogParamA), F(DialogBoxParamW),
+	F(CreateDialogIndirectParamW), F(CreateDialogParamW), F(CreateDialogParamA), F(DialogBoxParamW),
 	F(DialogBoxParamA), F(EndDialog), F(MapDialogRect), END
 };

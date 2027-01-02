@@ -90,6 +90,16 @@ static W void *LocalReAlloc(void *p, u64 n, u32 flags)
 { return w_realloc(p, n, flags & 0x40); }
 static W void *LocalFree(void *p) { w_free(p); return NULL; }
 static W u64 LocalSize(const void *p) { return w_size(p); }
+static W HANDLE GlobalHandle(void *p)
+{
+	if (!p || (u64)p < 65536 || ((u64 *)p)[-1] != MAGIC)
+		return fail(ERROR_INVALID_HANDLE), NULL;
+	return p;
+}
+static W u32 GlobalFlags(void *p)
+{
+	return GlobalHandle(p) ? 0 : 0x8000;
+}
 static W void *GlobalLock(void *p) { return p; }
 static W BOOL GlobalUnlock(void *p) { last_error = 0; return 0; }
 
@@ -312,7 +322,7 @@ const struct export mem_exports[] = {
 	F(LocalFree), F(LocalSize), { "LocalLock", GlobalLock },
 	{ "LocalUnlock", GlobalUnlock }, { "GlobalAlloc", LocalAlloc },
 	{ "GlobalReAlloc", LocalReAlloc }, { "GlobalFree", LocalFree },
-	{ "GlobalSize", LocalSize }, F(GlobalLock), F(GlobalUnlock), F(VirtualAlloc), F(VirtualFree),
+	F(GlobalFlags), F(GlobalHandle), { "GlobalSize", LocalSize }, F(GlobalLock), F(GlobalUnlock), F(VirtualAlloc), F(VirtualFree),
 	F(VirtualProtect), F(VirtualQuery), F(FlushInstructionCache),
 	F(GetLargePageMinimum), F(GlobalMemoryStatusEx),
 	F(GlobalMemoryStatus),

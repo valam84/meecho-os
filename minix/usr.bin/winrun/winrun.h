@@ -110,6 +110,7 @@ typedef W void (*fls_end)(void *);
 extern fls_end fls_callback[];
 #define teb	(me->block)
 #define my_id	(me->id)
+W void	ExitThread(u32);
 void	first_thread(u8 *);
 void	fill_block(struct thread *, u8 *, u64);
 void	use_block(void);

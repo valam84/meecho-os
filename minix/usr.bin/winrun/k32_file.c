@@ -1,5 +1,6 @@
 /* kernel32: files, directories, and what is known about them. */
 #include "winrun.h"
+#include <sys/param.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1411,7 +1412,7 @@ profile(const wc *file, const wc *section, const wc *key, int fallback,
 {
 	char *s, *path, *line = NULL, *group = dup8(section), *name = dup8(key);
 	size_t cap = 0, n;
-	u32 used = 0, result = fallback;
+	u32 used = out && name ? fallback : 0, result = fallback;
 	FILE *f;
 	int active = 0;
 
@@ -1427,8 +1428,25 @@ profile(const wc *file, const wc *section, const wc *key, int fallback,
 			*end = 0;
 			p = trim(p + 1);
 			active = group && !strcasecmp(group, p);
-			if (!out || !*p)
+			if (group || !out || !*p)
 				continue;
+		} else if (active && *p != ';' && (end = strchr(p, '='))) {
+			*end = 0;
+			p = trim(p);
+			if (name) {
+				if (strcasecmp(p, name))
+					continue;
+				p = trim(end + 1);
+				if (out) {
+					n = to16(p, strlen(p) + 1, out, room);
+					used = MIN(n - 1, room - 1);
+				} else if (*p)
+					result = strtol(p, NULL, 0);
+				break;
+			}
+		} else
+			continue;
+		if (out && !name) {
 			n = to16(p, strlen(p) + 1, out + used, room - 1 - used);
 			if (n >= room - used) {
 				used = room - 2;
@@ -1436,14 +1454,6 @@ profile(const wc *file, const wc *section, const wc *key, int fallback,
 				break;
 			}
 			used += n;
-		} else if (active && name && *p != ';' && (end = strchr(p, '='))) {
-			*end = 0;
-			if (!strcasecmp(trim(p), name)) {
-				p = trim(end + 1);
-				if (*p)
-					result = strtol(p, NULL, 0);
-				break;
-			}
 		}
 	}
 	if (f)
@@ -1453,7 +1463,7 @@ profile(const wc *file, const wc *section, const wc *key, int fallback,
 	free(name);
 	if (out) {
 		out[used] = 0;
-		if (used == room - 2)
+		if (!name && used == room - 2)
 			out[used + 1] = 0;
 		return used;
 	}
@@ -1474,8 +1484,61 @@ GetPrivateProfileSectionNamesW(wc *out, u32 room, const wc *file)
 	return profile(file, NULL, NULL, 0, out, room);
 }
 
+static W u32
+GetPrivateProfileStringW(const wc *section, const wc *key, const wc *def,
+    wc *out, u32 room, const wc *file)
+{
+	u32 n = 0;
+
+	if (!out || !room)
+		return 0;
+	*out = 0;
+	if (!section)
+		return GetPrivateProfileSectionNamesW(out, room, file);
+	if (room < 2)
+		return 0;
+	if (key && def) {
+		n = MIN(room - 1, len16(def));
+		while (n && def[n - 1] == ' ')
+			n--;
+		memcpy(out, def, n * 2);
+		out[n] = 0;
+	}
+	return profile(file, section, key, n, out, room);
+}
+
+static W u32
+GetProfileStringW(const wc *section, const wc *key, const wc *def, wc *out, u32 room)
+{
+	return GetPrivateProfileStringW(section, key, def, out, room, u"C:\\Windows\\win.ini");
+}
+
+/* No raw device handles. FSCTL_GET_COMPRESSION is meaningful on
+ * regular files too, and the host file system stores them uncompressed. */
+static W BOOL
+DeviceIoControl(HANDLE h, u32 code, void *in, u32 n, void *out, u32 len,
+    u32 *returned, void *over)
+{
+	int fd = fd_of(h);
+	struct stat st;
+
+	if (returned)
+		*returned = 0;
+	if (fd < 0)
+		return fail(ERROR_INVALID_HANDLE);
+	if (code != 0x9003c || fstat(fd, &st) || !S_ISREG(st.st_mode))
+		return fail(1);		/* ERROR_INVALID_FUNCTION */
+	if (!out || len < 2)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	FIELD(u16, out, 0) = 0;
+	if (returned)
+		*returned = 2;
+	return 1;
+}
+
 const struct export file_exports[] = {
-	F(GetPrivateProfileIntW), F(GetPrivateProfileSectionNamesW),
+	F(DeviceIoControl),
+	F(GetProfileStringW), F(GetPrivateProfileStringW), F(GetPrivateProfileIntW), F(GetPrivateProfileSectionNamesW),
 	F(CreateFileA), F(CreateFileW), F(ReadFile), F(WriteFile),
 	F(CloseHandle), F(SetFilePointer), F(SetFilePointerEx),
 	F(SetEndOfFile), F(FlushFileBuffers), F(GetFileSize),
@@ -1506,3 +1569,29 @@ const struct export file_exports[] = {
 	{ "UnlockFile", LockFile }, F(SearchPathA), F(SearchPathW),
 	END
 };
+
+/* DbgHelp accepts a loaded module or a file mapped as data. */
+static W void *
+ImageNtHeader(u8 *base)
+{
+	struct view *v;
+	struct module *m;
+	u64 size = 0;
+	u32 off;
+	LOCKED;
+
+	if ((m = module_at(base)) && m->base == base)
+		size = m->size;
+	for (v = views; v; v = v->next)
+		if (v->addr == base)
+			size = v->size;
+	if (!base || size < 64 || FIELD(u16, base, 0) != 0x5a4d)
+		return NULL;
+	off = FIELD(u32, base, 0x3c);
+	if (off > size - 24 || FIELD(u32, base, off) != 0x4550 ||
+	    FIELD(u16, base, off + 20) > size - off - 24)
+		return NULL;
+	return base + off;
+}
+
+const struct export dbg_exports[] = { F(ImageNtHeader), END };

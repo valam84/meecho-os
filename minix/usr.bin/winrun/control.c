@@ -1985,6 +1985,88 @@ progress_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
 	return old;
 }
 
+/* MDICLIENT keeps the active child by handle, never by borrowed pointer
+ * across WM_MDIACTIVATE. Children can close in their own callbacks. */
+struct mdi {
+	HANDLE active;
+	u32 next;
+};
+
+static W i64
+mdi_proc(HANDLE h, u32 msg, u64 wp, i64 lp)
+{
+	struct window *w = window_of(h), *child;
+	struct mdi *m;
+	HANDLE old, next;
+	void *cs;
+
+	if (!w)
+		return 0;
+	m = w->control;
+	if (msg == 1) {
+		if (!(m = w->control = calloc(1, sizeof(*m))))
+			return -1;
+		cs = FIELD(void *, lp, 0);
+		m->next = cs ? FIELD(u32, cs, 8) : 1;
+		return 0;
+	}
+	if (!m)
+		return default_proc(h, msg, wp, lp);
+	switch (msg) {
+	case 0x82:
+		w->control = NULL;
+		free(m);
+		break;
+	case 0x220:		/* WM_MDICREATE */
+		if (!lp)
+			return 0;
+		next = create(0x40, FIELD(wc *, lp, 0), FIELD(wc *, lp, 8),
+		    FIELD(u32, lp, 40) | WS_CHILD | WS_VISIBLE | WS_CAPTION,
+		    FIELD(int, lp, 24), FIELD(int, lp, 28), FIELD(int, lp, 32),
+		    FIELD(int, lp, 36), h, (HANDLE)(u64)m->next++,
+		    FIELD(HANDLE, lp, 16), (void *)lp);
+		if (next && window_of(h) == w)
+			tell(w, 0x222, (u64)next, 0);
+		return (i64)next;
+	case 0x221: case 0x222: case 0x223: case 0x225:
+		child = window_of((HANDLE)wp);
+		if (!child || child->parent != w)
+			return 0;
+		if (msg == 0x221) {
+			if (m->active == child->t.h)
+				m->active = NULL;
+			destroy(child);
+			return 1;
+		}
+		if (msg != 0x222) {
+			show_window(child, msg == 0x225 ? 3 : 9);
+			return 0;
+		}
+		old = m->active;
+		next = child->t.h;
+		if (old == next)
+			return 0;
+		m->active = next;
+		if (window_of(old))
+			tell(window_of(old), 0x222, (u64)old, (i64)next);
+		if (window_of(h) == w && m->active == next && window_of(next) == child)
+			tell(child, 0x222, (u64)old, (i64)next);
+		if (window_of(h) == w && m->active == next && window_of(next) == child)
+			set_focus(child);
+		return 0;
+	case 0x229:		/* WM_MDIGETACTIVE */
+		child = window_of(m->active);
+		if (lp)
+			*(BOOL *)lp = child && (child->style & 0x01000000);
+		return child ? (i64)m->active : 0;
+	case 7:
+		if ((child = window_of(m->active)))
+			set_focus(child);
+		return 0;
+	}
+	return default_proc(h, msg, wp, lp);
+}
+
 void
 make_controls(void)
 {
@@ -1995,6 +2077,7 @@ make_controls(void)
 	made = 1;
 	begin_paint = known("BeginPaint");
 	end_paint = known("EndPaint");
+	our_class(u"MDICLIENT", 0x4008, mdi_proc, (HANDLE)13, 0);
 	our_class(u"Button", 0x4008, button_proc, NULL, 0);
 	our_class(u"Static", 0x4008, static_proc, NULL, 0);
 	our_class(u"ListBox", 0x4008, choices_proc, NULL, 0);

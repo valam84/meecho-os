@@ -853,6 +853,21 @@ bad:
 	syswarn(1, errno, "Access/modification time set failed on: %s", fnm);
 }
 
+#if defined(__minix)
+/*
+ * lchown() and lchmod() follow links here, so they would change what
+ * the link points to: a file of the running system, for a link with an absolute
+ * path in an archive.  Links keep what they are made with.
+ */
+static int
+is_link(const char *fnm)
+{
+	struct stat sb;
+
+	return lstat(fnm, &sb) == 0 && S_ISLNK(sb.st_mode);
+}
+#endif /* defined(__minix) */
+
 /*
  * set_ids()
  *	set the uid and gid of a file system node
@@ -863,6 +878,10 @@ bad:
 int
 set_ids(char *fnm, uid_t uid, gid_t gid)
 {
+#if defined(__minix)
+	if (is_link(fnm))
+		return 0;
+#endif /* defined(__minix) */
 	if (geteuid() == 0)
 		if (lchown(fnm, uid, gid)) {
 			(void)fflush(listf);
@@ -881,6 +900,10 @@ set_ids(char *fnm, uid_t uid, gid_t gid)
 void
 set_pmode(char *fnm, mode_t mode)
 {
+#if defined(__minix)
+	if (is_link(fnm))
+		return;
+#endif /* defined(__minix) */
 	mode &= A_BITS;
 	if (lchmod(fnm, mode)) {
 		(void)fflush(listf);

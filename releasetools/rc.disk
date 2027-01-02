@@ -163,4 +163,8 @@ then
 	/usr/sbin/sshd || echo "WARNING: sshd did not start"
 fi
 
+# On an installed PC: the system has come up.  A new version on its first start
+# becomes the one that starts by itself; anything else needs no word.
+[ ! -x /sbin/meecho-update ] || meecho-update started
+
 exit 0

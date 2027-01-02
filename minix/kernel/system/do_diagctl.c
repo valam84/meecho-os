@@ -76,6 +76,16 @@ int do_diagctl(struct proc * caller, message * m_ptr)
 #else
 	return ENOSYS;
 #endif
+    case DIAGCTL_CODE_BOOTWD:
+	/* The boot that the watchdog was set for is done (or not yet). */
+	if (!(priv(caller)->s_flags & SYS_PROC))
+		return EPERM;
+	len = m_ptr->m_lsys_krn_sys_diagctl.len;
+	if (len > 24 * 60 * 60)
+		return EINVAL;
+	bootwd_ticks = len == 0 ? 0 :
+	    kclockinfo.uptime + (clock_t)len * system_hz;
+	return OK;
     default:
 	printf("do_diagctl: invalid request %d\n", m_ptr->m_lsys_krn_sys_diagctl.code);
         return(EINVAL);

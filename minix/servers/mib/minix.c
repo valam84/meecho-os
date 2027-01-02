@@ -44,6 +44,32 @@ static struct mib_node mib_minix_test_table[] = {
 
 #endif /* MINIX_TEST_SUBTREE */
 
+/*
+ * Implementation of CTL_MINIX MINIX_MIB MIB_BOOTWD.  The kernel resets the
+ * machine this many seconds after the start when it was given bootwd=; writing
+ * here moves that moment, and zero takes it away: the system has come up.
+ */
+static ssize_t
+mib_minix_bootwd(struct mib_call * call __unused,
+	struct mib_node * node __unused, struct mib_oldp * oldp,
+	struct mib_newp * newp)
+{
+	static int secs;		/* what was asked for last */
+	int r, val = secs;
+
+	if (newp != NULL) {
+		if ((r = mib_copyin(newp, &val, sizeof(val))) != OK)
+			return r;
+		if (val < 0)
+			return EINVAL;
+		if ((r = sys_diagctl_bootwd(val)) != OK)
+			return r;
+	}
+	r = mib_copyout(oldp, 0, &secs, sizeof(secs));
+	secs = val;
+	return r;
+}
+
 static struct mib_node mib_minix_mib_table[] = {
 /* 1*/	[MIB_NODES]		= MIB_INTPTR(_P | _RO | CTLFLAG_UNSIGNED,
 				    &mib_nodes, "nodes",
@@ -54,6 +80,10 @@ static struct mib_node mib_minix_mib_table[] = {
 /* 3*/	[MIB_REMOTES]		= MIB_INTPTR(_P | _RO | CTLFLAG_UNSIGNED,
 				    &mib_remotes, "remotes",
 				    "Number of mounted remote MIB subtrees"),
+/* 4*/	[MIB_BOOTWD]		= MIB_FUNC(_P | _RW | CTLTYPE_INT,
+				    sizeof(int), mib_minix_bootwd, "bootwd",
+				    "Seconds until the boot watchdog resets "
+				    "the machine, as last set"),
 };
 
 static struct mib_node mib_minix_proc_table[] = {

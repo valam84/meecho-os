@@ -74,7 +74,8 @@ usage:
 	top[1] = NULL;
 	skip = strlen(top[0]);
 
-	if ((fts = fts_open(top, FTS_PHYSICAL, NULL)) == NULL)
+	/* Both names may be relative: stay where they are meant. */
+	if ((fts = fts_open(top, FTS_PHYSICAL | FTS_NOCHDIR, NULL)) == NULL)
 		err(2, "%s", top[0]);
 	while ((e = fts_read(fts)) != NULL) {
 		if (e->fts_info == FTS_DP)

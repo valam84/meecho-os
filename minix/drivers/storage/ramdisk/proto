@@ -40,6 +40,9 @@ d--755 0 0
 #if RAMDISK_WINEXE == 1
 		window.exe ---755 0 0 etc/window.exe
 #endif
+#if RAMDISK_AKELPAD == 1
+		akelpad.exe ---755 0 0 etc/akelpad.exe
+#endif
 		screen ---755 0 0 etc/screen
 #endif
 	$

@@ -272,6 +272,13 @@ RAMDISK_DEFINES+=	-DRAMDISK_WINEXE=1
 ETC+=			window.exe
 ETCSRC.window.exe=	${RAMDISK_WINEXE}
 .endif
+# A finished program to open a file with: RAMDISK_AKELPAD names AkelPad.exe
+# (BSD licence, akelpad.sourceforge.net), which is never in the tree.
+.if !empty(RAMDISK_AKELPAD)
+RAMDISK_DEFINES+=	-DRAMDISK_AKELPAD=1
+ETC+=			akelpad.exe
+ETCSRC.akelpad.exe=	${RAMDISK_AKELPAD}
+.endif
 # And the driver that has the screen in place of fb, when screen(sh) says so.
 PROGRAMS+=		radeon_fb
 dir.radeon_fb:=	minix/drivers/video/radeon_fb

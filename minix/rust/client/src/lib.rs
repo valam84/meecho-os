@@ -4,7 +4,7 @@
 mod clip;
 mod shell;
 
-pub use meecho_display_proto::{button, mods, state, Action, Event, Fault, Role, NOTCH, SUBPIXEL};
+pub use meecho_display_proto::{button, mods, state, Action, Cursor, Event, Fault, Role, NOTCH, SUBPIXEL};
 pub use meecho_sys::{now, say, warn};
 pub use shell::{Desk, Told, Window};
 
@@ -39,6 +39,7 @@ struct Surface {
     title: String,
     limits: Option<Request>,
     place: Option<Request>,
+    cursor: Option<Request>,
     /// The last commit: the buffer and the number.
     shown: Option<(u32, u64)>,
     /// The serial of the last Resize the program has been given.
@@ -136,8 +137,7 @@ impl Display {
         self.screen
     }
 
-    /// Send, to this server and no other.
-    fn put(&self, r: Request, fd: Option<BorrowedFd>) -> io::Result<()> {
+    fn wire_for(minor: u32, r: Request) -> Option<proto::Wire> {
         // A smaller server does not know what came later.
         let since = match r {
             Request::Title { .. } | Request::Limits { .. } | Request::Pong { .. } => 1,
@@ -150,12 +150,15 @@ impl Display {
             Request::Copy { .. } | Request::Paste { .. } => 4,
             Request::SetScale { .. } => 5,
             Request::SetRest { .. } => 6,
+            Request::SetCursor { .. } => 7,
             _ => 0,
         };
-        if self.minor < since {
-            return Ok(());
-        }
-        let w = r.encode();
+        (minor >= since).then(|| r.encode())
+    }
+
+    /// Send, to this server and no other.
+    fn put(&self, r: Request, fd: Option<BorrowedFd>) -> io::Result<()> {
+        let Some(w) = Self::wire_for(self.minor, r) else { return Ok(()) };
         let mut sent = socket::send(&self.stream, &w, fd)?;
         while sent < w.len() {
             sent += socket::send(&self.stream, &w[sent..], None)?;
@@ -221,6 +224,9 @@ impl Display {
             if let Some(p) = s.place {
                 self.put(p, None)?;
             }
+            if let Some(cursor) = s.cursor {
+                self.put(cursor, None)?;
+            }
             self.put_title(s.id, &s.title)?;
             if let Some(l) = s.limits {
                 self.put(l, None)?;
@@ -261,6 +267,7 @@ impl Display {
             title: String::new(),
             limits: None,
             place: None,
+            cursor: None,
             shown: None,
             resize: 0,
             focused: false,
@@ -272,6 +279,15 @@ impl Display {
     pub fn destroy_surface(&mut self, surface: u32) -> io::Result<()> {
         self.surfaces.retain(|s| s.id != surface);
         self.send(Request::DestroySurface { surface }, None)
+    }
+
+    /// Older servers keep their usual arrow.
+    pub fn set_cursor(&mut self, surface: u32, shape: Cursor) -> io::Result<()> {
+        let r = Request::SetCursor { surface, shape };
+        if let Some(s) = self.surface(surface) {
+            s.cursor = Some(r);
+        }
+        self.send(r, None)
     }
 
     pub fn set_title(&mut self, surface: u32, title: &str) -> io::Result<()> {
@@ -530,6 +546,29 @@ impl Buffer {
         // it twice.
         unsafe {
             std::slice::from_raw_parts_mut(self.memory.as_ptr().cast(), self.memory.len() / 4)
+        }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    // The socket ABI is the guest's. Exercise the outgoing wire before sendmsg.
+    #[test]
+    fn no_cursor_request_to_an_older_display() {
+        let create = Request::CreateSurface { surface: 1, width: 80, height: 60 };
+        let cursor = Request::SetCursor { surface: 1, shape: Cursor::Text };
+        let destroy = Request::DestroySurface { surface: 1 };
+        for minor in [0, 3, 6, 7, 8] {
+            let sent: Vec<_> = [create, cursor, destroy].into_iter()
+                .filter_map(|r| Display::wire_for(minor, r))
+                .map(|wire| Request::decode(&wire).unwrap()).collect();
+            if minor >= 7 {
+                assert_eq!(sent, [create, cursor, destroy]);
+            } else {
+                assert_eq!(sent, [create, destroy]);
+            }
         }
     }
 }
